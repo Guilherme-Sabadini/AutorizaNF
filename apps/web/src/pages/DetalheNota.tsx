@@ -1,6 +1,13 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { ApiError, obterNota, urlArquivo, urlBoleto, type NotaDetalhe } from '../lib/api'
+import {
+  ApiError,
+  enviarWhatsApp,
+  obterNota,
+  urlArquivo,
+  urlBoleto,
+  type NotaDetalhe,
+} from '../lib/api'
 import {
   cnpj,
   dataBr,
@@ -13,6 +20,12 @@ import {
 
 const EVENTO_LABEL: Record<string, string> = {
   upload: 'Nota cadastrada',
+  link_gerado: 'Link de autorização gerado',
+  link_enviado: 'Link enviado por WhatsApp',
+  link_aberto: 'Link aberto pelo gestor',
+  reenvio: 'Link reenviado',
+  autorizada: 'Nota autorizada pelo gestor',
+  recusada: 'Nota recusada pelo gestor',
 }
 
 function labelEvento(tipo: string): string {
@@ -63,6 +76,41 @@ export default function DetalheNota() {
   const [carregando, setCarregando] = useState(true)
   const [naoEncontrada, setNaoEncontrada] = useState(false)
   const [erro, setErro] = useState<string | null>(null)
+
+  const [enviando, setEnviando] = useState(false)
+  const [erroEnvio, setErroEnvio] = useState<string | null>(null)
+  const [magicUrl, setMagicUrl] = useState<string | null>(null)
+  const [linkCopiado, setLinkCopiado] = useState(false)
+
+  async function aoEnviarWhatsApp() {
+    if (!nota) return
+    setEnviando(true)
+    setErroEnvio(null)
+    setMagicUrl(null)
+    setLinkCopiado(false)
+    try {
+      const resposta = await enviarWhatsApp(nota.id)
+      // Abre o WhatsApp com a mensagem pronta; o admin só aperta enviar
+      window.open(resposta.wa_url, '_blank', 'noopener')
+      setMagicUrl(resposta.magic_url)
+      setNota(resposta.nota)
+    } catch (e) {
+      setErroEnvio((e as Error).message)
+    } finally {
+      setEnviando(false)
+    }
+  }
+
+  async function copiarLink() {
+    if (!magicUrl) return
+    try {
+      await navigator.clipboard.writeText(magicUrl)
+      setLinkCopiado(true)
+      setTimeout(() => setLinkCopiado(false), 2000)
+    } catch {
+      // navegador bloqueou o clipboard: o link fica visível pra copiar na mão
+    }
+  }
 
   useEffect(() => {
     if (!id) return
@@ -155,7 +203,96 @@ export default function DetalheNota() {
             </p>
           </div>
         </div>
+
+        {nota.status === 'recusada' && nota.motivo_recusa && (
+          <div className="mt-4 rounded-2xl border border-red-100 bg-red-50 p-4 text-sm text-red-700">
+            <span className="font-medium">Motivo da recusa:</span>{' '}
+            “{nota.motivo_recusa}”
+          </div>
+        )}
       </div>
+
+      {/* Autorização via WhatsApp */}
+      {(nota.status === 'recebida' ||
+        nota.status === 'enviada_gestor' ||
+        nota.status === 'recusada') && (
+        <div className="rounded-3xl bg-white p-6 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
+          <h2 className="text-sm font-semibold text-gray-900">Autorização</h2>
+
+          {nota.link && (
+            <p className="mt-2 text-sm">
+              {nota.link.status === 'ativo' ? (
+                <span className="text-gray-600">
+                  🔗 Link ativo — o gestor pode responder até{' '}
+                  <span className="font-medium text-gray-800">
+                    {dataBr(nota.link.expira_em)}
+                  </span>
+                  .
+                </span>
+              ) : nota.link.status === 'expirado' ? (
+                <span className="font-medium text-red-600">
+                  ⏰ O link expirou sem resposta — reenvie ao gestor.
+                </span>
+              ) : (
+                <span className="text-gray-500">
+                  O link anterior não vale mais — gere um novo se precisar.
+                </span>
+              )}
+            </p>
+          )}
+          {!nota.link && (
+            <p className="mt-2 text-sm text-gray-500">
+              A nota ainda não foi enviada ao gestor. Gere o link e envie pelo
+              WhatsApp.
+            </p>
+          )}
+
+          {erroEnvio && (
+            <div className="mt-4 rounded-2xl border border-red-100 bg-red-50 p-4 text-sm text-red-700">
+              {erroEnvio}
+            </div>
+          )}
+
+          <div className="mt-4 flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={aoEnviarWhatsApp}
+              disabled={enviando}
+              className="rounded-full bg-green-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-green-700 disabled:cursor-not-allowed disabled:bg-gray-300"
+            >
+              {enviando
+                ? 'Gerando link…'
+                : nota.link
+                  ? '📲 Reenviar por WhatsApp'
+                  : '📲 Enviar por WhatsApp'}
+            </button>
+            <span className="text-xs text-gray-400">
+              Abre o WhatsApp de {nota.gestor_nome ?? 'gestor'} com a mensagem
+              pronta.
+            </span>
+          </div>
+
+          {magicUrl && (
+            <div className="mt-4 rounded-2xl bg-gray-50 p-4">
+              <p className="text-xs text-gray-400">
+                Link gerado (uso único, válido por 7 dias):
+              </p>
+              <div className="mt-2 flex flex-wrap items-center gap-3">
+                <code className="min-w-0 flex-1 break-all text-xs text-gray-700">
+                  {magicUrl}
+                </code>
+                <button
+                  type="button"
+                  onClick={copiarLink}
+                  className="shrink-0 rounded-full border border-gray-200 bg-white px-4 py-1.5 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-100"
+                >
+                  {linkCopiado ? 'Copiado ✓' : 'Copiar link'}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Dados da nota */}
       <div className="rounded-3xl bg-white p-6 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">

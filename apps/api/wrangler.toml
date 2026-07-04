@@ -5,6 +5,10 @@ compatibility_date = "2026-06-01"
 [observability]
 enabled = true
 
+# Base dos magic links enviados ao gestor (o token entra como /a/<token>)
+[vars]
+PUBLIC_BASE_URL = "https://autorizanf.pages.dev"
+
 [[d1_databases]]
 binding = "DB"
 database_name = "autorizanf-db"

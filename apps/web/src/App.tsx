@@ -3,11 +3,15 @@ import Layout from './components/Layout'
 import ListaNotas from './pages/ListaNotas'
 import NovaNota from './pages/NovaNota'
 import DetalheNota from './pages/DetalheNota'
+import PaginaGestor from './pages/PaginaGestor'
 
 export default function App() {
   return (
     <BrowserRouter>
       <Routes>
+        {/* Página pública do gestor — fora do Layout admin de propósito */}
+        <Route path="/a/:token" element={<PaginaGestor />} />
+
         <Route element={<Layout />}>
           <Route path="/" element={<ListaNotas />} />
           <Route path="/nova" element={<NovaNota />} />

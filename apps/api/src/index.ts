@@ -3,11 +3,16 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import gestoresRouter from './routes/gestores';
 import notasRouter from './routes/notas';
+import publicoRouter from './routes/publico';
 
-// Bindings do ambiente Cloudflare (definidos no wrangler.toml)
+// Bindings do ambiente Cloudflare (definidos no wrangler.toml + secrets)
 type Bindings = {
   DB: D1Database;
   STORAGE: R2Bucket;
+  /** Secret do HMAC dos magic links — `npx wrangler secret put TOKEN_SECRET` */
+  TOKEN_SECRET: string;
+  /** URL do frontend, base dos magic links — [vars] no wrangler.toml */
+  PUBLIC_BASE_URL: string;
 };
 
 const app = new Hono<{ Bindings: Bindings }>();
@@ -60,6 +65,9 @@ app.get('/api/health/db', async (c) => {
 // Rotas de negócio (Etapa 1: gestores + notas)
 app.route('/api/gestores', gestoresRouter);
 app.route('/api/notas', notasRouter);
+
+// Rotas PÚBLICAS do magic link (Etapa 2) — só o token as protege
+app.route('/api/publico', publicoRouter);
 
 // Erro não tratado vira JSON no mesmo formato do resto da API
 app.onError((erro, c) => {

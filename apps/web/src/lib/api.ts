@@ -68,6 +68,13 @@ export interface EventoAuditoria {
   criado_em: string
 }
 
+/** Situação do último magic link gerado pra nota */
+export interface LinkInfo {
+  status: 'ativo' | 'consumido' | 'invalidado' | 'expirado'
+  expira_em: string
+  criado_em: string
+}
+
 export interface NotaDetalhe extends NotaResumo {
   chave_acesso: string | null
   natureza_operacao: string | null
@@ -77,6 +84,7 @@ export interface NotaDetalhe extends NotaResumo {
   motivo_recusa: string | null
   respondida_em: string | null
   atualizada_em: string | null
+  link: LinkInfo | null
   eventos: EventoAuditoria[]
 }
 
@@ -223,4 +231,73 @@ export function urlArquivo(id: string): string {
 
 export function urlBoleto(id: string): string {
   return `${API_URL}/api/notas/${id}/boleto`
+}
+
+// ---------- Magic link (Etapa 2) ----------
+
+export interface RespostaEnvioWhatsApp {
+  magic_url: string
+  wa_url: string
+  expira_em: string
+  nota: NotaDetalhe
+}
+
+/** Gera o magic link (invalida os anteriores) e devolve a URL do wa.me pronta */
+export async function enviarWhatsApp(id: string): Promise<RespostaEnvioWhatsApp> {
+  return requisitar<{ ok: true } & RespostaEnvioWhatsApp>(
+    `/api/notas/${id}/enviar-whatsapp`,
+    { method: 'POST' },
+  )
+}
+
+// ----- Página pública do gestor -----
+
+export type SituacaoLink = 'ativa' | 'respondida' | 'expirada' | 'invalidada'
+
+export interface NotaPublica {
+  tipo: TipoNota
+  numero: string | null
+  serie: string | null
+  emitente_nome: string | null
+  emitente_cnpj: string | null
+  uf_emitente: string | null
+  valor: number | null
+  natureza_operacao: string | null
+  data_emissao: string | null
+}
+
+export interface RespostaPublico {
+  situacao: SituacaoLink
+  nota: NotaPublica
+  gestor_nome: string | null
+  tem_pdf: boolean
+  expira_em: string
+  resultado: {
+    status: 'autorizada' | 'recusada'
+    respondida_em: string | null
+    motivo_recusa: string | null
+  } | null
+}
+
+export async function obterLinkPublico(token: string): Promise<RespostaPublico> {
+  return requisitar<{ ok: true } & RespostaPublico>(`/api/publico/${token}`)
+}
+
+export async function responderLinkPublico(
+  token: string,
+  decisao: 'autorizar' | 'recusar',
+  motivo?: string,
+): Promise<{ resultado: 'autorizada' | 'recusada' }> {
+  return requisitar<{ ok: true; resultado: 'autorizada' | 'recusada' }>(
+    `/api/publico/${token}/responder`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ decisao, motivo }),
+    },
+  )
+}
+
+export function urlArquivoPublico(token: string): string {
+  return `${API_URL}/api/publico/${token}/arquivo`
 }

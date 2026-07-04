@@ -3,10 +3,14 @@
 // Sempre com parâmetros vinculados (bind) — nunca interpolar valores em SQL.
 import { Hono } from 'hono';
 import { parseDocumentoFiscal } from '../lib/parser-fiscal';
+import { gerarToken, hashToken, VALIDADE_TOKEN_MS } from '../lib/tokens';
+import { montarLinkWhatsApp } from '../lib/notificacao';
 
 type Bindings = {
   DB: D1Database;
   STORAGE: R2Bucket;
+  TOKEN_SECRET: string;
+  PUBLIC_BASE_URL: string;
 };
 
 const notasRouter = new Hono<{ Bindings: Bindings }>();
@@ -115,7 +119,36 @@ async function montarNotaDetalhe(db: D1Database, id: string) {
     .bind(id)
     .all<{ id: string; tipo_evento: string; detalhes: string | null; criado_em: string }>();
 
+  // Último token da nota — pro painel mostrar se o link está ativo/expirado.
+  // Expiração preguiçosa: se o prazo passou e ainda consta 'ativo', corrige aqui.
+  const ultimoToken = await db
+    .prepare(
+      `SELECT id, status, expira_em, criado_em
+       FROM tokens WHERE nota_id = ?
+       ORDER BY criado_em DESC, rowid DESC LIMIT 1`
+    )
+    .bind(id)
+    .first<{ id: string; status: string; expira_em: string; criado_em: string }>();
+
+  let link: { status: string; expira_em: string; criado_em: string } | null = null;
+  if (ultimoToken) {
+    let statusLink = ultimoToken.status;
+    if (statusLink === 'ativo' && ultimoToken.expira_em < new Date().toISOString()) {
+      await db
+        .prepare(`UPDATE tokens SET status = 'expirado' WHERE id = ? AND status = 'ativo'`)
+        .bind(ultimoToken.id)
+        .run();
+      statusLink = 'expirado';
+    }
+    link = {
+      status: statusLink,
+      expira_em: ultimoToken.expira_em,
+      criado_em: ultimoToken.criado_em,
+    };
+  }
+
   return {
+    link,
     ...paraResumo(nota),
     chave_acesso: nota.chave_acesso,
     natureza_operacao: nota.natureza_operacao,
@@ -523,6 +556,110 @@ notasRouter.get('/:id', async (c) => {
     return c.json({ ok: false, erro: 'Nota não encontrada' }, 404);
   }
   return c.json({ ok: true, nota });
+});
+
+// POST /api/notas/:id/enviar-whatsapp — gera o magic link (invalidando os
+// anteriores), marca a nota como enviada_gestor e devolve a URL do wa.me
+// pronta pro admin só apertar enviar (seção 7 da especificação).
+notasRouter.post('/:id/enviar-whatsapp', async (c) => {
+  if (!c.env.TOKEN_SECRET) {
+    console.error('TOKEN_SECRET não configurado no Worker');
+    return c.json({ ok: false, erro: 'Erro interno do servidor.' }, 500);
+  }
+
+  const id = c.req.param('id');
+  const nota = await c.env.DB.prepare(
+    `SELECT n.id, n.status, n.numero, n.emitente_nome, n.valor, n.data_emissao,
+            g.id AS gestor_id, g.nome AS gestor_nome, g.whatsapp AS gestor_whatsapp
+     FROM notas n
+     LEFT JOIN gestores g ON g.id = n.gestor_id
+     WHERE n.id = ?`
+  )
+    .bind(id)
+    .first<{
+      id: string;
+      status: string;
+      numero: string | null;
+      emitente_nome: string | null;
+      valor: number | null;
+      data_emissao: string | null;
+      gestor_id: string | null;
+      gestor_nome: string | null;
+      gestor_whatsapp: string | null;
+    }>();
+
+  if (!nota) {
+    return c.json({ ok: false, erro: 'Nota não encontrada' }, 404);
+  }
+  if (!nota.gestor_id || !nota.gestor_whatsapp || !nota.gestor_nome) {
+    return c.json({ ok: false, erro: 'A nota não tem gestor definido.' }, 400);
+  }
+  // Reenviar é permitido enquanto não houver decisão final aproveitada:
+  // recebida (1º envio), enviada_gestor (link perdido/expirado), recusada (reenvio).
+  if (nota.status !== 'recebida' && nota.status !== 'enviada_gestor' && nota.status !== 'recusada') {
+    return c.json(
+      { ok: false, erro: 'Esta nota já foi autorizada — não faz sentido reenviar o link.' },
+      400
+    );
+  }
+
+  const ehReenvio =
+    (await c.env.DB.prepare('SELECT id FROM tokens WHERE nota_id = ? LIMIT 1').bind(id).first()) !==
+    null;
+
+  const token = gerarToken();
+  const tokenHash = await hashToken(token, c.env.TOKEN_SECRET);
+  const agora = new Date().toISOString();
+  const expiraEm = new Date(Date.now() + VALIDADE_TOKEN_MS).toISOString();
+  const ip = c.req.header('cf-connecting-ip') ?? null;
+  const userAgent = c.req.header('user-agent') ?? null;
+
+  const eventoAuditoria = (tipoEvento: string, detalhes: Record<string, unknown>) =>
+    c.env.DB.prepare(
+      `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).bind(crypto.randomUUID(), id, tipoEvento, JSON.stringify(detalhes), ip, userAgent, agora);
+
+  const comandos = [
+    // Reenvio invalida QUALQUER token anterior ainda ativo (seção 7.1)
+    c.env.DB.prepare(`UPDATE tokens SET status = 'invalidado' WHERE nota_id = ? AND status = 'ativo'`).bind(
+      id
+    ),
+    c.env.DB.prepare(
+      `INSERT INTO tokens (id, nota_id, token_hash, status, expira_em, criado_em)
+       VALUES (?, ?, ?, 'ativo', ?, ?)`
+    ).bind(crypto.randomUUID(), id, tokenHash, expiraEm, agora),
+    c.env.DB.prepare(`UPDATE notas SET status = 'enviada_gestor', atualizada_em = ? WHERE id = ?`).bind(
+      agora,
+      id
+    ),
+    eventoAuditoria('link_gerado', { expira_em: expiraEm }),
+  ];
+  if (ehReenvio) {
+    comandos.push(eventoAuditoria('reenvio', { status_anterior: nota.status }));
+  }
+  comandos.push(eventoAuditoria('link_enviado', { gestor: nota.gestor_nome }));
+  await c.env.DB.batch(comandos);
+
+  const magicLink = `${c.env.PUBLIC_BASE_URL}/a/${token}`;
+  const waUrl = montarLinkWhatsApp({
+    gestorNome: nota.gestor_nome,
+    gestorWhatsapp: nota.gestor_whatsapp,
+    emitenteNome: nota.emitente_nome ?? '(emitente não informado)',
+    valorCentavos: nota.valor,
+    numero: nota.numero,
+    dataEmissao: nota.data_emissao,
+    magicLink,
+  });
+
+  const notaAtualizada = await montarNotaDetalhe(c.env.DB, id);
+  return c.json({
+    ok: true,
+    magic_url: magicLink,
+    wa_url: waUrl,
+    expira_em: expiraEm,
+    nota: notaAtualizada,
+  });
 });
 
 // Serve um objeto do R2 inline (documento ou boleto da nota)

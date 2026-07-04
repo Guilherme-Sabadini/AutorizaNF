@@ -1,5 +1,5 @@
 # AutorizaNF — Estado do Projeto
-### Ponto de salvamento · 04/07/2026 (Etapa 1 concluída e no ar)
+### Ponto de salvamento · 04/07/2026 (Etapas 1 e 2 concluídas e no ar)
 
 > Sistema interno da **Barbieri Transportes** para autorização de notas fiscais
 > por gestores regionais via magic link no WhatsApp. A especificação completa
@@ -33,8 +33,9 @@
 - **Frontend (Pages):** projeto `autorizanf` → https://autorizanf.pages.dev
 - **Banco D1:** `autorizanf-db` (ID: `157c5c05-0de4-42e7-8402-170349fdb671`), binding `DB`
 - **R2:** bucket `autorizanf-files`, binding `STORAGE`
-- **Segredos do Worker (futuros):** `TOKEN_SECRET` (HMAC dos magic links),
-  `ADMIN_PASSWORD` (senha da área admin) — nunca no código.
+- **Segredos do Worker:** `TOKEN_SECRET` (HMAC dos magic links — **já
+  configurado** em 04/07/2026); `ADMIN_PASSWORD` (senha da área admin —
+  futuro, Etapa 4). Nunca no código.
 
 ## Pastas
 
@@ -80,9 +81,19 @@ aceita localhost:3000, localhost:5173 e *.autorizanf.pages.dev).
   (`node --experimental-strip-types scripts/testa-parser.ts` na pasta apps/api).
   Testado em produção de ponta a ponta: análise, cadastro, duplicidade (409),
   download do R2 — nota de teste removida depois. *(concluída em 04/07/2026)*
-- [ ] **Etapa 2 — Magic link:** token HMAC de uso único (hash no banco),
-  botão wa.me, página pública mobile Autorizar/Recusar, expiração 7 dias,
-  reenvio.
+- [x] **Etapa 2 — Magic link:** token aleatório de 256 bits, no banco só o
+  HMAC-SHA256 (secret `TOKEN_SECRET`, já configurado no Worker); rotas públicas
+  `/api/publico/:token` (resumo sem boleto, responder com uso único atômico,
+  arquivo p/ NFS-e) com rate limiting básico por IP; página pública mobile
+  `/a/:token` (Autorizar/Recusar em duas etapas, motivo obrigatório ≥10 chars,
+  telas de expirado/substituído/já respondida); botão "Enviar por WhatsApp" no
+  detalhe da nota (wa.me via `lib/notificacao.ts` — trocar pela Cloud API na
+  Fase 2 mexendo só ali) + copiar link; reenvio invalida tokens anteriores;
+  eventos link_gerado/link_enviado/link_aberto (IP+user-agent)/autorizada/
+  recusada/reenvio. `PUBLIC_BASE_URL` em [vars] no wrangler.toml. Testado em
+  produção: ciclo recusa→reenvio→autorização completo, uso único (409),
+  motivo curto (400), reenvio pós-autorização bloqueado. *(concluída em
+  04/07/2026)*
 - [ ] **Etapa 3 — Fila e auditoria:** fila "A pagar" com semáforo, marcar/
   desfazer envio ao financeiro, timeline de auditoria, evento link_aberto.
 - [ ] **Etapa 4 — Acabamento:** tela de configuração de gestores, proteção
