@@ -1,0 +1,569 @@
+// Rotas de notas — análise (parse do XML), cadastro com upload pro R2,
+// listagem com filtros/contadores, detalhe com eventos e download dos arquivos.
+// Sempre com parâmetros vinculados (bind) — nunca interpolar valores em SQL.
+import { Hono } from 'hono';
+import { parseDocumentoFiscal } from '../lib/parser-fiscal';
+
+type Bindings = {
+  DB: D1Database;
+  STORAGE: R2Bucket;
+};
+
+const notasRouter = new Hono<{ Bindings: Bindings }>();
+
+const TAMANHO_MAXIMO = 10 * 1024 * 1024; // 10 MB
+
+// ---- Helpers de arquivo ----
+
+function temExtensao(nome: string, extensao: string): boolean {
+  return nome.toLowerCase().endsWith(`.${extensao}`);
+}
+
+// Aceita por content-type OU pela extensão do nome do arquivo
+function ehXml(arquivo: File): boolean {
+  const tipo = (arquivo.type || '').toLowerCase();
+  return tipo.includes('xml') || temExtensao(arquivo.name, 'xml');
+}
+
+function ehPdf(arquivo: File): boolean {
+  const tipo = (arquivo.type || '').toLowerCase();
+  return tipo.includes('pdf') || temExtensao(arquivo.name, 'pdf');
+}
+
+function textoOuNull(valor: unknown): string | null {
+  return typeof valor === 'string' && valor.trim() !== '' ? valor.trim() : null;
+}
+
+// ---- Helpers de banco ----
+
+// Linha de nota como vem do D1 (snake_case, já no formato do contrato)
+type LinhaNota = {
+  id: string;
+  tipo: string;
+  chave_acesso: string | null;
+  numero: string | null;
+  serie: string | null;
+  emitente_nome: string | null;
+  emitente_cnpj: string | null;
+  uf_emitente: string | null;
+  valor: number | null;
+  natureza_operacao: string | null;
+  data_emissao: string | null;
+  arquivo_r2_key: string | null;
+  boleto_r2_key: string | null;
+  boleto_vencimento: string | null;
+  boleto_valor: number | null;
+  gestor_id: string | null;
+  gestor_nome: string | null;
+  status: string;
+  motivo_recusa: string | null;
+  respondida_em: string | null;
+  criada_em: string;
+  atualizada_em: string;
+};
+
+// NotaResumo do contrato — campos na ordem e com os nomes combinados
+function paraResumo(nota: LinhaNota) {
+  return {
+    id: nota.id,
+    tipo: nota.tipo,
+    numero: nota.numero,
+    serie: nota.serie,
+    emitente_nome: nota.emitente_nome,
+    emitente_cnpj: nota.emitente_cnpj,
+    uf_emitente: nota.uf_emitente,
+    valor: nota.valor,
+    status: nota.status,
+    data_emissao: nota.data_emissao,
+    criada_em: nota.criada_em,
+    gestor_id: nota.gestor_id,
+    gestor_nome: nota.gestor_nome,
+    boleto_vencimento: nota.boleto_vencimento,
+  };
+}
+
+// detalhes é gravado como JSON string; devolve o objeto (ou o texto cru se não for JSON)
+function parseDetalhes(detalhes: string | null): unknown {
+  if (detalhes === null) return null;
+  try {
+    return JSON.parse(detalhes);
+  } catch {
+    return detalhes;
+  }
+}
+
+// NotaDetalhe do contrato = NotaResumo + campos extras + eventos (mais recente primeiro)
+async function montarNotaDetalhe(db: D1Database, id: string) {
+  const nota = await db
+    .prepare(
+      `SELECT n.*, g.nome AS gestor_nome
+       FROM notas n
+       LEFT JOIN gestores g ON g.id = n.gestor_id
+       WHERE n.id = ?`
+    )
+    .bind(id)
+    .first<LinhaNota>();
+  if (!nota) return null;
+
+  const { results: eventos } = await db
+    .prepare(
+      `SELECT id, tipo_evento, detalhes, criado_em
+       FROM eventos_auditoria
+       WHERE nota_id = ?
+       ORDER BY criado_em DESC, rowid DESC`
+    )
+    .bind(id)
+    .all<{ id: string; tipo_evento: string; detalhes: string | null; criado_em: string }>();
+
+  return {
+    ...paraResumo(nota),
+    chave_acesso: nota.chave_acesso,
+    natureza_operacao: nota.natureza_operacao,
+    arquivo_r2_key: nota.arquivo_r2_key,
+    boleto_r2_key: nota.boleto_r2_key,
+    boleto_valor: nota.boleto_valor,
+    motivo_recusa: nota.motivo_recusa,
+    respondida_em: nota.respondida_em,
+    atualizada_em: nota.atualizada_em,
+    eventos: eventos.map((evento) => ({
+      id: evento.id,
+      tipo_evento: evento.tipo_evento,
+      detalhes: parseDetalhes(evento.detalhes),
+      criado_em: evento.criado_em,
+    })),
+  };
+}
+
+// Sugere o gestor ativo cujo array de UFs contém a UF do emitente
+async function sugerirGestor(db: D1Database, uf: string | null): Promise<string | null> {
+  if (!uf) return null;
+  const { results } = await db
+    .prepare('SELECT id, ufs FROM gestores WHERE ativo = 1')
+    .all<{ id: string; ufs: string }>();
+  for (const gestor of results) {
+    try {
+      const ufs = JSON.parse(gestor.ufs);
+      if (Array.isArray(ufs) && ufs.includes(uf)) return gestor.id;
+    } catch {
+      // ufs mal formatado: ignora este gestor
+    }
+  }
+  return null;
+}
+
+// ---- Rotas ----
+
+// POST /api/notas/analisar — parse do XML sem gravar nada (pré-visualização)
+notasRouter.post('/analisar', async (c) => {
+  let corpo: Record<string, string | File>;
+  try {
+    corpo = await c.req.parseBody();
+  } catch {
+    return c.json(
+      { ok: false, erro: "Envie o arquivo como multipart/form-data no campo 'arquivo'." },
+      400
+    );
+  }
+
+  const arquivo = corpo['arquivo'];
+  if (!(arquivo instanceof File)) {
+    return c.json({ ok: false, erro: "Envie o XML da nota no campo 'arquivo'." }, 400);
+  }
+  if (arquivo.size > TAMANHO_MAXIMO) {
+    return c.json({ ok: false, erro: 'Arquivo muito grande — o limite é 10 MB.' }, 400);
+  }
+  if (!ehXml(arquivo)) {
+    return c.json(
+      { ok: false, erro: 'Para análise automática, envie o XML da NF-e ou CT-e.' },
+      400
+    );
+  }
+
+  const resultado = parseDocumentoFiscal(await arquivo.text());
+  if (!resultado.ok) {
+    return c.json({ ok: false, erro: resultado.erro }, 400);
+  }
+
+  const { dados } = resultado;
+  const avisos = [...resultado.avisos];
+
+  // Duplicidade pela chave de acesso (não bloqueia a análise, só avisa)
+  const existente = await c.env.DB.prepare('SELECT id FROM notas WHERE chave_acesso = ?')
+    .bind(dados.chave_acesso)
+    .first();
+  const duplicada = existente !== null;
+  if (duplicada) avisos.push('Esta nota já foi cadastrada');
+
+  // Sugestão de gestor pela UF do emitente
+  const gestorSugeridoId = await sugerirGestor(c.env.DB, dados.uf_emitente);
+  if (!gestorSugeridoId) {
+    avisos.push(
+      dados.uf_emitente
+        ? `Nenhum gestor atende a UF ${dados.uf_emitente} — escolha o gestor manualmente`
+        : 'UF do emitente não identificada — escolha o gestor manualmente'
+    );
+  }
+
+  return c.json({
+    ok: true,
+    dados,
+    avisos,
+    duplicada,
+    gestor_sugerido_id: gestorSugeridoId,
+  });
+});
+
+// POST /api/notas — cadastra a nota: grava arquivos no R2 e a linha no D1
+notasRouter.post('/', async (c) => {
+  let corpo: Record<string, string | File>;
+  try {
+    corpo = await c.req.parseBody();
+  } catch {
+    return c.json(
+      { ok: false, erro: "Envie os dados como multipart/form-data com os campos 'arquivo' e 'dados'." },
+      400
+    );
+  }
+
+  // --- arquivo (obrigatório: XML ou PDF, até 10 MB) ---
+  const arquivo = corpo['arquivo'];
+  if (!(arquivo instanceof File)) {
+    return c.json({ ok: false, erro: "Envie o documento no campo 'arquivo'." }, 400);
+  }
+  if (arquivo.size > TAMANHO_MAXIMO) {
+    return c.json({ ok: false, erro: 'Arquivo muito grande — o limite é 10 MB.' }, 400);
+  }
+  if (!ehXml(arquivo) && !ehPdf(arquivo)) {
+    return c.json({ ok: false, erro: 'O arquivo da nota deve ser XML ou PDF.' }, 400);
+  }
+
+  // --- boleto (opcional: só PDF, até 10 MB) ---
+  const boletoBruto = corpo['boleto'];
+  let boleto: File | null = null;
+  if (boletoBruto !== undefined) {
+    if (!(boletoBruto instanceof File)) {
+      return c.json({ ok: false, erro: "O campo 'boleto' deve ser um arquivo PDF." }, 400);
+    }
+    if (boletoBruto.size > TAMANHO_MAXIMO) {
+      return c.json({ ok: false, erro: 'Boleto muito grande — o limite é 10 MB.' }, 400);
+    }
+    if (!ehPdf(boletoBruto)) {
+      return c.json({ ok: false, erro: 'O boleto deve ser um arquivo PDF.' }, 400);
+    }
+    boleto = boletoBruto;
+  }
+
+  // --- dados (string JSON) ---
+  const dadosBruto = corpo['dados'];
+  if (typeof dadosBruto !== 'string' || dadosBruto.trim() === '') {
+    return c.json({ ok: false, erro: "Envie o campo 'dados' com o JSON da nota." }, 400);
+  }
+  let dadosJson: Record<string, unknown>;
+  try {
+    const lido = JSON.parse(dadosBruto);
+    if (!lido || typeof lido !== 'object' || Array.isArray(lido)) throw new Error('não é objeto');
+    dadosJson = lido as Record<string, unknown>;
+  } catch {
+    return c.json({ ok: false, erro: "O campo 'dados' não é um JSON válido." }, 400);
+  }
+
+  const tipoInformado = dadosJson.tipo;
+  if (tipoInformado !== 'nfe' && tipoInformado !== 'cte' && tipoInformado !== 'nfse') {
+    return c.json({ ok: false, erro: "Tipo de nota inválido — use 'nfe', 'cte' ou 'nfse'." }, 400);
+  }
+
+  const gestorIdBruto = dadosJson.gestor_id;
+  if (typeof gestorIdBruto !== 'string' || gestorIdBruto.trim() === '') {
+    return c.json({ ok: false, erro: 'Informe o gestor responsável (gestor_id).' }, 400);
+  }
+  const gestorId = gestorIdBruto.trim();
+  const gestor = await c.env.DB.prepare('SELECT id FROM gestores WHERE id = ?')
+    .bind(gestorId)
+    .first();
+  if (!gestor) {
+    return c.json({ ok: false, erro: 'Gestor não encontrado.' }, 400);
+  }
+
+  // --- metadados do boleto (opcionais) ---
+  let boletoVencimento: string | null = null;
+  const vencimentoBruto = dadosJson.boleto_vencimento;
+  if (vencimentoBruto !== undefined && vencimentoBruto !== null) {
+    if (typeof vencimentoBruto !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(vencimentoBruto)) {
+      return c.json(
+        { ok: false, erro: 'Vencimento do boleto inválido — use o formato AAAA-MM-DD.' },
+        400
+      );
+    }
+    boletoVencimento = vencimentoBruto;
+  }
+
+  let boletoValor: number | null = null;
+  const boletoValorBruto = dadosJson.boleto_valor;
+  if (boletoValorBruto !== undefined && boletoValorBruto !== null) {
+    if (
+      typeof boletoValorBruto !== 'number' ||
+      !Number.isInteger(boletoValorBruto) ||
+      boletoValorBruto < 0
+    ) {
+      return c.json(
+        { ok: false, erro: 'Valor do boleto inválido — envie em centavos (número inteiro).' },
+        400
+      );
+    }
+    boletoValor = boletoValorBruto;
+  }
+
+  // --- monta os campos da nota conforme o tipo ---
+  let tipo: 'nfe' | 'cte' | 'nfse';
+  let chaveAcesso: string | null = null;
+  let numero: string | null = null;
+  let serie: string | null = null;
+  let emitenteNome: string;
+  let emitenteCnpj: string | null = null;
+  let ufEmitente: string | null = null;
+  let valor: number;
+  let naturezaOperacao: string | null = null;
+  let dataEmissao: string | null = null;
+
+  if (tipoInformado === 'nfe' || tipoInformado === 'cte') {
+    // NF-e/CT-e: o servidor RE-PARSEIA o XML e usa os dados extraídos dele.
+    // Do JSON só aproveitamos gestor_id e boleto_*.
+    if (!ehXml(arquivo)) {
+      return c.json({ ok: false, erro: 'Para NF-e/CT-e, envie o XML do documento.' }, 400);
+    }
+    const resultado = parseDocumentoFiscal(await arquivo.text());
+    if (!resultado.ok) {
+      return c.json({ ok: false, erro: resultado.erro }, 400);
+    }
+    const dados = resultado.dados;
+    tipo = dados.tipo;
+    chaveAcesso = dados.chave_acesso;
+    numero = dados.numero;
+    serie = dados.serie;
+    emitenteNome = dados.emitente_nome;
+    emitenteCnpj = dados.emitente_cnpj;
+    ufEmitente = dados.uf_emitente;
+    valor = dados.valor;
+    naturezaOperacao = dados.natureza_operacao;
+    dataEmissao = dados.data_emissao;
+
+    const existente = await c.env.DB.prepare('SELECT id FROM notas WHERE chave_acesso = ?')
+      .bind(chaveAcesso)
+      .first();
+    if (existente) {
+      return c.json({ ok: false, erro: 'Esta nota já foi cadastrada' }, 409);
+    }
+  } else {
+    // NFS-e: sem parse — usa os campos manuais do JSON; chave_acesso fica null
+    tipo = 'nfse';
+    const nomeBruto = dadosJson.emitente_nome;
+    if (typeof nomeBruto !== 'string' || nomeBruto.trim() === '') {
+      return c.json({ ok: false, erro: 'Para NFS-e, informe o nome do emitente.' }, 400);
+    }
+    emitenteNome = nomeBruto.trim();
+
+    const valorBruto = dadosJson.valor;
+    if (typeof valorBruto !== 'number' || !Number.isInteger(valorBruto) || valorBruto <= 0) {
+      return c.json(
+        { ok: false, erro: 'Para NFS-e, informe o valor em centavos (número inteiro).' },
+        400
+      );
+    }
+    valor = valorBruto;
+
+    emitenteCnpj = textoOuNull(dadosJson.emitente_cnpj);
+    numero = textoOuNull(dadosJson.numero);
+    serie = textoOuNull(dadosJson.serie);
+    dataEmissao = textoOuNull(dadosJson.data_emissao);
+  }
+
+  // --- grava arquivos no R2 ---
+  const id = crypto.randomUUID();
+  const agora = new Date().toISOString();
+
+  const extensaoArquivo = ehXml(arquivo) ? 'xml' : 'pdf';
+  const contentTypeArquivo = extensaoArquivo === 'xml' ? 'application/xml' : 'application/pdf';
+  const arquivoKey = `notas/${id}/documento.${extensaoArquivo}`;
+  await c.env.STORAGE.put(arquivoKey, await arquivo.arrayBuffer(), {
+    httpMetadata: { contentType: contentTypeArquivo },
+  });
+
+  let boletoKey: string | null = null;
+  if (boleto) {
+    boletoKey = `notas/${id}/boleto.pdf`;
+    await c.env.STORAGE.put(boletoKey, await boleto.arrayBuffer(), {
+      httpMetadata: { contentType: 'application/pdf' },
+    });
+  }
+
+  // --- insere a nota (nasce sempre com status "recebida") ---
+  try {
+    await c.env.DB.prepare(
+      `INSERT INTO notas (
+         id, tipo, chave_acesso, numero, serie, emitente_nome, emitente_cnpj, uf_emitente,
+         valor, natureza_operacao, data_emissao, arquivo_r2_key, boleto_r2_key,
+         boleto_vencimento, boleto_valor, gestor_id, status, criada_em, atualizada_em
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'recebida', ?, ?)`
+    )
+      .bind(
+        id,
+        tipo,
+        chaveAcesso,
+        numero,
+        serie,
+        emitenteNome,
+        emitenteCnpj,
+        ufEmitente,
+        valor,
+        naturezaOperacao,
+        dataEmissao,
+        arquivoKey,
+        boletoKey,
+        boletoVencimento,
+        boletoValor,
+        gestorId,
+        agora,
+        agora
+      )
+      .run();
+  } catch (erro) {
+    // Corrida rara: outra requisição cadastrou a mesma chave entre o SELECT e o INSERT.
+    // Limpa os arquivos órfãos do R2 e responde como duplicada.
+    const mensagem = erro instanceof Error ? erro.message : String(erro);
+    if (mensagem.includes('UNIQUE')) {
+      await c.env.STORAGE.delete(arquivoKey);
+      if (boletoKey) await c.env.STORAGE.delete(boletoKey);
+      return c.json({ ok: false, erro: 'Esta nota já foi cadastrada' }, 409);
+    }
+    throw erro;
+  }
+
+  // --- evento de auditoria "upload" ---
+  await c.env.DB.prepare(
+    `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+     VALUES (?, ?, 'upload', ?, ?, ?, ?)`
+  )
+    .bind(
+      crypto.randomUUID(),
+      id,
+      JSON.stringify({ nome_arquivo: arquivo.name, tipo, tem_boleto: boleto !== null }),
+      c.req.header('cf-connecting-ip') ?? null,
+      c.req.header('user-agent') ?? null,
+      agora
+    )
+    .run();
+
+  const nota = await montarNotaDetalhe(c.env.DB, id);
+  return c.json({ ok: true, nota }, 201);
+});
+
+// GET /api/notas — listagem com filtros; contadores ignoram os filtros
+notasRouter.get('/', async (c) => {
+  const status = c.req.query('status');
+  const tipo = c.req.query('tipo');
+  const gestorId = c.req.query('gestor_id');
+  const busca = c.req.query('busca');
+
+  // Condições fixas (whitelist) — os VALORES sempre vão por bind
+  const condicoes: string[] = [];
+  const parametros: string[] = [];
+  if (status) {
+    condicoes.push('n.status = ?');
+    parametros.push(status);
+  }
+  if (tipo) {
+    condicoes.push('n.tipo = ?');
+    parametros.push(tipo);
+  }
+  if (gestorId) {
+    condicoes.push('n.gestor_id = ?');
+    parametros.push(gestorId);
+  }
+  if (busca) {
+    const termo = `%${busca.toLowerCase()}%`;
+    condicoes.push(
+      '(LOWER(n.emitente_nome) LIKE ? OR LOWER(n.numero) LIKE ? OR LOWER(n.chave_acesso) LIKE ?)'
+    );
+    parametros.push(termo, termo, termo);
+  }
+  const where = condicoes.length > 0 ? `WHERE ${condicoes.join(' AND ')}` : '';
+
+  const { results } = await c.env.DB.prepare(
+    `SELECT n.id, n.tipo, n.numero, n.serie, n.emitente_nome, n.emitente_cnpj,
+            n.uf_emitente, n.valor, n.status, n.data_emissao, n.criada_em,
+            n.gestor_id, g.nome AS gestor_nome, n.boleto_vencimento
+     FROM notas n
+     LEFT JOIN gestores g ON g.id = n.gestor_id
+     ${where}
+     ORDER BY n.criada_em DESC`
+  )
+    .bind(...parametros)
+    .all<LinhaNota>();
+
+  // Contadores sobre TODAS as notas (ignoram os filtros da listagem)
+  const contadores = await c.env.DB.prepare(
+    `SELECT
+       COALESCE(SUM(CASE WHEN status = 'enviada_gestor' THEN 1 ELSE 0 END), 0) AS aguardando_gestor,
+       COALESCE(SUM(CASE WHEN status IN ('autorizada', 'enviada_financeiro') THEN 1 ELSE 0 END), 0) AS autorizadas,
+       COALESCE(SUM(CASE WHEN status = 'autorizada' THEN 1 ELSE 0 END), 0) AS a_pagar
+     FROM notas`
+  ).first<{ aguardando_gestor: number; autorizadas: number; a_pagar: number }>();
+
+  return c.json({
+    ok: true,
+    notas: results.map(paraResumo),
+    contadores: contadores ?? { aguardando_gestor: 0, autorizadas: 0, a_pagar: 0 },
+  });
+});
+
+// GET /api/notas/:id — detalhe completo com a trilha de eventos
+notasRouter.get('/:id', async (c) => {
+  const nota = await montarNotaDetalhe(c.env.DB, c.req.param('id'));
+  if (!nota) {
+    return c.json({ ok: false, erro: 'Nota não encontrada' }, 404);
+  }
+  return c.json({ ok: true, nota });
+});
+
+// Serve um objeto do R2 inline (documento ou boleto da nota)
+async function responderArquivoR2(
+  env: Bindings,
+  notaId: string,
+  coluna: 'arquivo_r2_key' | 'boleto_r2_key'
+): Promise<Response | null> {
+  // "coluna" vem de um union literal fixo do código, nunca do usuário
+  const linha = await env.DB.prepare(`SELECT ${coluna} AS chave FROM notas WHERE id = ?`)
+    .bind(notaId)
+    .first<{ chave: string | null }>();
+  if (!linha || !linha.chave) return null;
+
+  const objeto = await env.STORAGE.get(linha.chave);
+  if (!objeto) return null;
+
+  const nomeArquivo = linha.chave.split('/').pop() ?? 'arquivo';
+  const contentType =
+    objeto.httpMetadata?.contentType ??
+    (nomeArquivo.endsWith('.xml') ? 'application/xml' : 'application/pdf');
+
+  return new Response(objeto.body, {
+    status: 200,
+    headers: {
+      'Content-Type': contentType,
+      'Content-Disposition': `inline; filename="${nomeArquivo}"`,
+    },
+  });
+}
+
+// GET /api/notas/:id/arquivo — stream do documento (XML ou PDF)
+notasRouter.get('/:id/arquivo', async (c) => {
+  const resposta = await responderArquivoR2(c.env, c.req.param('id'), 'arquivo_r2_key');
+  return resposta ?? c.json({ ok: false, erro: 'Arquivo não encontrado' }, 404);
+});
+
+// GET /api/notas/:id/boleto — stream do boleto (PDF)
+notasRouter.get('/:id/boleto', async (c) => {
+  const resposta = await responderArquivoR2(c.env, c.req.param('id'), 'boleto_r2_key');
+  return resposta ?? c.json({ ok: false, erro: 'Boleto não encontrado' }, 404);
+});
+
+export default notasRouter;

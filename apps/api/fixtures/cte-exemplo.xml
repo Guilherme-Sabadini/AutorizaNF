@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<cteProc xmlns="http://www.portalfiscal.inf.br/cte" versao="4.00">
+  <CTe>
+    <infCte Id="CTe51260622333444000155570010000007771876543213" versao="4.00">
+      <ide>
+        <cUF>51</cUF>
+        <natOp>Prestacao de servico de transporte</natOp>
+        <mod>57</mod>
+        <serie>1</serie>
+        <nCT>777</nCT>
+        <dhEmi>2026-06-20T08:30:00-04:00</dhEmi>
+      </ide>
+      <emit>
+        <CNPJ>22333444000155</CNPJ>
+        <xNome>Transportes Mato Grosso LTDA</xNome>
+        <enderEmit>
+          <xMun>Cuiaba</xMun>
+          <UF>MT</UF>
+        </enderEmit>
+      </emit>
+      <vPrest>
+        <vTPrest>890.10</vTPrest>
+        <vRec>890.10</vRec>
+      </vPrest>
+    </infCte>
+  </CTe>
+</cteProc>

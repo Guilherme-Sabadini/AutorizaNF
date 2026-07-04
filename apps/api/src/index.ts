@@ -1,6 +1,8 @@
 // AutorizaNF API — Worker principal (Hono + D1 + R2)
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
+import gestoresRouter from './routes/gestores';
+import notasRouter from './routes/notas';
 
 // Bindings do ambiente Cloudflare (definidos no wrangler.toml)
 type Bindings = {
@@ -53,6 +55,16 @@ app.get('/api/health/db', async (c) => {
     const mensagem = erro instanceof Error ? erro.message : String(erro);
     return c.json({ ok: false, erro: mensagem }, 500);
   }
+});
+
+// Rotas de negócio (Etapa 1: gestores + notas)
+app.route('/api/gestores', gestoresRouter);
+app.route('/api/notas', notasRouter);
+
+// Erro não tratado vira JSON no mesmo formato do resto da API
+app.onError((erro, c) => {
+  console.error('Erro não tratado:', erro);
+  return c.json({ ok: false, erro: 'Erro interno do servidor.' }, 500);
 });
 
 export default app;

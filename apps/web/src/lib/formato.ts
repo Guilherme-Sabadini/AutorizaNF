@@ -1,0 +1,83 @@
+import type { StatusNota, TipoNota } from './api'
+
+const formatadorDinheiro = new Intl.NumberFormat('pt-BR', {
+  style: 'currency',
+  currency: 'BRL',
+})
+
+/** 123456 -> "R$ 1.234,56" · null -> "—" */
+export function dinheiro(centavos: number | null | undefined): string {
+  if (centavos === null || centavos === undefined) return '—'
+  return formatadorDinheiro.format(centavos / 100)
+}
+
+/** "2026-06-15" ou ISO completo -> "15/06/2026" */
+export function dataBr(iso: string | null | undefined): string {
+  if (!iso) return '—'
+  const [ano, mes, dia] = iso.slice(0, 10).split('-')
+  if (!ano || !mes || !dia) return iso
+  return `${dia}/${mes}/${ano}`
+}
+
+/** ISO com hora -> "15/06/2026 14:32" */
+export function dataHoraBr(iso: string | null | undefined): string {
+  if (!iso) return '—'
+  const data = new Date(iso)
+  if (Number.isNaN(data.getTime())) return dataBr(iso)
+  return data.toLocaleString('pt-BR', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
+/** "11222333000181" -> "11.222.333/0001-81" */
+export function cnpj(valor: string | null | undefined): string {
+  if (!valor) return '—'
+  const digitos = valor.replace(/\D/g, '')
+  if (digitos.length !== 14) return valor
+  return digitos.replace(
+    /^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/,
+    '$1.$2.$3/$4-$5',
+  )
+}
+
+/**
+ * "1.234,56" ou "1234,56" ou "1234" -> centavos (int).
+ * Retorna null quando o texto não é um valor válido.
+ */
+export function parseDinheiroBr(texto: string): number | null {
+  const limpo = texto.trim().replace(/^R\$\s*/i, '')
+  if (!limpo) return null
+  if (!/^[\d.,]+$/.test(limpo)) return null
+  // remove separador de milhar e troca vírgula decimal por ponto
+  const normalizado = limpo.replace(/\./g, '').replace(',', '.')
+  const numero = Number(normalizado)
+  if (!Number.isFinite(numero) || numero < 0) return null
+  return Math.round(numero * 100)
+}
+
+export const STATUS_LABEL: Record<StatusNota, string> = {
+  recebida: 'Recebida',
+  enviada_gestor: 'Aguardando gestor',
+  autorizada: 'Autorizada',
+  recusada: 'Recusada',
+  enviada_financeiro: 'Enviada ao financeiro',
+}
+
+/** Classes Tailwind do badge de status */
+export const STATUS_COR: Record<StatusNota, string> = {
+  recebida: 'bg-gray-100 text-gray-700',
+  enviada_gestor: 'bg-blue-100 text-blue-700',
+  autorizada: 'bg-green-100 text-green-700',
+  recusada: 'bg-red-100 text-red-700',
+  enviada_financeiro: 'bg-purple-100 text-purple-700',
+}
+
+export const TIPO_LABEL: Record<TipoNota, string> = {
+  nfe: 'NF-e',
+  cte: 'CT-e',
+  nfse: 'NFS-e',
+}

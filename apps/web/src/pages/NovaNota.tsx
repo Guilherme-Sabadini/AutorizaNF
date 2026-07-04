@@ -1,0 +1,601 @@
+import { useEffect, useRef, useState, type DragEvent } from 'react'
+import { useNavigate } from 'react-router-dom'
+import {
+  analisarXml,
+  criarNota,
+  listarGestores,
+  type DadosNovaNota,
+  type Gestor,
+  type ResultadoAnalise,
+} from '../lib/api'
+import { cnpj, dataBr, dinheiro, parseDinheiroBr, TIPO_LABEL } from '../lib/formato'
+
+const TAMANHO_MAX = 10 * 1024 * 1024 // 10 MB
+
+type Modo = 'inicio' | 'analisando' | 'preview' | 'manual'
+
+function extensao(nome: string): string {
+  const partes = nome.toLowerCase().split('.')
+  return partes.length > 1 ? (partes.pop() ?? '') : ''
+}
+
+function CaixaErro({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="rounded-2xl border border-red-100 bg-red-50 p-4 text-sm text-red-700">
+      {children}
+    </div>
+  )
+}
+
+function CaixaAviso({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="rounded-2xl border border-amber-100 bg-amber-50 p-4 text-sm text-amber-800">
+      {children}
+    </div>
+  )
+}
+
+function Rotulo({
+  children,
+  obrigatorio,
+}: {
+  children: React.ReactNode
+  obrigatorio?: boolean
+}) {
+  return (
+    <label className="mb-1.5 block text-sm font-medium text-gray-700">
+      {children}
+      {obrigatorio && <span className="text-red-500"> *</span>}
+    </label>
+  )
+}
+
+const inputClasses =
+  'h-11 w-full rounded-2xl border border-gray-200 bg-white px-4 text-sm text-gray-800 shadow-sm outline-none placeholder:text-gray-400 focus:border-blue-400 focus:ring-2 focus:ring-blue-100'
+
+export default function NovaNota() {
+  const navigate = useNavigate()
+  const inputArquivoRef = useRef<HTMLInputElement>(null)
+
+  const [modo, setModo] = useState<Modo>('inicio')
+  const [arquivo, setArquivo] = useState<File | null>(null)
+  const [arrastando, setArrastando] = useState(false)
+  const [erroArquivo, setErroArquivo] = useState<string | null>(null)
+
+  const [analise, setAnalise] = useState<ResultadoAnalise | null>(null)
+  const [erroAnalise, setErroAnalise] = useState<string | null>(null)
+
+  // formulário manual (NFS-e)
+  const [emitenteNome, setEmitenteNome] = useState('')
+  const [emitenteCnpj, setEmitenteCnpj] = useState('')
+  const [numero, setNumero] = useState('')
+  const [valorTexto, setValorTexto] = useState('')
+  const [dataEmissao, setDataEmissao] = useState('')
+
+  // gestor
+  const [gestores, setGestores] = useState<Gestor[]>([])
+  const [erroGestores, setErroGestores] = useState<string | null>(null)
+  const [gestorId, setGestorId] = useState('')
+
+  // boleto (opcional)
+  const [boleto, setBoleto] = useState<File | null>(null)
+  const [erroBoleto, setErroBoleto] = useState<string | null>(null)
+  const [boletoVencimento, setBoletoVencimento] = useState('')
+  const [boletoValorTexto, setBoletoValorTexto] = useState('')
+
+  const [salvando, setSalvando] = useState(false)
+  const [erroSalvar, setErroSalvar] = useState<string | null>(null)
+
+  useEffect(() => {
+    listarGestores()
+      .then(setGestores)
+      .catch((e: Error) => setErroGestores(e.message))
+  }, [])
+
+  function reiniciar() {
+    setModo('inicio')
+    setArquivo(null)
+    setErroArquivo(null)
+    setAnalise(null)
+    setErroAnalise(null)
+    setEmitenteNome('')
+    setEmitenteCnpj('')
+    setNumero('')
+    setValorTexto('')
+    setDataEmissao('')
+    setGestorId('')
+    setBoleto(null)
+    setErroBoleto(null)
+    setBoletoVencimento('')
+    setBoletoValorTexto('')
+    setErroSalvar(null)
+    if (inputArquivoRef.current) inputArquivoRef.current.value = ''
+  }
+
+  function receberArquivo(file: File) {
+    setErroArquivo(null)
+    setErroAnalise(null)
+    setErroSalvar(null)
+
+    const ext = extensao(file.name)
+    if (ext !== 'xml' && ext !== 'pdf') {
+      setErroArquivo('Só aceitamos arquivos .xml (NF-e/CT-e) ou .pdf (NFS-e).')
+      return
+    }
+    if (file.size > TAMANHO_MAX) {
+      setErroArquivo('O arquivo é grande demais — o limite é 10 MB.')
+      return
+    }
+
+    setArquivo(file)
+    setAnalise(null)
+    setGestorId('')
+
+    if (ext === 'pdf') {
+      setModo('manual')
+      return
+    }
+
+    setModo('analisando')
+    analisarXml(file)
+      .then((resultado) => {
+        setAnalise(resultado)
+        setGestorId(resultado.gestor_sugerido_id ?? '')
+        setModo('preview')
+      })
+      .catch((e: Error) => {
+        setErroAnalise(e.message)
+        setModo('inicio')
+      })
+  }
+
+  function aoSoltar(e: DragEvent<HTMLDivElement>) {
+    e.preventDefault()
+    setArrastando(false)
+    const file = e.dataTransfer.files?.[0]
+    if (file) receberArquivo(file)
+  }
+
+  function receberBoleto(file: File | null) {
+    setErroBoleto(null)
+    if (!file) {
+      setBoleto(null)
+      return
+    }
+    if (extensao(file.name) !== 'pdf') {
+      setErroBoleto('O boleto precisa ser um arquivo PDF.')
+      return
+    }
+    if (file.size > TAMANHO_MAX) {
+      setErroBoleto('O boleto é grande demais — o limite é 10 MB.')
+      return
+    }
+    setBoleto(file)
+  }
+
+  async function salvar() {
+    if (!arquivo) return
+    setErroSalvar(null)
+
+    if (!gestorId) {
+      setErroSalvar('Selecione o gestor responsável antes de salvar.')
+      return
+    }
+
+    const dados: DadosNovaNota = {
+      tipo: modo === 'preview' && analise ? analise.dados.tipo : 'nfse',
+      gestor_id: gestorId,
+    }
+
+    if (modo === 'manual') {
+      if (!emitenteNome.trim()) {
+        setErroSalvar('Informe o nome do emitente.')
+        return
+      }
+      const valorCentavos = parseDinheiroBr(valorTexto)
+      if (valorCentavos === null || valorCentavos <= 0) {
+        setErroSalvar('Informe o valor da nota (ex.: 1.234,56).')
+        return
+      }
+      dados.emitente_nome = emitenteNome.trim()
+      if (emitenteCnpj.trim()) dados.emitente_cnpj = emitenteCnpj.trim()
+      if (numero.trim()) dados.numero = numero.trim()
+      dados.valor = valorCentavos
+      if (dataEmissao) dados.data_emissao = dataEmissao
+    }
+
+    if (boletoVencimento) dados.boleto_vencimento = boletoVencimento
+    if (boletoValorTexto.trim()) {
+      const boletoCentavos = parseDinheiroBr(boletoValorTexto)
+      if (boletoCentavos === null) {
+        setErroSalvar('O valor do boleto não parece válido (ex.: 1.234,56).')
+        return
+      }
+      dados.boleto_valor = boletoCentavos
+    }
+
+    setSalvando(true)
+    try {
+      const nota = await criarNota({ arquivo, boleto, dados })
+      navigate(`/notas/${nota.id}`)
+    } catch (e) {
+      setErroSalvar((e as Error).message)
+      setSalvando(false)
+    }
+  }
+
+  const mostrarFormulario = modo === 'preview' || modo === 'manual'
+  const salvarBloqueado =
+    salvando || (modo === 'preview' && analise?.duplicada === true)
+
+  return (
+    <div className="mx-auto max-w-2xl space-y-6">
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight text-gray-900">
+          Nova nota
+        </h1>
+        <p className="mt-1 text-sm text-gray-500">
+          Envie o XML da NF-e/CT-e ou o PDF da NFS-e para começar.
+        </p>
+      </div>
+
+      {/* Passo 1 — arquivo */}
+      <div className="rounded-3xl bg-white p-6 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
+        <h2 className="text-sm font-semibold text-gray-900">1. Documento</h2>
+
+        {!arquivo || modo === 'inicio' || modo === 'analisando' ? (
+          <div
+            onDragOver={(e) => {
+              e.preventDefault()
+              setArrastando(true)
+            }}
+            onDragLeave={() => setArrastando(false)}
+            onDrop={aoSoltar}
+            onClick={() => inputArquivoRef.current?.click()}
+            className={`mt-4 flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-6 py-10 text-center transition-colors ${
+              arrastando
+                ? 'border-blue-400 bg-blue-50'
+                : 'border-gray-200 bg-gray-50 hover:border-blue-300 hover:bg-blue-50/50'
+            }`}
+          >
+            {modo === 'analisando' ? (
+              <>
+                <div className="h-8 w-8 animate-spin rounded-full border-[3px] border-blue-200 border-t-blue-600" />
+                <p className="mt-3 text-sm font-medium text-gray-700">
+                  Lendo o XML…
+                </p>
+              </>
+            ) : (
+              <>
+                <p className="text-sm font-medium text-gray-700">
+                  Arraste o arquivo aqui ou clique para escolher
+                </p>
+                <p className="mt-1 text-xs text-gray-400">
+                  XML (NF-e/CT-e) ou PDF (NFS-e) · até 10 MB
+                </p>
+              </>
+            )}
+            <input
+              ref={inputArquivoRef}
+              type="file"
+              accept=".xml,.pdf"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0]
+                if (file) receberArquivo(file)
+              }}
+            />
+          </div>
+        ) : (
+          <div className="mt-4 flex items-center justify-between gap-3 rounded-2xl bg-gray-50 px-4 py-3">
+            <div className="min-w-0">
+              <p className="truncate text-sm font-medium text-gray-800">
+                {arquivo.name}
+              </p>
+              <p className="text-xs text-gray-400">
+                {(arquivo.size / 1024).toFixed(0)} KB
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={reiniciar}
+              className="shrink-0 rounded-full px-3 py-1.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-200"
+            >
+              Trocar arquivo
+            </button>
+          </div>
+        )}
+
+        {erroArquivo && (
+          <div className="mt-4">
+            <CaixaErro>{erroArquivo}</CaixaErro>
+          </div>
+        )}
+
+        {erroAnalise && (
+          <div className="mt-4 space-y-3">
+            <CaixaErro>{erroAnalise}</CaixaErro>
+            {arquivo && (
+              <button
+                type="button"
+                onClick={() => {
+                  setErroAnalise(null)
+                  setModo('manual')
+                }}
+                className="rounded-full bg-gray-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-gray-700"
+              >
+                Preencher manualmente como NFS-e
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Preview do XML analisado */}
+      {modo === 'preview' && analise && (
+        <div className="rounded-3xl bg-white p-6 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <span className="inline-block rounded-full bg-blue-100 px-2.5 py-1 text-xs font-medium text-blue-700">
+                {TIPO_LABEL[analise.dados.tipo]}
+              </span>
+              <h2 className="mt-2 truncate text-lg font-semibold text-gray-900">
+                {analise.dados.emitente_nome}
+              </h2>
+              <p className="text-sm text-gray-500">
+                {cnpj(analise.dados.emitente_cnpj)}
+              </p>
+            </div>
+            <div className="shrink-0 text-right">
+              <p className="text-xs uppercase tracking-wide text-gray-400">
+                Valor
+              </p>
+              <p className="text-2xl font-semibold tracking-tight text-gray-900">
+                {dinheiro(analise.dados.valor)}
+              </p>
+            </div>
+          </div>
+
+          <dl className="mt-5 grid grid-cols-2 gap-x-4 gap-y-3 border-t border-gray-100 pt-5 text-sm sm:grid-cols-3">
+            <div>
+              <dt className="text-xs text-gray-400">Número / Série</dt>
+              <dd className="mt-0.5 text-gray-800">
+                {analise.dados.numero ?? '—'}
+                {analise.dados.serie ? ` / ${analise.dados.serie}` : ''}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-gray-400">Emissão</dt>
+              <dd className="mt-0.5 text-gray-800">
+                {dataBr(analise.dados.data_emissao)}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-gray-400">UF do emitente</dt>
+              <dd className="mt-0.5 text-gray-800">
+                {analise.dados.uf_emitente ?? '—'}
+              </dd>
+            </div>
+            {analise.dados.natureza_operacao && (
+              <div className="col-span-2 sm:col-span-3">
+                <dt className="text-xs text-gray-400">Natureza da operação</dt>
+                <dd className="mt-0.5 text-gray-800">
+                  {analise.dados.natureza_operacao}
+                </dd>
+              </div>
+            )}
+          </dl>
+
+          {analise.duplicada && (
+            <div className="mt-5">
+              <CaixaErro>
+                <strong>Esta nota já foi cadastrada.</strong> Não é possível
+                salvá-la de novo.
+              </CaixaErro>
+            </div>
+          )}
+
+          {!analise.duplicada && analise.avisos.length > 0 && (
+            <div className="mt-5">
+              <CaixaAviso>
+                <ul className="list-inside list-disc space-y-1">
+                  {analise.avisos.map((aviso, i) => (
+                    <li key={i}>{aviso}</li>
+                  ))}
+                </ul>
+              </CaixaAviso>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Formulário manual (NFS-e) */}
+      {modo === 'manual' && (
+        <div className="rounded-3xl bg-white p-6 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
+          <div className="flex items-center gap-2">
+            <h2 className="text-sm font-semibold text-gray-900">
+              2. Dados da nota
+            </h2>
+            <span className="rounded-full bg-blue-100 px-2.5 py-0.5 text-xs font-medium text-blue-700">
+              NFS-e
+            </span>
+          </div>
+          <p className="mt-1 text-xs text-gray-400">
+            Preencha os dados manualmente — PDFs não são lidos automaticamente.
+          </p>
+
+          <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="sm:col-span-2">
+              <Rotulo obrigatorio>Emitente</Rotulo>
+              <input
+                type="text"
+                value={emitenteNome}
+                onChange={(e) => setEmitenteNome(e.target.value)}
+                placeholder="Razão social do prestador"
+                className={inputClasses}
+              />
+            </div>
+            <div>
+              <Rotulo>CNPJ</Rotulo>
+              <input
+                type="text"
+                value={emitenteCnpj}
+                onChange={(e) => setEmitenteCnpj(e.target.value)}
+                placeholder="00.000.000/0000-00"
+                className={inputClasses}
+              />
+            </div>
+            <div>
+              <Rotulo>Número</Rotulo>
+              <input
+                type="text"
+                value={numero}
+                onChange={(e) => setNumero(e.target.value)}
+                placeholder="Número da nota"
+                className={inputClasses}
+              />
+            </div>
+            <div>
+              <Rotulo obrigatorio>Valor (R$)</Rotulo>
+              <input
+                type="text"
+                inputMode="decimal"
+                value={valorTexto}
+                onChange={(e) => setValorTexto(e.target.value)}
+                placeholder="1.234,56"
+                className={inputClasses}
+              />
+            </div>
+            <div>
+              <Rotulo>Data de emissão</Rotulo>
+              <input
+                type="date"
+                value={dataEmissao}
+                onChange={(e) => setDataEmissao(e.target.value)}
+                className={inputClasses}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Gestor + boleto + salvar */}
+      {mostrarFormulario && (
+        <>
+          <div className="rounded-3xl bg-white p-6 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
+            <h2 className="text-sm font-semibold text-gray-900">
+              {modo === 'manual' ? '3' : '2'}. Gestor responsável
+            </h2>
+
+            {analise && analise.gestor_sugerido_id === null && (
+              <div className="mt-3">
+                <CaixaAviso>
+                  UF sem gestor mapeado — selecione manualmente.
+                </CaixaAviso>
+              </div>
+            )}
+            {erroGestores && (
+              <div className="mt-3">
+                <CaixaErro>{erroGestores}</CaixaErro>
+              </div>
+            )}
+
+            <div className="mt-4">
+              <Rotulo obrigatorio>Gestor</Rotulo>
+              <select
+                value={gestorId}
+                onChange={(e) => setGestorId(e.target.value)}
+                className={`${inputClasses} ${
+                  analise && analise.gestor_sugerido_id === null && !gestorId
+                    ? 'border-amber-300 ring-2 ring-amber-100'
+                    : ''
+                }`}
+              >
+                <option value="">Selecione o gestor…</option>
+                {gestores.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.nome} — {g.regiao}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="rounded-3xl bg-white p-6 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
+            <h2 className="text-sm font-semibold text-gray-900">
+              {modo === 'manual' ? '4' : '3'}. Boleto{' '}
+              <span className="font-normal text-gray-400">
+                (opcional · interno — o gestor não vê)
+              </span>
+            </h2>
+
+            <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="sm:col-span-2">
+                <Rotulo>Arquivo do boleto (PDF)</Rotulo>
+                {boleto ? (
+                  <div className="flex items-center justify-between gap-3 rounded-2xl bg-gray-50 px-4 py-3">
+                    <p className="min-w-0 truncate text-sm text-gray-800">
+                      {boleto.name}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => receberBoleto(null)}
+                      className="shrink-0 rounded-full px-3 py-1.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-200"
+                    >
+                      Remover
+                    </button>
+                  </div>
+                ) : (
+                  <input
+                    type="file"
+                    accept=".pdf"
+                    onChange={(e) => receberBoleto(e.target.files?.[0] ?? null)}
+                    className="block w-full text-sm text-gray-600 file:mr-3 file:rounded-full file:border-0 file:bg-gray-100 file:px-4 file:py-2 file:text-sm file:font-medium file:text-gray-700 hover:file:bg-gray-200"
+                  />
+                )}
+                {erroBoleto && (
+                  <p className="mt-2 text-sm text-red-600">{erroBoleto}</p>
+                )}
+              </div>
+              <div>
+                <Rotulo>Vencimento</Rotulo>
+                <input
+                  type="date"
+                  value={boletoVencimento}
+                  onChange={(e) => setBoletoVencimento(e.target.value)}
+                  className={inputClasses}
+                />
+              </div>
+              <div>
+                <Rotulo>Valor do boleto (R$)</Rotulo>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={boletoValorTexto}
+                  onChange={(e) => setBoletoValorTexto(e.target.value)}
+                  placeholder="1.234,56"
+                  className={inputClasses}
+                />
+              </div>
+            </div>
+          </div>
+
+          {erroSalvar && <CaixaErro>{erroSalvar}</CaixaErro>}
+
+          <button
+            type="button"
+            onClick={salvar}
+            disabled={salvarBloqueado}
+            className="w-full rounded-full bg-blue-600 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-gray-300"
+          >
+            {salvando
+              ? 'Salvando…'
+              : modo === 'preview' && analise?.duplicada
+                ? 'Nota já cadastrada'
+                : 'Salvar nota'}
+          </button>
+        </>
+      )}
+    </div>
+  )
+}

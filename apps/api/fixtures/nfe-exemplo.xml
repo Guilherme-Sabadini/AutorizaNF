@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00">
+  <NFe>
+    <infNFe Id="NFe42260611222333000181550010000123451123456788" versao="4.00">
+      <ide>
+        <cUF>42</cUF>
+        <cNF>12345678</cNF>
+        <natOp>Venda de mercadoria</natOp>
+        <mod>55</mod>
+        <serie>1</serie>
+        <nNF>12345</nNF>
+        <dhEmi>2026-06-15T10:00:00-03:00</dhEmi>
+      </ide>
+      <emit>
+        <CNPJ>11222333000181</CNPJ>
+        <xNome>Oficina Diesel Catarinense LTDA</xNome>
+        <enderEmit>
+          <xMun>Joinville</xMun>
+          <UF>SC</UF>
+        </enderEmit>
+      </emit>
+      <total>
+        <ICMSTot>
+          <vNF>1234.56</vNF>
+        </ICMSTot>
+      </total>
+    </infNFe>
+  </NFe>
+</nfeProc>

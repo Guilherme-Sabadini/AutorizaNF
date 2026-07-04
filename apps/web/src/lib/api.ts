@@ -1,0 +1,226 @@
+export const API_URL =
+  import.meta.env.VITE_API_URL ??
+  'https://autorizanf-api.guilhermesabadiniii.workers.dev'
+
+// ---------- Tipos do contrato ----------
+
+export type TipoNota = 'nfe' | 'cte' | 'nfse'
+
+export type StatusNota =
+  | 'recebida'
+  | 'enviada_gestor'
+  | 'autorizada'
+  | 'recusada'
+  | 'enviada_financeiro'
+
+export interface Gestor {
+  id: string
+  nome: string
+  regiao: string
+  whatsapp: string
+  ufs: string[]
+  ativo: boolean
+}
+
+export interface DadosAnalise {
+  tipo: 'nfe' | 'cte'
+  chave_acesso: string
+  // parse tolerante: campos não-essenciais podem vir null do backend
+  numero: string | null
+  serie: string | null
+  emitente_nome: string
+  emitente_cnpj: string
+  uf_emitente: string | null
+  valor: number | null
+  natureza_operacao: string | null
+  data_emissao: string | null
+}
+
+export interface ResultadoAnalise {
+  dados: DadosAnalise
+  avisos: string[]
+  duplicada: boolean
+  gestor_sugerido_id: string | null
+}
+
+export interface NotaResumo {
+  id: string
+  tipo: TipoNota
+  numero: string | null
+  serie: string | null
+  emitente_nome: string
+  emitente_cnpj: string | null
+  uf_emitente: string | null
+  valor: number | null
+  status: StatusNota
+  data_emissao: string | null
+  criada_em: string
+  gestor_id: string | null
+  gestor_nome: string | null
+  boleto_vencimento: string | null
+}
+
+export interface EventoAuditoria {
+  id: string
+  tipo_evento: string
+  /** O backend devolve o JSON já parseado (objeto) — ou o texto cru se não for JSON */
+  detalhes: unknown
+  criado_em: string
+}
+
+export interface NotaDetalhe extends NotaResumo {
+  chave_acesso: string | null
+  natureza_operacao: string | null
+  arquivo_r2_key: string | null
+  boleto_r2_key: string | null
+  boleto_valor: number | null
+  motivo_recusa: string | null
+  respondida_em: string | null
+  atualizada_em: string | null
+  eventos: EventoAuditoria[]
+}
+
+export interface Contadores {
+  aguardando_gestor: number
+  autorizadas: number
+  a_pagar: number
+}
+
+export interface FiltrosNotas {
+  status?: string
+  tipo?: string
+  gestor_id?: string
+  busca?: string
+}
+
+export interface DadosNovaNota {
+  tipo: TipoNota
+  gestor_id: string
+  boleto_vencimento?: string
+  boleto_valor?: number
+  emitente_nome?: string
+  emitente_cnpj?: string
+  numero?: string
+  serie?: string
+  valor?: number
+  data_emissao?: string
+}
+
+// ---------- Erro amigável ----------
+
+export class ApiError extends Error {
+  status: number
+
+  constructor(mensagem: string, status: number) {
+    super(mensagem)
+    this.name = 'ApiError'
+    this.status = status
+  }
+}
+
+const ERRO_REDE =
+  'Não foi possível falar com o servidor. Verifique sua conexão e tente de novo.'
+
+async function processarResposta<T>(res: Response): Promise<T> {
+  let corpo: unknown = null
+  try {
+    corpo = await res.json()
+  } catch {
+    // resposta sem JSON (erro de infraestrutura)
+  }
+
+  const objeto = corpo as { ok?: boolean; erro?: string } | null
+
+  if (!res.ok || objeto?.ok === false) {
+    const mensagem =
+      objeto?.erro ??
+      (res.status >= 500
+        ? 'O servidor encontrou um problema. Tente novamente em instantes.'
+        : 'Não foi possível concluir a operação.')
+    throw new ApiError(mensagem, res.status)
+  }
+
+  return corpo as T
+}
+
+async function requisitar<T>(caminho: string, init?: RequestInit): Promise<T> {
+  let res: Response
+  try {
+    res = await fetch(`${API_URL}${caminho}`, init)
+  } catch {
+    throw new ApiError(ERRO_REDE, 0)
+  }
+  return processarResposta<T>(res)
+}
+
+// ---------- Funções da API ----------
+
+export async function listarGestores(): Promise<Gestor[]> {
+  const dados = await requisitar<{ ok: true; gestores: Gestor[] }>(
+    '/api/gestores',
+  )
+  return dados.gestores
+}
+
+export async function analisarXml(arquivo: File): Promise<ResultadoAnalise> {
+  const form = new FormData()
+  form.append('arquivo', arquivo)
+  const dados = await requisitar<{ ok: true } & ResultadoAnalise>(
+    '/api/notas/analisar',
+    { method: 'POST', body: form },
+  )
+  return {
+    dados: dados.dados,
+    avisos: dados.avisos,
+    duplicada: dados.duplicada,
+    gestor_sugerido_id: dados.gestor_sugerido_id,
+  }
+}
+
+export async function criarNota(entrada: {
+  arquivo: File
+  boleto?: File | null
+  dados: DadosNovaNota
+}): Promise<NotaDetalhe> {
+  const form = new FormData()
+  form.append('arquivo', entrada.arquivo)
+  if (entrada.boleto) form.append('boleto', entrada.boleto)
+  form.append('dados', JSON.stringify(entrada.dados))
+  const resposta = await requisitar<{ ok: true; nota: NotaDetalhe }>(
+    '/api/notas',
+    { method: 'POST', body: form },
+  )
+  return resposta.nota
+}
+
+export async function listarNotas(
+  filtros: FiltrosNotas = {},
+): Promise<{ notas: NotaResumo[]; contadores: Contadores }> {
+  const params = new URLSearchParams()
+  if (filtros.status) params.set('status', filtros.status)
+  if (filtros.tipo) params.set('tipo', filtros.tipo)
+  if (filtros.gestor_id) params.set('gestor_id', filtros.gestor_id)
+  if (filtros.busca) params.set('busca', filtros.busca)
+  const query = params.toString()
+  const dados = await requisitar<{
+    ok: true
+    notas: NotaResumo[]
+    contadores: Contadores
+  }>(`/api/notas${query ? `?${query}` : ''}`)
+  return { notas: dados.notas, contadores: dados.contadores }
+}
+
+export async function obterNota(id: string): Promise<NotaDetalhe> {
+  const dados = await requisitar<{ ok: true; nota: NotaDetalhe }>(
+    `/api/notas/${id}`,
+  )
+  return dados.nota
+}
+
+export function urlArquivo(id: string): string {
+  return `${API_URL}/api/notas/${id}/arquivo`
+}
+
+export function urlBoleto(id: string): string {
+  return `${API_URL}/api/notas/${id}/boleto`
+}

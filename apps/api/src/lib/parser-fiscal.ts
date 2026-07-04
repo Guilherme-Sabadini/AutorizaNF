@@ -1,0 +1,219 @@
+// Parser autocontido de documentos fiscais eletrônicos (NF-e / CT-e) em XML.
+// Não depende de nada do projeto — só do fast-xml-parser.
+// Regras da seção 5 da especificação: parse TOLERANTE (campo não-essencial
+// ausente vira null), essenciais (chave, emitente, valor) ausentes viram erro.
+import { XMLParser, XMLValidator } from 'fast-xml-parser';
+
+// Tabela IBGE: código numérico da UF (2 primeiros dígitos da chave) -> sigla
+const UF_POR_CODIGO_IBGE: Record<string, string> = {
+  '11': 'RO',
+  '12': 'AC',
+  '13': 'AM',
+  '14': 'RR',
+  '15': 'PA',
+  '16': 'AP',
+  '17': 'TO',
+  '21': 'MA',
+  '22': 'PI',
+  '23': 'CE',
+  '24': 'RN',
+  '25': 'PB',
+  '26': 'PE',
+  '27': 'AL',
+  '28': 'SE',
+  '29': 'BA',
+  '31': 'MG',
+  '32': 'ES',
+  '33': 'RJ',
+  '35': 'SP',
+  '41': 'PR',
+  '42': 'SC',
+  '43': 'RS',
+  '50': 'MS',
+  '51': 'MT',
+  '52': 'GO',
+  '53': 'DF',
+};
+
+// Dados extraídos do XML — nomes idênticos ao contrato da API
+export interface DadosDocumentoFiscal {
+  tipo: 'nfe' | 'cte';
+  chave_acesso: string;
+  numero: string | null;
+  serie: string | null;
+  emitente_nome: string;
+  emitente_cnpj: string | null;
+  uf_emitente: string | null;
+  /** Valor total em CENTAVOS (inteiro) */
+  valor: number;
+  natureza_operacao: string | null;
+  data_emissao: string | null;
+}
+
+export type ResultadoParse =
+  | { ok: true; dados: DadosDocumentoFiscal; avisos: string[] }
+  | { ok: false; erro: string };
+
+/** Sigla da UF a partir dos 2 primeiros dígitos da chave (tabela IBGE). */
+export function ufDaChave(chave: string): string | null {
+  if (!/^\d{44}$/.test(chave)) return null;
+  return UF_POR_CODIGO_IBGE[chave.slice(0, 2)] ?? null;
+}
+
+/**
+ * Valida o dígito verificador (posição 44) da chave de acesso:
+ * módulo 11 sobre os 43 primeiros dígitos, pesos 2 a 9 ciclando da
+ * DIREITA para a esquerda; resto = soma % 11; dv = (resto 0 ou 1) ? 0 : 11 - resto.
+ */
+export function validarDvChave(chave: string): boolean {
+  if (!/^\d{44}$/.test(chave)) return false;
+  const corpo = chave.slice(0, 43);
+  let peso = 2;
+  let soma = 0;
+  for (let i = corpo.length - 1; i >= 0; i--) {
+    soma += Number(corpo[i]) * peso;
+    peso = peso === 9 ? 2 : peso + 1;
+  }
+  const resto = soma % 11;
+  const dv = resto === 0 || resto === 1 ? 0 : 11 - resto;
+  return dv === Number(chave[43]);
+}
+
+// ---- Helpers internos (o parser pode devolver objeto, array ou string) ----
+
+function primeiro(no: unknown): unknown {
+  return Array.isArray(no) ? no[0] : no;
+}
+
+/** Lê um nó como texto; nó com atributos vira objeto com '#text'. */
+function texto(no: unknown): string | null {
+  const n = primeiro(no);
+  if (typeof n === 'string') {
+    const limpo = n.trim();
+    return limpo === '' ? null : limpo;
+  }
+  if (typeof n === 'number' || typeof n === 'bigint') return String(n);
+  if (n && typeof n === 'object' && '#text' in (n as Record<string, unknown>)) {
+    return texto((n as Record<string, unknown>)['#text']);
+  }
+  return null;
+}
+
+function objeto(no: unknown): Record<string, unknown> | null {
+  const n = primeiro(no);
+  return n && typeof n === 'object' && !Array.isArray(n)
+    ? (n as Record<string, unknown>)
+    : null;
+}
+
+/** "1234.56" -> 123456 centavos (Math.round(parseFloat(v) * 100)). */
+function valorParaCentavos(v: string | null): number | null {
+  if (v === null) return null;
+  const numero = parseFloat(v);
+  if (Number.isNaN(numero)) return null;
+  return Math.round(numero * 100);
+}
+
+/**
+ * Faz o parse de um XML de NF-e ou CT-e.
+ * Aceita as raízes nfeProc>NFe>infNFe, NFe>infNFe, cteProc>CTe>infCte e CTe>infCte.
+ */
+export function parseDocumentoFiscal(xmlTexto: string): ResultadoParse {
+  if (!xmlTexto || xmlTexto.trim() === '') {
+    return { ok: false, erro: 'O arquivo está vazio ou não pôde ser lido.' };
+  }
+  if (XMLValidator.validate(xmlTexto) !== true) {
+    return { ok: false, erro: 'O arquivo não é um XML válido de NF-e ou CT-e.' };
+  }
+
+  let doc: Record<string, unknown>;
+  try {
+    doc = new XMLParser({
+      ignoreAttributes: false, // precisamos do atributo Id do infNFe/infCte
+      parseTagValue: false, // tudo como string: preserva zeros à esquerda (CNPJ, número)
+      parseAttributeValue: false,
+      removeNSPrefix: true, // tolera XML com prefixo de namespace (ex.: nfe:infNFe)
+      trimValues: true,
+    }).parse(xmlTexto) as Record<string, unknown>;
+  } catch {
+    return { ok: false, erro: 'O arquivo não é um XML válido de NF-e ou CT-e.' };
+  }
+
+  // Localiza o miolo do documento nas quatro estruturas aceitas
+  const nfeProc = objeto(doc['nfeProc']);
+  const nfeRaiz = objeto(nfeProc?.['NFe'] ?? doc['NFe']);
+  const infNFe = objeto(nfeRaiz?.['infNFe']);
+  const cteProc = objeto(doc['cteProc']);
+  const cteRaiz = objeto(cteProc?.['CTe'] ?? doc['CTe']);
+  const infCte = objeto(cteRaiz?.['infCte']);
+
+  const inf = infNFe ?? infCte;
+  if (!inf) {
+    return {
+      ok: false,
+      erro: 'O XML não parece ser uma NF-e ou CT-e (estrutura não reconhecida).',
+    };
+  }
+
+  // Chave de acesso: atributo Id sem o prefixo "NFe"/"CTe" — essencial
+  const idBruto = texto(inf['@_Id'] ?? inf['@_id']);
+  const chave = idBruto ? idBruto.replace(/^(NFe|CTe)/i, '') : '';
+  if (!/^\d{44}$/.test(chave)) {
+    return {
+      ok: false,
+      erro: 'Chave de acesso não encontrada no XML (ou em formato inválido).',
+    };
+  }
+
+  const avisos: string[] = [];
+  if (!validarDvChave(chave)) {
+    avisos.push('Dígito verificador da chave inválido — confira se o arquivo está correto');
+  }
+
+  // Tipo do documento: posições 21-22 da chave (modelo); fallback: raiz do XML
+  const modelo = chave.slice(20, 22);
+  let tipo: 'nfe' | 'cte';
+  if (modelo === '55') tipo = 'nfe';
+  else if (modelo === '57') tipo = 'cte';
+  else tipo = infNFe ? 'nfe' : 'cte';
+
+  const ide = objeto(inf['ide']);
+  const emit = objeto(inf['emit']);
+
+  // Emitente — essencial
+  const emitenteNome = texto(emit?.['xNome']);
+  if (!emitenteNome) {
+    return { ok: false, erro: 'Nome do emitente não encontrado no XML.' };
+  }
+
+  // Valor — essencial. NF-e: total/ICMSTot/vNF; CT-e: vPrest/vTPrest (fallback vRec)
+  let valorStr: string | null;
+  if (infNFe) {
+    valorStr = texto(objeto(objeto(inf['total'])?.['ICMSTot'])?.['vNF']);
+  } else {
+    const vPrest = objeto(inf['vPrest']);
+    valorStr = texto(vPrest?.['vTPrest']) ?? texto(vPrest?.['vRec']);
+  }
+  const valor = valorParaCentavos(valorStr);
+  if (valor === null) {
+    return { ok: false, erro: 'Valor do documento não encontrado no XML.' };
+  }
+
+  // UF: 2 primeiros dígitos da chave (IBGE); fallback emit/enderEmit/UF; senão null
+  const ufEmitente = ufDaChave(chave) ?? texto(objeto(emit?.['enderEmit'])?.['UF']);
+
+  const dados: DadosDocumentoFiscal = {
+    tipo,
+    chave_acesso: chave,
+    numero: texto(ide?.['nNF']) ?? texto(ide?.['nCT']),
+    serie: texto(ide?.['serie']),
+    emitente_nome: emitenteNome,
+    emitente_cnpj: texto(emit?.['CNPJ']),
+    uf_emitente: ufEmitente,
+    valor,
+    natureza_operacao: texto(ide?.['natOp']),
+    data_emissao: texto(ide?.['dhEmi']),
+  };
+
+  return { ok: true, dados, avisos };
+}

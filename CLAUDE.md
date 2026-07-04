@@ -1,5 +1,5 @@
 # AutorizaNF — Estado do Projeto
-### Ponto de salvamento · 04/07/2026
+### Ponto de salvamento · 04/07/2026 (Etapa 1 concluída e no ar)
 
 > Sistema interno da **Barbieri Transportes** para autorização de notas fiscais
 > por gestores regionais via magic link no WhatsApp. A especificação completa
@@ -73,9 +73,13 @@ aceita localhost:3000, localhost:5173 e *.autorizanf.pages.dev).
   (migration 0001: gestores, notas, tokens, eventos_auditoria + índices +
   seed dos 2 gestores), R2, healthcheck (`/api/health`, `/api/health/db`),
   deploy de ponta a ponta. *(concluída em 04/07/2026)*
-- [ ] **Etapa 1 — Upload e parse:** upload de XML NF-e/CT-e com parse da chave
+- [x] **Etapa 1 — Upload e parse:** upload de XML NF-e/CT-e com parse da chave
   de acesso (UF → gestor sugerido), formulário manual de NFS-e, gravação
-  D1/R2, tela de lista.
+  D1/R2, tela de lista + detalhe com trilha de eventos. Parser autocontido em
+  `apps/api/src/lib/parser-fiscal.ts` com 32 testes
+  (`node --experimental-strip-types scripts/testa-parser.ts` na pasta apps/api).
+  Testado em produção de ponta a ponta: análise, cadastro, duplicidade (409),
+  download do R2 — nota de teste removida depois. *(concluída em 04/07/2026)*
 - [ ] **Etapa 2 — Magic link:** token HMAC de uso único (hash no banco),
   botão wa.me, página pública mobile Autorizar/Recusar, expiração 7 dias,
   reenvio.
