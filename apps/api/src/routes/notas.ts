@@ -549,6 +549,119 @@ notasRouter.get('/', async (c) => {
   });
 });
 
+// GET /api/notas/a-pagar — fila de notas AUTORIZADAS ainda não repassadas ao
+// financeiro, ordenadas por vencimento do boleto (sem vencimento no fim).
+// Registrada ANTES de /:id pra rota estática ter prioridade.
+notasRouter.get('/a-pagar', async (c) => {
+  const { results } = await c.env.DB.prepare(
+    `SELECT n.id, n.tipo, n.numero, n.serie, n.emitente_nome, n.uf_emitente,
+            n.valor, n.boleto_valor, n.boleto_vencimento, n.boleto_r2_key,
+            n.respondida_em, g.nome AS gestor_nome
+     FROM notas n
+     LEFT JOIN gestores g ON g.id = n.gestor_id
+     WHERE n.status = 'autorizada'
+     ORDER BY (n.boleto_vencimento IS NULL), n.boleto_vencimento ASC, n.criada_em ASC`
+  ).all<{
+    id: string;
+    tipo: string;
+    numero: string | null;
+    serie: string | null;
+    emitente_nome: string | null;
+    uf_emitente: string | null;
+    valor: number | null;
+    boleto_valor: number | null;
+    boleto_vencimento: string | null;
+    boleto_r2_key: string | null;
+    respondida_em: string | null;
+    gestor_nome: string | null;
+  }>();
+
+  // Total a pagar: usa o valor do boleto quando informado, senão o da nota
+  const totalCentavos = results.reduce(
+    (soma, nota) => soma + (nota.boleto_valor ?? nota.valor ?? 0),
+    0
+  );
+
+  return c.json({ ok: true, notas: results, total_centavos: totalCentavos });
+});
+
+// POST /api/notas/:id/enviar-financeiro — autorizada -> enviada_financeiro.
+// O WHERE pelo status garante a transição atômica (não repassa duas vezes).
+notasRouter.post('/:id/enviar-financeiro', async (c) => {
+  const id = c.req.param('id');
+  const agora = new Date().toISOString();
+
+  const resultado = await c.env.DB.prepare(
+    `UPDATE notas SET status = 'enviada_financeiro', atualizada_em = ? WHERE id = ? AND status = 'autorizada'`
+  )
+    .bind(agora, id)
+    .run();
+
+  if (resultado.meta.changes !== 1) {
+    const existe = await c.env.DB.prepare('SELECT status FROM notas WHERE id = ?')
+      .bind(id)
+      .first<{ status: string }>();
+    if (!existe) return c.json({ ok: false, erro: 'Nota não encontrada' }, 404);
+    return c.json(
+      { ok: false, erro: 'Só notas autorizadas podem ser enviadas ao financeiro.' },
+      400
+    );
+  }
+
+  await c.env.DB.prepare(
+    `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+     VALUES (?, ?, 'enviada_financeiro', '{}', ?, ?, ?)`
+  )
+    .bind(
+      crypto.randomUUID(),
+      id,
+      c.req.header('cf-connecting-ip') ?? null,
+      c.req.header('user-agent') ?? null,
+      agora
+    )
+    .run();
+
+  return c.json({ ok: true, nota: await montarNotaDetalhe(c.env.DB, id) });
+});
+
+// POST /api/notas/:id/desfazer-financeiro — enviada_financeiro -> autorizada
+notasRouter.post('/:id/desfazer-financeiro', async (c) => {
+  const id = c.req.param('id');
+  const agora = new Date().toISOString();
+
+  const resultado = await c.env.DB.prepare(
+    `UPDATE notas SET status = 'autorizada', atualizada_em = ? WHERE id = ? AND status = 'enviada_financeiro'`
+  )
+    .bind(agora, id)
+    .run();
+
+  if (resultado.meta.changes !== 1) {
+    const existe = await c.env.DB.prepare('SELECT status FROM notas WHERE id = ?')
+      .bind(id)
+      .first<{ status: string }>();
+    if (!existe) return c.json({ ok: false, erro: 'Nota não encontrada' }, 404);
+    return c.json(
+      { ok: false, erro: 'Esta nota não está marcada como enviada ao financeiro.' },
+      400
+    );
+  }
+
+  await c.env.DB.prepare(
+    `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+     VALUES (?, ?, 'desfazer_financeiro', '{}', ?, ?, ?)`
+  )
+    .bind(
+      crypto.randomUUID(),
+      id,
+      c.req.header('cf-connecting-ip') ?? null,
+      c.req.header('user-agent') ?? null,
+      agora
+    )
+    .run();
+
+  return c.json({ ok: true, nota: await montarNotaDetalhe(c.env.DB, id) });
+});
+
 // GET /api/notas/:id — detalhe completo com a trilha de eventos
 notasRouter.get('/:id', async (c) => {
   const nota = await montarNotaDetalhe(c.env.DB, c.req.param('id'));

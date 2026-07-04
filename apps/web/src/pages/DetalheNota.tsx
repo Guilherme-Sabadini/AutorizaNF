@@ -2,7 +2,9 @@ import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import {
   ApiError,
+  desfazerEnviadaFinanceiro,
   enviarWhatsApp,
+  marcarEnviadaFinanceiro,
   obterNota,
   urlArquivo,
   urlBoleto,
@@ -26,6 +28,8 @@ const EVENTO_LABEL: Record<string, string> = {
   reenvio: 'Link reenviado',
   autorizada: 'Nota autorizada pelo gestor',
   recusada: 'Nota recusada pelo gestor',
+  enviada_financeiro: 'Enviada ao financeiro',
+  desfazer_financeiro: 'Envio ao financeiro desfeito',
 }
 
 function labelEvento(tipo: string): string {
@@ -109,6 +113,28 @@ export default function DetalheNota() {
       setTimeout(() => setLinkCopiado(false), 2000)
     } catch {
       // navegador bloqueou o clipboard: o link fica visível pra copiar na mão
+    }
+  }
+
+  const [confirmandoFinanceiro, setConfirmandoFinanceiro] = useState(false)
+  const [processandoFinanceiro, setProcessandoFinanceiro] = useState(false)
+  const [erroFinanceiro, setErroFinanceiro] = useState<string | null>(null)
+
+  async function acaoFinanceiro(acao: 'enviar' | 'desfazer') {
+    if (!nota) return
+    setProcessandoFinanceiro(true)
+    setErroFinanceiro(null)
+    try {
+      const atualizada =
+        acao === 'enviar'
+          ? await marcarEnviadaFinanceiro(nota.id)
+          : await desfazerEnviadaFinanceiro(nota.id)
+      setNota(atualizada)
+    } catch (e) {
+      setErroFinanceiro((e as Error).message)
+    } finally {
+      setProcessandoFinanceiro(false)
+      setConfirmandoFinanceiro(false)
     }
   }
 
@@ -291,6 +317,78 @@ export default function DetalheNota() {
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Financeiro (Etapa 3): repasse e desfazer */}
+      {(nota.status === 'autorizada' || nota.status === 'enviada_financeiro') && (
+        <div className="rounded-3xl bg-white p-6 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
+          <h2 className="text-sm font-semibold text-gray-900">Financeiro</h2>
+
+          {nota.status === 'autorizada' ? (
+            <p className="mt-2 text-sm text-gray-500">
+              Nota autorizada pelo gestor — está na{' '}
+              <Link to="/a-pagar" className="font-medium text-blue-600 hover:underline">
+                fila a pagar
+              </Link>
+              {nota.boleto_vencimento
+                ? ` com boleto vencendo em ${dataBr(nota.boleto_vencimento)}.`
+                : ' (sem vencimento de boleto informado).'}
+            </p>
+          ) : (
+            <p className="mt-2 text-sm text-gray-500">
+              Já repassada ao financeiro. Se foi engano, dá pra desfazer — a
+              nota volta pra fila a pagar.
+            </p>
+          )}
+
+          {erroFinanceiro && (
+            <div className="mt-4 rounded-2xl border border-red-100 bg-red-50 p-4 text-sm text-red-700">
+              {erroFinanceiro}
+            </div>
+          )}
+
+          <div className="mt-4 flex flex-wrap items-center gap-3">
+            {nota.status === 'autorizada' ? (
+              confirmandoFinanceiro ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => acaoFinanceiro('enviar')}
+                    disabled={processandoFinanceiro}
+                    className="rounded-full bg-purple-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-purple-700 disabled:cursor-not-allowed disabled:bg-gray-300"
+                  >
+                    {processandoFinanceiro ? 'Enviando…' : 'Confirmar envio'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmandoFinanceiro(false)}
+                    disabled={processandoFinanceiro}
+                    className="rounded-full px-4 py-2 text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100"
+                  >
+                    Cancelar
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmandoFinanceiro(true)}
+                  className="rounded-full bg-purple-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-purple-700"
+                >
+                  💸 Marcar como enviada ao financeiro
+                </button>
+              )
+            ) : (
+              <button
+                type="button"
+                onClick={() => acaoFinanceiro('desfazer')}
+                disabled={processandoFinanceiro}
+                className="rounded-full border border-gray-200 bg-white px-5 py-2.5 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {processandoFinanceiro ? 'Desfazendo…' : 'Desfazer envio ao financeiro'}
+              </button>
+            )}
+          </div>
         </div>
       )}
 

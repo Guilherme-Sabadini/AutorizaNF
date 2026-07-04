@@ -233,6 +233,51 @@ export function urlBoleto(id: string): string {
   return `${API_URL}/api/notas/${id}/boleto`
 }
 
+// ---------- Fila "A pagar" (Etapa 3) ----------
+
+export interface ItemFilaPagar {
+  id: string
+  tipo: TipoNota
+  numero: string | null
+  serie: string | null
+  emitente_nome: string | null
+  uf_emitente: string | null
+  valor: number | null
+  boleto_valor: number | null
+  boleto_vencimento: string | null
+  boleto_r2_key: string | null
+  respondida_em: string | null
+  gestor_nome: string | null
+}
+
+export async function listarFilaPagar(): Promise<{
+  notas: ItemFilaPagar[]
+  total_centavos: number
+}> {
+  const dados = await requisitar<{
+    ok: true
+    notas: ItemFilaPagar[]
+    total_centavos: number
+  }>('/api/notas/a-pagar')
+  return { notas: dados.notas, total_centavos: dados.total_centavos }
+}
+
+export async function marcarEnviadaFinanceiro(id: string): Promise<NotaDetalhe> {
+  const dados = await requisitar<{ ok: true; nota: NotaDetalhe }>(
+    `/api/notas/${id}/enviar-financeiro`,
+    { method: 'POST' },
+  )
+  return dados.nota
+}
+
+export async function desfazerEnviadaFinanceiro(id: string): Promise<NotaDetalhe> {
+  const dados = await requisitar<{ ok: true; nota: NotaDetalhe }>(
+    `/api/notas/${id}/desfazer-financeiro`,
+    { method: 'POST' },
+  )
+  return dados.nota
+}
+
 // ---------- Magic link (Etapa 2) ----------
 
 export interface RespostaEnvioWhatsApp {

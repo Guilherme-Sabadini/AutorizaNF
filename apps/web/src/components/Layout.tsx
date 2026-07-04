@@ -61,6 +61,18 @@ export default function Layout() {
               Notas
             </NavLink>
             <NavLink
+              to="/a-pagar"
+              className={({ isActive }) =>
+                `rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
+                  isActive
+                    ? 'bg-gray-900 text-white'
+                    : 'text-gray-600 hover:bg-gray-100 hover:text-gray-900'
+                }`
+              }
+            >
+              A pagar
+            </NavLink>
+            <NavLink
               to="/nova"
               className={({ isActive }) =>
                 `rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${

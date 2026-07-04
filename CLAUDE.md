@@ -1,5 +1,5 @@
 # AutorizaNF — Estado do Projeto
-### Ponto de salvamento · 04/07/2026 (Etapas 1 e 2 concluídas e no ar)
+### Ponto de salvamento · 04/07/2026 (Etapas 1, 2 e 3 concluídas e no ar)
 
 > Sistema interno da **Barbieri Transportes** para autorização de notas fiscais
 > por gestores regionais via magic link no WhatsApp. A especificação completa
@@ -94,8 +94,18 @@ aceita localhost:3000, localhost:5173 e *.autorizanf.pages.dev).
   produção: ciclo recusa→reenvio→autorização completo, uso único (409),
   motivo curto (400), reenvio pós-autorização bloqueado. *(concluída em
   04/07/2026)*
-- [ ] **Etapa 3 — Fila e auditoria:** fila "A pagar" com semáforo, marcar/
-  desfazer envio ao financeiro, timeline de auditoria, evento link_aberto.
+- [x] **Etapa 3 — Fila e auditoria:** GET `/api/notas/a-pagar` (autorizadas
+  por vencimento do boleto, sem vencimento no fim, total em centavos usando
+  boleto_valor com fallback no valor da nota); POST `/:id/enviar-financeiro` e
+  `/:id/desfazer-financeiro` (transições atômicas via UPDATE condicionado ao
+  status + eventos de auditoria); tela `/a-pagar` com semáforo
+  (`web/src/lib/semaforo.ts`: vencido/crítico ≤3/alerta ≤7/atenção ≤15/em dia)
+  e confirmação em dois cliques + banner de desfazer; card Financeiro no
+  detalhe da nota. Timeline de auditoria e link_aberto já tinham saído nas
+  etapas 1–2. Testado em produção (envio, envio duplo 400, desfazer,
+  ordenação, total). *(concluída em 04/07/2026)*
+  **Obs.:** o banco de produção já tem a 1ª nota REAL (J E TRUCK POSTO DE
+  MOLAS, autorizada) — cadastrada pelo Guilherme testando. Não é lixo de teste.
 - [ ] **Etapa 4 — Acabamento:** tela de configuração de gestores, proteção
   admin (senha + cookie), polimento visual, revisão de segurança (seção 11
   da especificação).
