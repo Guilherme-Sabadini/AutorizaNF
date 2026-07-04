@@ -1,0 +1,15 @@
+name = "autorizanf-api"
+main = "src/index.ts"
+compatibility_date = "2026-06-01"
+
+[observability]
+enabled = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "autorizanf-db"
+database_id = "157c5c05-0de4-42e7-8402-170349fdb671"
+
+[[r2_buckets]]
+binding = "STORAGE"
+bucket_name = "autorizanf-files"
