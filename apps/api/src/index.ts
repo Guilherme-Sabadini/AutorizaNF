@@ -4,6 +4,8 @@ import { cors } from 'hono/cors';
 import gestoresRouter from './routes/gestores';
 import notasRouter from './routes/notas';
 import publicoRouter from './routes/publico';
+import adminRouter from './routes/admin';
+import { exigirAutenticacao } from './middleware/autenticacao';
 
 // Bindings do ambiente Cloudflare (definidos no wrangler.toml + secrets)
 type Bindings = {
@@ -13,6 +15,10 @@ type Bindings = {
   TOKEN_SECRET: string;
   /** URL do frontend, base dos magic links — [vars] no wrangler.toml */
   PUBLIC_BASE_URL: string;
+  /** Senha da área admin — `npx wrangler secret put ADMIN_PASSWORD` */
+  ADMIN_PASSWORD: string;
+  /** Secret do HMAC da sessão admin — `npx wrangler secret put SESSION_SECRET` */
+  SESSION_SECRET: string;
 };
 
 const app = new Hono<{ Bindings: Bindings }>();
@@ -36,6 +42,9 @@ app.use(
       }
       return null; // origem não permitida
     },
+    // A sessão admin viaja no cabeçalho Authorization (não em cookie — ver
+    // routes/admin.ts), então o navegador precisa de aval explícito pra mandá-lo.
+    allowHeaders: ['Content-Type', 'Authorization'],
   })
 );
 
@@ -62,7 +71,14 @@ app.get('/api/health/db', async (c) => {
   }
 });
 
-// Rotas de negócio (Etapa 1: gestores + notas)
+// Login/logout/sessão da área admin (Etapa 4) — o login em si não exige sessão
+app.route('/api/admin', adminRouter);
+
+// Rotas de negócio (Etapa 1: gestores + notas) — protegidas por sessão admin
+app.use('/api/gestores', exigirAutenticacao);
+app.use('/api/gestores/*', exigirAutenticacao);
+app.use('/api/notas', exigirAutenticacao);
+app.use('/api/notas/*', exigirAutenticacao);
 app.route('/api/gestores', gestoresRouter);
 app.route('/api/notas', notasRouter);
 

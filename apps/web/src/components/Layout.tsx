@@ -1,11 +1,17 @@
 import { useEffect, useState } from 'react'
-import { Link, NavLink, Outlet } from 'react-router-dom'
-import { API_URL } from '../lib/api'
+import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom'
+import { API_URL, logout } from '../lib/api'
 
 type StatusApi = 'carregando' | 'ok' | 'erro'
 
 export default function Layout() {
   const [statusApi, setStatusApi] = useState<StatusApi>('carregando')
+  const navigate = useNavigate()
+
+  async function handleSair() {
+    await logout()
+    navigate('/login', { replace: true })
+  }
 
   useEffect(() => {
     let ativo = true
@@ -84,6 +90,13 @@ export default function Layout() {
             >
               Nova nota
             </NavLink>
+            <button
+              type="button"
+              onClick={handleSair}
+              className="rounded-full px-4 py-1.5 text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-900"
+            >
+              Sair
+            </button>
           </nav>
         </div>
       </header>

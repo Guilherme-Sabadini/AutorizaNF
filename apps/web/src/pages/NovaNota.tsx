@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
-  analisarXml,
+  analisarDocumento,
   criarNota,
   listarGestores,
   type DadosNovaNota,
@@ -64,13 +64,20 @@ export default function NovaNota() {
 
   const [analise, setAnalise] = useState<ResultadoAnalise | null>(null)
   const [erroAnalise, setErroAnalise] = useState<string | null>(null)
+  // true quando o arquivo analisado é PDF (DANFE/NFS-e) — dados são "melhor
+  // esforço", diferente do XML, que é sempre confiável
+  const [origemPdf, setOrigemPdf] = useState(false)
+  // avisos da leitura automática do PDF de NFS-e, mostrados no formulário manual
+  const [avisosManual, setAvisosManual] = useState<string[]>([])
 
-  // formulário manual (NFS-e)
+  // formulário manual (NFS-e) — também usado pra prefill quando o PDF é lido
   const [emitenteNome, setEmitenteNome] = useState('')
   const [emitenteCnpj, setEmitenteCnpj] = useState('')
   const [numero, setNumero] = useState('')
   const [valorTexto, setValorTexto] = useState('')
   const [dataEmissao, setDataEmissao] = useState('')
+  // nome do emitente editável no preview de NF-e/CT-e lido de PDF (o XML nunca precisa disso)
+  const [emitenteNomePdf, setEmitenteNomePdf] = useState('')
 
   // gestor
   const [gestores, setGestores] = useState<Gestor[]>([])
@@ -98,11 +105,14 @@ export default function NovaNota() {
     setErroArquivo(null)
     setAnalise(null)
     setErroAnalise(null)
+    setOrigemPdf(false)
+    setAvisosManual([])
     setEmitenteNome('')
     setEmitenteCnpj('')
     setNumero('')
     setValorTexto('')
     setDataEmissao('')
+    setEmitenteNomePdf('')
     setGestorId('')
     setBoleto(null)
     setErroBoleto(null)
@@ -119,7 +129,7 @@ export default function NovaNota() {
 
     const ext = extensao(file.name)
     if (ext !== 'xml' && ext !== 'pdf') {
-      setErroArquivo('Só aceitamos arquivos .xml (NF-e/CT-e) ou .pdf (NFS-e).')
+      setErroArquivo('Só aceitamos arquivos .xml (NF-e/CT-e) ou .pdf (DANFE/NFS-e).')
       return
     }
     if (file.size > TAMANHO_MAX) {
@@ -130,16 +140,30 @@ export default function NovaNota() {
     setArquivo(file)
     setAnalise(null)
     setGestorId('')
-
-    if (ext === 'pdf') {
-      setModo('manual')
-      return
-    }
+    setOrigemPdf(ext === 'pdf')
+    setAvisosManual([])
+    setEmitenteNomePdf('')
 
     setModo('analisando')
-    analisarXml(file)
+    analisarDocumento(file)
       .then((resultado) => {
+        if (resultado.dados.tipo === 'nfse') {
+          // NFS-e: prefill do formulário manual — sempre editável antes de salvar
+          setEmitenteNome(resultado.dados.emitente_nome ?? '')
+          setEmitenteCnpj(resultado.dados.emitente_cnpj ?? '')
+          setNumero(resultado.dados.numero ?? '')
+          setValorTexto(
+            resultado.dados.valor !== null
+              ? (resultado.dados.valor / 100).toFixed(2).replace('.', ',')
+              : '',
+          )
+          setDataEmissao(resultado.dados.data_emissao ?? '')
+          setAvisosManual(resultado.avisos)
+          setModo('manual')
+          return
+        }
         setAnalise(resultado)
+        setEmitenteNomePdf(resultado.dados.emitente_nome ?? '')
         setGestorId(resultado.gestor_sugerido_id ?? '')
         setModo('preview')
       })
@@ -185,6 +209,11 @@ export default function NovaNota() {
     const dados: DadosNovaNota = {
       tipo: modo === 'preview' && analise ? analise.dados.tipo : 'nfse',
       gestor_id: gestorId,
+    }
+
+    // NF-e/CT-e lido de PDF: o nome pode ter sido corrigido/preenchido na tela
+    if (modo === 'preview' && origemPdf && emitenteNomePdf.trim()) {
+      dados.emitente_nome = emitenteNomePdf.trim()
     }
 
     if (modo === 'manual') {
@@ -235,7 +264,8 @@ export default function NovaNota() {
           Nova nota
         </h1>
         <p className="mt-1 text-sm text-gray-500">
-          Envie o XML da NF-e/CT-e ou o PDF da NFS-e para começar.
+          Envie o XML ou o PDF da nota — a gente tenta ler os dados
+          automaticamente.
         </p>
       </div>
 
@@ -262,7 +292,7 @@ export default function NovaNota() {
               <>
                 <div className="h-8 w-8 animate-spin rounded-full border-[3px] border-blue-200 border-t-blue-600" />
                 <p className="mt-3 text-sm font-medium text-gray-700">
-                  Lendo o XML…
+                  Lendo o arquivo…
                 </p>
               </>
             ) : (
@@ -271,7 +301,7 @@ export default function NovaNota() {
                   Arraste o arquivo aqui ou clique para escolher
                 </p>
                 <p className="mt-1 text-xs text-gray-400">
-                  XML (NF-e/CT-e) ou PDF (NFS-e) · até 10 MB
+                  XML (NF-e/CT-e) ou PDF (DANFE ou NFS-e) · até 10 MB
                 </p>
               </>
             )}
@@ -339,9 +369,19 @@ export default function NovaNota() {
               <span className="inline-block rounded-full bg-blue-100 px-2.5 py-1 text-xs font-medium text-blue-700">
                 {TIPO_LABEL[analise.dados.tipo]}
               </span>
-              <h2 className="mt-2 truncate text-lg font-semibold text-gray-900">
-                {analise.dados.emitente_nome}
-              </h2>
+              {origemPdf ? (
+                <input
+                  type="text"
+                  value={emitenteNomePdf}
+                  onChange={(e) => setEmitenteNomePdf(e.target.value)}
+                  placeholder="Nome do emitente (confira/corrija)"
+                  className="mt-2 h-9 w-full rounded-xl border border-gray-200 bg-gray-50 px-3 text-lg font-semibold text-gray-900 outline-none focus:border-blue-400 focus:bg-white focus:ring-2 focus:ring-blue-100"
+                />
+              ) : (
+                <h2 className="mt-2 truncate text-lg font-semibold text-gray-900">
+                  {analise.dados.emitente_nome}
+                </h2>
+              )}
               <p className="text-sm text-gray-500">
                 {cnpj(analise.dados.emitente_cnpj)}
               </p>
@@ -421,8 +461,22 @@ export default function NovaNota() {
             </span>
           </div>
           <p className="mt-1 text-xs text-gray-400">
-            Preencha os dados manualmente — PDFs não são lidos automaticamente.
+            {avisosManual.length > 0
+              ? 'Dados lidos automaticamente do PDF — confira e corrija o que precisar.'
+              : 'Preencha os dados manualmente.'}
           </p>
+
+          {avisosManual.length > 0 && (
+            <div className="mt-4">
+              <CaixaAviso>
+                <ul className="list-inside list-disc space-y-1">
+                  {avisosManual.map((aviso, i) => (
+                    <li key={i}>{aviso}</li>
+                  ))}
+                </ul>
+              </CaixaAviso>
+            </div>
+          )}
 
           <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="sm:col-span-2">

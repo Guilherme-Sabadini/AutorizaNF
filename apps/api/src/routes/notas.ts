@@ -2,7 +2,8 @@
 // listagem com filtros/contadores, detalhe com eventos e download dos arquivos.
 // Sempre com parâmetros vinculados (bind) — nunca interpolar valores em SQL.
 import { Hono } from 'hono';
-import { parseDocumentoFiscal } from '../lib/parser-fiscal';
+import { parseDocumentoFiscal, type DadosDocumentoFiscal } from '../lib/parser-fiscal';
+import { analisarPdfFiscal, type DadosDocumentoAmplo } from '../lib/parser-pdf';
 import { gerarToken, hashToken, VALIDADE_TOKEN_MS } from '../lib/tokens';
 import { montarLinkWhatsApp } from '../lib/notificacao';
 
@@ -11,6 +12,8 @@ type Bindings = {
   STORAGE: R2Bucket;
   TOKEN_SECRET: string;
   PUBLIC_BASE_URL: string;
+  /** Chave da API da Anthropic p/ leitura de NFS-e por IA — opcional, ver lib/ia-extracao.ts */
+  ANTHROPIC_API_KEY?: string;
 };
 
 const notasRouter = new Hono<{ Bindings: Bindings }>();
@@ -186,7 +189,8 @@ async function sugerirGestor(db: D1Database, uf: string | null): Promise<string 
 
 // ---- Rotas ----
 
-// POST /api/notas/analisar — parse do XML sem gravar nada (pré-visualização)
+// POST /api/notas/analisar — parse do XML (NF-e/CT-e) ou leitura automática
+// do PDF (DANFE de NF-e/CT-e ou DANFSe de NFS-e) sem gravar nada (preview)
 notasRouter.post('/analisar', async (c) => {
   let corpo: Record<string, string | File>;
   try {
@@ -200,36 +204,49 @@ notasRouter.post('/analisar', async (c) => {
 
   const arquivo = corpo['arquivo'];
   if (!(arquivo instanceof File)) {
-    return c.json({ ok: false, erro: "Envie o XML da nota no campo 'arquivo'." }, 400);
+    return c.json({ ok: false, erro: "Envie o arquivo da nota no campo 'arquivo'." }, 400);
   }
   if (arquivo.size > TAMANHO_MAXIMO) {
     return c.json({ ok: false, erro: 'Arquivo muito grande — o limite é 10 MB.' }, 400);
   }
-  if (!ehXml(arquivo)) {
+
+  let dados: DadosDocumentoFiscal | DadosDocumentoAmplo;
+  let avisos: string[];
+
+  if (ehXml(arquivo)) {
+    const resultado = parseDocumentoFiscal(await arquivo.text());
+    if (!resultado.ok) {
+      return c.json({ ok: false, erro: resultado.erro }, 400);
+    }
+    dados = resultado.dados;
+    avisos = [...resultado.avisos];
+  } else if (ehPdf(arquivo)) {
+    const resultado = await analisarPdfFiscal(await arquivo.arrayBuffer(), c.env.ANTHROPIC_API_KEY);
+    if (!resultado.ok) {
+      return c.json({ ok: false, erro: resultado.erro }, 400);
+    }
+    dados = resultado.dados;
+    avisos = [...resultado.avisos];
+  } else {
     return c.json(
-      { ok: false, erro: 'Para análise automática, envie o XML da NF-e ou CT-e.' },
+      { ok: false, erro: 'Para análise automática, envie o XML ou o PDF da nota.' },
       400
     );
   }
 
-  const resultado = parseDocumentoFiscal(await arquivo.text());
-  if (!resultado.ok) {
-    return c.json({ ok: false, erro: resultado.erro }, 400);
+  // Duplicidade pela chave de acesso — só se aplica quando há chave (NF-e/CT-e)
+  let duplicada = false;
+  if (dados.chave_acesso) {
+    const existente = await c.env.DB.prepare('SELECT id FROM notas WHERE chave_acesso = ?')
+      .bind(dados.chave_acesso)
+      .first();
+    duplicada = existente !== null;
+    if (duplicada) avisos.push('Esta nota já foi cadastrada');
   }
 
-  const { dados } = resultado;
-  const avisos = [...resultado.avisos];
-
-  // Duplicidade pela chave de acesso (não bloqueia a análise, só avisa)
-  const existente = await c.env.DB.prepare('SELECT id FROM notas WHERE chave_acesso = ?')
-    .bind(dados.chave_acesso)
-    .first();
-  const duplicada = existente !== null;
-  if (duplicada) avisos.push('Esta nota já foi cadastrada');
-
-  // Sugestão de gestor pela UF do emitente
+  // Sugestão de gestor pela UF do emitente (NFS-e nunca tem UF — gestor manual)
   const gestorSugeridoId = await sugerirGestor(c.env.DB, dados.uf_emitente);
-  if (!gestorSugeridoId) {
+  if (!gestorSugeridoId && dados.tipo !== 'nfse') {
     avisos.push(
       dados.uf_emitente
         ? `Nenhum gestor atende a UF ${dados.uf_emitente} — escolha o gestor manualmente`
@@ -359,32 +376,65 @@ notasRouter.post('/', async (c) => {
   let dataEmissao: string | null = null;
 
   if (tipoInformado === 'nfe' || tipoInformado === 'cte') {
-    // NF-e/CT-e: o servidor RE-PARSEIA o XML e usa os dados extraídos dele.
-    // Do JSON só aproveitamos gestor_id e boleto_*.
-    if (!ehXml(arquivo)) {
-      return c.json({ ok: false, erro: 'Para NF-e/CT-e, envie o XML do documento.' }, 400);
+    // NF-e/CT-e: o servidor RE-PARSEIA o arquivo (XML ou PDF/DANFE) e usa os
+    // dados extraídos dele — do JSON só aproveitamos gestor_id, boleto_* e,
+    // quando o arquivo é PDF, um possível ajuste manual do nome do emitente
+    // (o PDF é melhor esforço; o XML nunca precisa desse ajuste).
+    let dados: DadosDocumentoFiscal | DadosDocumentoAmplo;
+    if (ehXml(arquivo)) {
+      const resultado = parseDocumentoFiscal(await arquivo.text());
+      if (!resultado.ok) {
+        return c.json({ ok: false, erro: resultado.erro }, 400);
+      }
+      dados = resultado.dados;
+    } else if (ehPdf(arquivo)) {
+      const resultado = await analisarPdfFiscal(await arquivo.arrayBuffer(), c.env.ANTHROPIC_API_KEY);
+      if (!resultado.ok) {
+        return c.json({ ok: false, erro: resultado.erro }, 400);
+      }
+      if (resultado.dados.tipo === 'nfse') {
+        return c.json(
+          { ok: false, erro: 'O PDF enviado parece ser uma NFS-e — refaça o upload selecionando o tipo correto.' },
+          400
+        );
+      }
+      dados = resultado.dados;
+    } else {
+      return c.json({ ok: false, erro: 'Para NF-e/CT-e, envie o XML ou o PDF (DANFE) do documento.' }, 400);
     }
-    const resultado = parseDocumentoFiscal(await arquivo.text());
-    if (!resultado.ok) {
-      return c.json({ ok: false, erro: resultado.erro }, 400);
-    }
-    const dados = resultado.dados;
-    tipo = dados.tipo;
+
+    tipo = dados.tipo as 'nfe' | 'cte';
     chaveAcesso = dados.chave_acesso;
     numero = dados.numero;
     serie = dados.serie;
-    emitenteNome = dados.emitente_nome;
+
+    // O nome do emitente do XML é sempre confiável (dado assinado) e nunca é
+    // sobrescrito. Já o PDF é melhor esforço — o cliente pode corrigir o nome
+    // reconhecido (ou informar um, se não foi possível reconhecer nenhum)
+    // antes de salvar, e essa correção prevalece.
+    const emitenteNomeResolvido = ehPdf(arquivo)
+      ? textoOuNull(dadosJson.emitente_nome) ?? dados.emitente_nome
+      : dados.emitente_nome;
+    if (!emitenteNomeResolvido) {
+      return c.json(
+        { ok: false, erro: 'Não foi possível identificar o emitente automaticamente — informe o nome do emitente.' },
+        400
+      );
+    }
+    emitenteNome = emitenteNomeResolvido;
     emitenteCnpj = dados.emitente_cnpj;
     ufEmitente = dados.uf_emitente;
     valor = dados.valor;
     naturezaOperacao = dados.natureza_operacao;
     dataEmissao = dados.data_emissao;
 
-    const existente = await c.env.DB.prepare('SELECT id FROM notas WHERE chave_acesso = ?')
-      .bind(chaveAcesso)
-      .first();
-    if (existente) {
-      return c.json({ ok: false, erro: 'Esta nota já foi cadastrada' }, 409);
+    if (chaveAcesso) {
+      const existente = await c.env.DB.prepare('SELECT id FROM notas WHERE chave_acesso = ?')
+        .bind(chaveAcesso)
+        .first();
+      if (existente) {
+        return c.json({ ok: false, erro: 'Esta nota já foi cadastrada' }, 409);
+      }
     }
   } else {
     // NFS-e: sem parse — usa os campos manuais do JSON; chave_acesso fica null

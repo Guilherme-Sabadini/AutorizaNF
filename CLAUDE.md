@@ -106,9 +106,55 @@ aceita localhost:3000, localhost:5173 e *.autorizanf.pages.dev).
   ordenação, total). *(concluída em 04/07/2026)*
   **Obs.:** o banco de produção já tem a 1ª nota REAL (J E TRUCK POSTO DE
   MOLAS, autorizada) — cadastrada pelo Guilherme testando. Não é lixo de teste.
-- [ ] **Etapa 4 — Acabamento:** tela de configuração de gestores, proteção
-  admin (senha + cookie), polimento visual, revisão de segurança (seção 11
-  da especificação).
+- [ ] **Etapa 4 — Acabamento** *(em andamento)*:
+  - [x] **Proteção admin:** login por senha (`POST /api/admin/login`), tabela
+    `admin_sessoes` (migration 0002 — guarda só o hash da sessão, igual ao
+    padrão dos tokens). **Não usa cookie** — frontend (pages.dev) e API
+    (workers.dev) são domínios diferentes, e cookie cross-site é bloqueado
+    por padrão no Safari/Firefox. A sessão é uma chave opaca devolvida no
+    login, guardada no `localStorage` do navegador e enviada no cabeçalho
+    `Authorization: Bearer` em cada pedido (`apps/web/src/lib/api.ts`).
+    Sessão válida por 30 dias. Rotas `/api/gestores/*` e `/api/notas/*`
+    protegidas pelo middleware `exigirAutenticacao`; `/api/publico/*`
+    continua aberta (só o token do magic link protege). Tela `/login` e
+    guarda de rota `RequireAuth` no frontend; botão "Sair" no Layout.
+    Secrets `ADMIN_PASSWORD` e `SESSION_SECRET` já configurados no Worker.
+    Testado em produção: sem sessão (401), sessão inválida (401), sessão
+    válida (200), rota pública segue sem exigir login. *(concluída em
+    04/07/2026)*
+  - [x] **Leitura automática de PDF** (extra, não previsto na especificação
+    original — pedido do usuário pra não digitar tudo na mão): além do XML,
+    `/api/notas/analisar` e o cadastro de NF-e/CT-e agora também aceitam
+    **PDF** — DANFE (NF-e/CT-e impressa) ou DANFSe (NFS-e nacional).
+    Implementado em `apps/api/src/lib/parser-pdf.ts` usando a lib `unpdf`
+    (extração de texto compatível com Cloudflare Workers). Estratégia:
+    - **DANFE (NF-e/CT-e):** localiza a chave de acesso pelo texto "CHAVE DE
+      ACESSO" no PDF e deriva dela (mesma lógica de `parser-fiscal.ts`) UF,
+      CNPJ do emitente, tipo (mod 55/57), série e número — dado confiável,
+      não é texto solto. Só valor, data de emissão, natureza da operação e
+      nome do emitente vêm de busca por texto (rótulos como "VALOR TOTAL DA
+      NOTA", "DATA DA EMISSÃO"). Sempre marcado como "melhor esforço" (aviso
+      na tela); o **nome do emitente é editável no preview** quando a origem
+      é PDF (nunca quando é XML — XML continua sempre autoritativo).
+    - **DANFSe (NFS-e):** não tem chave de acesso. Usa um truque específico
+      deste projeto — como a Barbieri é sempre a TOMADORA nas NFS-e
+      recebidas, qualquer CNPJ do PDF que não comece com a raiz
+      `07063949` (raiz do CNPJ da Barbieri, ver constante
+      `CNPJ_RAIZ_BARBIERI` no arquivo) é o do PRESTADOR (emitente). Evita ter
+      que localizar visualmente as seções "prestador"/"tomador" no texto
+      solto do PDF. **Se a Barbieri um dia tiver outra raiz de CNPJ (nova
+      empresa do grupo), essa constante precisa ser atualizada.** Resultado
+      pré-preenche o formulário manual de NFS-e (que continua sempre
+      editável — nunca foi autoritativo).
+    - PDF sem "CHAVE DE ACESSO" nem "NFS-e" reconhecíveis no texto → erro
+      amigável, cai no formulário manual em branco (mesmo fallback de hoje).
+    - Testado em produção com 2 PDFs reais (um DANFE de NF-e, um DANFSe) via
+      `/api/notas/analisar` — os dois extraíram corretamente chave/CNPJ/UF/
+      valor/data/nome do emitente. **Cadastro completo (POST /api/notas) com
+      PDF ainda não foi testado em produção — só a análise.** *(04/07/2026)*
+  - [ ] Tela de configuração de gestores (nome, WhatsApp, UFs).
+  - [ ] Polimento visual.
+  - [ ] Revisão de segurança final (seção 11 da especificação).
 - [ ] **Depois:** repositório GitHub + CI/CD (ainda não criado — só git local).
 
 ---

@@ -2,6 +2,27 @@ export const API_URL =
   import.meta.env.VITE_API_URL ??
   'https://autorizanf-api.guilhermesabadiniii.workers.dev'
 
+// ---------- Sessão admin (Etapa 4) ----------
+// Frontend (pages.dev) e API (workers.dev) são domínios diferentes, então em
+// vez de cookie a chave de sessão fica no localStorage e viaja no cabeçalho
+// Authorization em cada pedido.
+const CHAVE_SESSAO_STORAGE = 'autorizanf_sessao'
+
+export function obterChaveSessao(): string | null {
+  return localStorage.getItem(CHAVE_SESSAO_STORAGE)
+}
+
+function salvarChaveSessao(chave: string): void {
+  localStorage.setItem(CHAVE_SESSAO_STORAGE, chave)
+}
+
+export function limparChaveSessao(): void {
+  localStorage.removeItem(CHAVE_SESSAO_STORAGE)
+}
+
+/** Disparado sempre que uma chamada volta 401 — a tela de login escuta isso. */
+export const EVENTO_NAO_AUTENTICADO = 'autorizanf:nao-autenticado'
+
 // ---------- Tipos do contrato ----------
 
 export type TipoNota = 'nfe' | 'cte' | 'nfse'
@@ -23,13 +44,15 @@ export interface Gestor {
 }
 
 export interface DadosAnalise {
-  tipo: 'nfe' | 'cte'
-  chave_acesso: string
+  tipo: TipoNota
+  // NF-e/CT-e sempre tem chave; NFS-e lida de PDF nunca tem
+  chave_acesso: string | null
   // parse tolerante: campos não-essenciais podem vir null do backend
   numero: string | null
   serie: string | null
-  emitente_nome: string
-  emitente_cnpj: string
+  // Vindo de PDF (melhor esforço) pode não ter sido reconhecido
+  emitente_nome: string | null
+  emitente_cnpj: string | null
   uf_emitente: string | null
   valor: number | null
   natureza_operacao: string | null
@@ -152,12 +175,22 @@ async function processarResposta<T>(res: Response): Promise<T> {
 }
 
 async function requisitar<T>(caminho: string, init?: RequestInit): Promise<T> {
+  const chaveSessao = obterChaveSessao()
+  const cabecalhos = new Headers(init?.headers)
+  if (chaveSessao) cabecalhos.set('Authorization', `Bearer ${chaveSessao}`)
+
   let res: Response
   try {
-    res = await fetch(`${API_URL}${caminho}`, init)
+    res = await fetch(`${API_URL}${caminho}`, { ...init, headers: cabecalhos })
   } catch {
     throw new ApiError(ERRO_REDE, 0)
   }
+
+  if (res.status === 401 && !caminho.startsWith('/api/admin/')) {
+    limparChaveSessao()
+    window.dispatchEvent(new Event(EVENTO_NAO_AUTENTICADO))
+  }
+
   return processarResposta<T>(res)
 }
 
@@ -170,7 +203,8 @@ export async function listarGestores(): Promise<Gestor[]> {
   return dados.gestores
 }
 
-export async function analisarXml(arquivo: File): Promise<ResultadoAnalise> {
+/** Analisa XML (NF-e/CT-e) ou PDF (DANFE de NF-e/CT-e ou DANFSe de NFS-e). */
+export async function analisarDocumento(arquivo: File): Promise<ResultadoAnalise> {
   const form = new FormData()
   form.append('arquivo', arquivo)
   const dados = await requisitar<{ ok: true } & ResultadoAnalise>(
@@ -345,4 +379,33 @@ export async function responderLinkPublico(
 
 export function urlArquivoPublico(token: string): string {
   return `${API_URL}/api/publico/${token}/arquivo`
+}
+
+// ---------- Login admin (Etapa 4) ----------
+
+export async function login(senha: string): Promise<void> {
+  const dados = await requisitar<{ ok: true; sessao: string }>('/api/admin/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ senha }),
+  })
+  salvarChaveSessao(dados.sessao)
+}
+
+export async function logout(): Promise<void> {
+  try {
+    await requisitar('/api/admin/logout', { method: 'POST' })
+  } finally {
+    limparChaveSessao()
+  }
+}
+
+export async function verificarSessao(): Promise<boolean> {
+  if (!obterChaveSessao()) return false
+  try {
+    const dados = await requisitar<{ ok: true; autenticado: boolean }>('/api/admin/sessao')
+    return dados.autenticado
+  } catch {
+    return false
+  }
 }

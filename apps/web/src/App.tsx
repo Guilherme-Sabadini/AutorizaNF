@@ -1,5 +1,7 @@
 import { BrowserRouter, Route, Routes } from 'react-router-dom'
 import Layout from './components/Layout'
+import RequireAuth from './components/RequireAuth'
+import Login from './pages/Login'
 import ListaNotas from './pages/ListaNotas'
 import NovaNota from './pages/NovaNota'
 import DetalheNota from './pages/DetalheNota'
@@ -12,12 +14,15 @@ export default function App() {
       <Routes>
         {/* Página pública do gestor — fora do Layout admin de propósito */}
         <Route path="/a/:token" element={<PaginaGestor />} />
+        <Route path="/login" element={<Login />} />
 
-        <Route element={<Layout />}>
-          <Route path="/" element={<ListaNotas />} />
-          <Route path="/a-pagar" element={<FilaPagar />} />
-          <Route path="/nova" element={<NovaNota />} />
-          <Route path="/notas/:id" element={<DetalheNota />} />
+        <Route element={<RequireAuth />}>
+          <Route element={<Layout />}>
+            <Route path="/" element={<ListaNotas />} />
+            <Route path="/a-pagar" element={<FilaPagar />} />
+            <Route path="/nova" element={<NovaNota />} />
+            <Route path="/notas/:id" element={<DetalheNota />} />
+          </Route>
         </Route>
       </Routes>
     </BrowserRouter>

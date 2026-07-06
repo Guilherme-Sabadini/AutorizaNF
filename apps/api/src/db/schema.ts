@@ -101,6 +101,23 @@ export const eventosAuditoria = sqliteTable(
   (tabela) => [index('idx_eventos_nota').on(tabela.notaId)]
 );
 
+// Sessões da área admin (Etapa 4: senha + cookie). Guardamos só o hash da
+// sessão — igual ao padrão já usado pra tokens do magic link.
+export const adminSessoes = sqliteTable(
+  'admin_sessoes',
+  {
+    id: text('id').primaryKey(),
+    sessaoHash: text('sessao_hash').notNull(),
+    criadoEm: text('criado_em')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    expiraEm: text('expira_em').notNull(),
+    ip: text('ip'),
+    userAgent: text('user_agent'),
+  },
+  (tabela) => [index('idx_admin_sessoes_hash').on(tabela.sessaoHash)]
+);
+
 // Tipos inferidos para uso nas rotas e serviços
 export type Gestor = typeof gestores.$inferSelect;
 export type NovoGestor = typeof gestores.$inferInsert;
@@ -110,3 +127,5 @@ export type Token = typeof tokens.$inferSelect;
 export type NovoToken = typeof tokens.$inferInsert;
 export type EventoAuditoria = typeof eventosAuditoria.$inferSelect;
 export type NovoEventoAuditoria = typeof eventosAuditoria.$inferInsert;
+export type AdminSessao = typeof adminSessoes.$inferSelect;
+export type NovoAdminSessao = typeof adminSessoes.$inferInsert;
