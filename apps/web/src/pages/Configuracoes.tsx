@@ -3,6 +3,7 @@
 // Os avisos de UF duplicada / UF sem gestor são recalculados AO VIVO conforme
 // os chips são clicados, antes mesmo de salvar.
 import { Fragment, useEffect, useState } from 'react'
+import { toast } from 'sonner'
 import { atualizarGestor, listarGestores, type Gestor } from '../lib/api'
 import { useTitulo } from '../lib/titulo'
 
@@ -164,8 +165,11 @@ export default function Configuracoes() {
         },
       }))
       setSalvoId(gestor.id)
+      toast.success(`${atualizado.nome}: alterações salvas.`)
     } catch (e) {
-      setErros((errs) => ({ ...errs, [gestor.id]: (e as Error).message }))
+      const msg = (e as Error).message
+      setErros((errs) => ({ ...errs, [gestor.id]: msg }))
+      toast.error(msg)
     } finally {
       setSalvandoId(null)
     }
@@ -327,7 +331,7 @@ export default function Configuracoes() {
             type="button"
             onClick={() => salvar(gestor)}
             disabled={salvandoId !== null}
-            className="rounded-full bg-blue-600 px-6 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-gray-300"
+            className="btn-primary px-6"
           >
             {salvando ? 'Salvando…' : 'Salvar'}
           </button>

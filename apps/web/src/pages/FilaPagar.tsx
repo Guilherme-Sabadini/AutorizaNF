@@ -4,6 +4,7 @@
 // confirmação (dois cliques) e dá pra desfazer logo em seguida.
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
+import { toast } from 'sonner'
 import {
   desfazerEnviadaFinanceiro,
   listarFilaPagar,
@@ -45,8 +46,6 @@ export default function FilaPagar() {
   // id da nota aguardando o 2º clique de confirmação
   const [confirmandoId, setConfirmandoId] = useState<string | null>(null)
   const [processandoId, setProcessandoId] = useState<string | null>(null)
-  // última nota marcada — banner com botão de desfazer
-  const [ultimaEnviada, setUltimaEnviada] = useState<ItemFilaPagar | null>(null)
   const [erroAcao, setErroAcao] = useState<string | null>(null)
 
   const carregar = useCallback(async () => {
@@ -66,33 +65,40 @@ export default function FilaPagar() {
     void carregar()
   }, [carregar])
 
+  async function desfazer(nota: ItemFilaPagar) {
+    setProcessandoId(nota.id)
+    setErroAcao(null)
+    try {
+      await desfazerEnviadaFinanceiro(nota.id)
+      await carregar()
+      toast.success('Pronto, a nota voltou pra fila.')
+    } catch (e) {
+      const msg = (e as Error).message
+      setErroAcao(msg)
+      toast.error(msg)
+    } finally {
+      setProcessandoId(null)
+    }
+  }
+
   async function marcarEnviada(nota: ItemFilaPagar) {
     setProcessandoId(nota.id)
     setErroAcao(null)
     try {
       await marcarEnviadaFinanceiro(nota.id)
-      setUltimaEnviada(nota)
       await carregar()
+      // Toast com desfazer embutido — feedback + escape rápido de clique errado
+      toast.success(
+        `${nota.emitente_nome ?? 'Nota'} enviada ao financeiro.`,
+        { action: { label: 'Desfazer', onClick: () => void desfazer(nota) } },
+      )
     } catch (e) {
-      setErroAcao((e as Error).message)
+      const msg = (e as Error).message
+      setErroAcao(msg)
+      toast.error(msg)
     } finally {
       setProcessandoId(null)
       setConfirmandoId(null)
-    }
-  }
-
-  async function desfazer() {
-    if (!ultimaEnviada) return
-    setProcessandoId(ultimaEnviada.id)
-    setErroAcao(null)
-    try {
-      await desfazerEnviadaFinanceiro(ultimaEnviada.id)
-      setUltimaEnviada(null)
-      await carregar()
-    } catch (e) {
-      setErroAcao((e as Error).message)
-    } finally {
-      setProcessandoId(null)
     }
   }
 
@@ -121,32 +127,6 @@ export default function FilaPagar() {
           )}
         </div>
       </div>
-
-      {ultimaEnviada && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-3xl border border-green-100 bg-green-50 px-5 py-4 text-sm text-green-800">
-          <p>
-            <strong>{ultimaEnviada.emitente_nome ?? 'Nota'}</strong> marcada
-            como enviada ao financeiro.
-          </p>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={desfazer}
-              disabled={processandoId !== null}
-              className="rounded-full border border-green-200 bg-white px-4 py-1.5 text-xs font-medium text-green-700 transition-colors hover:bg-green-100 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              Desfazer
-            </button>
-            <button
-              type="button"
-              onClick={() => setUltimaEnviada(null)}
-              className="rounded-full px-3 py-1.5 text-xs font-medium text-green-700 transition-colors hover:bg-green-100"
-            >
-              Fechar
-            </button>
-          </div>
-        </div>
-      )}
 
       {(erro || erroAcao) && (
         <div className="rounded-3xl border border-red-100 bg-red-50 p-5 text-sm text-red-700">
@@ -259,10 +239,7 @@ export default function FilaPagar() {
                         ) : (
                           <button
                             type="button"
-                            onClick={() => {
-                              setConfirmandoId(nota.id)
-                              setUltimaEnviada(null)
-                            }}
+                            onClick={() => setConfirmandoId(nota.id)}
                             className="rounded-full border border-gray-200 bg-white px-4 py-1.5 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-100"
                           >
                             Enviar ao financeiro

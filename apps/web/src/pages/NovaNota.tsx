@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { toast } from 'sonner'
 import {
   analisarDocumento,
   criarNota,
@@ -246,9 +247,12 @@ export default function NovaNota() {
     setSalvando(true)
     try {
       const nota = await criarNota({ arquivo, boleto, dados })
+      toast.success('Nota cadastrada com sucesso!')
       navigate(`/notas/${nota.id}`)
     } catch (e) {
-      setErroSalvar((e as Error).message)
+      const msg = (e as Error).message
+      setErroSalvar(msg)
+      toast.error(msg)
       setSalvando(false)
     }
   }
@@ -640,7 +644,7 @@ export default function NovaNota() {
             type="button"
             onClick={salvar}
             disabled={salvarBloqueado}
-            className="w-full rounded-full bg-blue-600 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-gray-300"
+            className="btn-primary w-full"
           >
             {salvando
               ? 'Salvando…'

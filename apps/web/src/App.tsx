@@ -1,4 +1,5 @@
 import { BrowserRouter, Route, Routes } from 'react-router-dom'
+import { Toaster } from 'sonner'
 import Layout from './components/Layout'
 import RequireAuth from './components/RequireAuth'
 import Login from './pages/Login'
@@ -12,6 +13,7 @@ import PaginaGestor from './pages/PaginaGestor'
 export default function App() {
   return (
     <BrowserRouter>
+      <Toaster richColors closeButton position="top-right" toastOptions={{ style: { borderRadius: '16px' } }} />
       <Routes>
         {/* Página pública do gestor — fora do Layout admin de propósito */}
         <Route path="/a/:token" element={<PaginaGestor />} />

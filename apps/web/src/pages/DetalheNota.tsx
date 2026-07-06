@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
+import { toast } from 'sonner'
 import {
   ApiError,
   desfazerEnviadaFinanceiro,
@@ -98,8 +99,11 @@ export default function DetalheNota() {
       window.open(resposta.wa_url, '_blank', 'noopener')
       setMagicUrl(resposta.magic_url)
       setNota(resposta.nota)
+      toast.success('Link gerado — o WhatsApp abriu com a mensagem pronta.')
     } catch (e) {
-      setErroEnvio((e as Error).message)
+      const msg = (e as Error).message
+      setErroEnvio(msg)
+      toast.error(msg)
     } finally {
       setEnviando(false)
     }
@@ -110,6 +114,7 @@ export default function DetalheNota() {
     try {
       await navigator.clipboard.writeText(magicUrl)
       setLinkCopiado(true)
+      toast.success('Link copiado!')
       setTimeout(() => setLinkCopiado(false), 2000)
     } catch {
       // navegador bloqueou o clipboard: o link fica visível pra copiar na mão
@@ -130,8 +135,15 @@ export default function DetalheNota() {
           ? await marcarEnviadaFinanceiro(nota.id)
           : await desfazerEnviadaFinanceiro(nota.id)
       setNota(atualizada)
+      toast.success(
+        acao === 'enviar'
+          ? 'Nota enviada ao financeiro.'
+          : 'Envio ao financeiro desfeito.',
+      )
     } catch (e) {
-      setErroFinanceiro((e as Error).message)
+      const msg = (e as Error).message
+      setErroFinanceiro(msg)
+      toast.error(msg)
     } finally {
       setProcessandoFinanceiro(false)
       setConfirmandoFinanceiro(false)
@@ -284,7 +296,7 @@ export default function DetalheNota() {
               type="button"
               onClick={aoEnviarWhatsApp}
               disabled={enviando}
-              className="rounded-full bg-green-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-green-700 disabled:cursor-not-allowed disabled:bg-gray-300"
+              className="btn-success px-5"
             >
               {enviando
                 ? 'Gerando link…'
