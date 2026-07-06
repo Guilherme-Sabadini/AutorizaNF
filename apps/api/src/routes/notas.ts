@@ -5,7 +5,7 @@ import { Hono } from 'hono';
 import { parseDocumentoFiscal, type DadosDocumentoFiscal } from '../lib/parser-fiscal';
 import { analisarPdfFiscal, type DadosDocumentoAmplo } from '../lib/parser-pdf';
 import { gerarToken, hashToken, VALIDADE_TOKEN_MS } from '../lib/tokens';
-import { montarLinkWhatsApp } from '../lib/notificacao';
+import { montarLinkWhatsApp, montarLinkWhatsAppLote } from '../lib/notificacao';
 
 type Bindings = {
   DB: D1Database;
@@ -999,6 +999,142 @@ notasRouter.post('/:id/enviar-whatsapp', async (c) => {
     expira_em: expiraEm,
     nota: notaAtualizada,
   });
+});
+
+// POST /api/notas/enviar-lote — { nota_ids: string[] } — envia VÁRIAS notas ao
+// gestor de uma vez. Marca cada uma como enviada_gestor (gerando token novo e
+// invalidando os anteriores) e devolve UM link de wa.me por gestor: o gestor
+// abre esse link, digita o PIN e vê todas as pendentes dele na fila.
+notasRouter.post('/enviar-lote', async (c) => {
+  if (!c.env.TOKEN_SECRET) {
+    console.error('TOKEN_SECRET não configurado no Worker');
+    return c.json({ ok: false, erro: 'Erro interno do servidor.' }, 500);
+  }
+
+  let corpo: { nota_ids?: unknown };
+  try {
+    corpo = await c.req.json();
+  } catch {
+    return c.json({ ok: false, erro: 'Envie os dados em JSON.' }, 400);
+  }
+  const idsBrutos = corpo.nota_ids;
+  if (!Array.isArray(idsBrutos) || idsBrutos.length === 0) {
+    return c.json({ ok: false, erro: 'Selecione ao menos uma nota.' }, 400);
+  }
+  if (idsBrutos.length > 200) {
+    return c.json({ ok: false, erro: 'Envie no máximo 200 notas por vez.' }, 400);
+  }
+  const ids = [...new Set(idsBrutos.filter((x): x is string => typeof x === 'string' && x !== ''))];
+  if (ids.length === 0) {
+    return c.json({ ok: false, erro: 'Nenhuma nota válida na seleção.' }, 400);
+  }
+
+  const placeholders = ids.map(() => '?').join(',');
+  const { results: notas } = await c.env.DB.prepare(
+    `SELECT n.id, n.status, n.numero, n.emitente_nome, n.valor, n.data_emissao,
+            g.id AS gestor_id, g.nome AS gestor_nome, g.whatsapp AS gestor_whatsapp
+     FROM notas n
+     LEFT JOIN gestores g ON g.id = n.gestor_id
+     WHERE n.id IN (${placeholders})`
+  )
+    .bind(...ids)
+    .all<{
+      id: string;
+      status: string;
+      numero: string | null;
+      emitente_nome: string | null;
+      valor: number | null;
+      data_emissao: string | null;
+      gestor_id: string | null;
+      gestor_nome: string | null;
+      gestor_whatsapp: string | null;
+    }>();
+
+  const agora = new Date().toISOString();
+  const expiraEm = new Date(Date.now() + VALIDADE_TOKEN_MS).toISOString();
+  const ip = c.req.header('cf-connecting-ip') ?? null;
+  const userAgent = c.req.header('user-agent') ?? null;
+  const ENVIAVEIS = new Set(['recebida', 'enviada_gestor', 'recusada']);
+
+  const ignorados: { nota_id: string; motivo: string }[] = [];
+  const comandos: D1PreparedStatement[] = [];
+  // agrupa por gestor pra montar um link por gestor no fim
+  const porGestor = new Map<
+    string,
+    { gestor_nome: string; gestor_whatsapp: string; quantidade: number; magic_url: string }
+  >();
+
+  for (const nota of notas) {
+    if (!nota.gestor_id || !nota.gestor_whatsapp || !nota.gestor_nome) {
+      ignorados.push({ nota_id: nota.id, motivo: 'sem gestor definido' });
+      continue;
+    }
+    if (!ENVIAVEIS.has(nota.status)) {
+      ignorados.push({ nota_id: nota.id, motivo: 'já autorizada ou finalizada' });
+      continue;
+    }
+
+    const token = gerarToken();
+    const tokenHash = await hashToken(token, c.env.TOKEN_SECRET);
+    const magicLink = `${c.env.PUBLIC_BASE_URL}/a/${token}`;
+    const ehReenvio = nota.status !== 'recebida'; // já tinha sido enviada antes
+
+    comandos.push(
+      c.env.DB.prepare(`UPDATE tokens SET status = 'invalidado' WHERE nota_id = ? AND status = 'ativo'`).bind(nota.id),
+      c.env.DB.prepare(
+        `INSERT INTO tokens (id, nota_id, token_hash, status, expira_em, criado_em)
+         VALUES (?, ?, ?, 'ativo', ?, ?)`
+      ).bind(crypto.randomUUID(), nota.id, tokenHash, expiraEm, agora),
+      c.env.DB.prepare(`UPDATE notas SET status = 'enviada_gestor', atualizada_em = ? WHERE id = ?`).bind(agora, nota.id),
+      c.env.DB.prepare(
+        `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+         VALUES (?, ?, 'link_gerado', ?, ?, ?, ?)`
+      ).bind(crypto.randomUUID(), nota.id, JSON.stringify({ expira_em: expiraEm, lote: true }), ip, userAgent, agora),
+      c.env.DB.prepare(
+        `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+         VALUES (?, ?, 'link_enviado', ?, ?, ?, ?)`
+      ).bind(crypto.randomUUID(), nota.id, JSON.stringify({ gestor: nota.gestor_nome, lote: true }), ip, userAgent, agora)
+    );
+    if (ehReenvio) {
+      comandos.push(
+        c.env.DB.prepare(
+          `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+           VALUES (?, ?, 'reenvio', ?, ?, ?, ?)`
+        ).bind(crypto.randomUUID(), nota.id, JSON.stringify({ status_anterior: nota.status, lote: true }), ip, userAgent, agora)
+      );
+    }
+
+    const g = porGestor.get(nota.gestor_id) ?? {
+      gestor_nome: nota.gestor_nome,
+      gestor_whatsapp: nota.gestor_whatsapp,
+      quantidade: 0,
+      magic_url: '',
+    };
+    g.quantidade += 1;
+    g.magic_url = magicLink; // qualquer token do gestor abre a mesma fila
+    porGestor.set(nota.gestor_id, g);
+  }
+
+  // Notas que estavam na seleção mas nem apareceram (id inexistente)
+  const encontrados = new Set(notas.map((n) => n.id));
+  for (const id of ids) {
+    if (!encontrados.has(id)) ignorados.push({ nota_id: id, motivo: 'nota não encontrada' });
+  }
+
+  // Executa em blocos (o D1 limita o tamanho do lote)
+  for (let i = 0; i < comandos.length; i += 100) {
+    await c.env.DB.batch(comandos.slice(i, i + 100));
+  }
+
+  const enviados = [...porGestor.entries()].map(([gestor_id, g]) => ({
+    gestor_id,
+    gestor_nome: g.gestor_nome,
+    quantidade: g.quantidade,
+    magic_url: g.magic_url,
+    wa_url: montarLinkWhatsAppLote(g.gestor_whatsapp, g.gestor_nome, g.quantidade, g.magic_url),
+  }));
+
+  return c.json({ ok: true, enviados, ignorados });
 });
 
 // Serve um objeto do R2 inline (documento ou boleto da nota)

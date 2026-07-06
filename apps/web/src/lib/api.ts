@@ -421,6 +421,29 @@ export async function listarFilaPagar(): Promise<{
   return { notas: dados.notas, total_centavos: dados.total_centavos }
 }
 
+export interface EnvioLoteGestor {
+  gestor_id: string
+  gestor_nome: string
+  quantidade: number
+  magic_url: string
+  wa_url: string
+}
+
+export interface ResultadoEnvioLote {
+  enviados: EnvioLoteGestor[]
+  ignorados: { nota_id: string; motivo: string }[]
+}
+
+/** Envia várias notas ao gestor de uma vez; devolve um link de WhatsApp por gestor. */
+export async function enviarLote(notaIds: string[]): Promise<ResultadoEnvioLote> {
+  const dados = await requisitar<{ ok: true } & ResultadoEnvioLote>('/api/notas/enviar-lote', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ nota_ids: notaIds }),
+  })
+  return { enviados: dados.enviados, ignorados: dados.ignorados }
+}
+
 export async function marcarEnviadaFinanceiro(id: string): Promise<NotaDetalhe> {
   const dados = await requisitar<{ ok: true; nota: NotaDetalhe }>(
     `/api/notas/${id}/enviar-financeiro`,
