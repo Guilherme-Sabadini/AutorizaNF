@@ -2,6 +2,7 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import gestoresRouter from './routes/gestores';
+import fornecedoresRouter from './routes/fornecedores';
 import notasRouter from './routes/notas';
 import publicoRouter from './routes/publico';
 import adminRouter from './routes/admin';
@@ -77,9 +78,12 @@ app.route('/api/admin', adminRouter);
 // Rotas de negócio (Etapa 1: gestores + notas) — protegidas por sessão admin
 app.use('/api/gestores', exigirAutenticacao);
 app.use('/api/gestores/*', exigirAutenticacao);
+app.use('/api/fornecedores', exigirAutenticacao);
+app.use('/api/fornecedores/*', exigirAutenticacao);
 app.use('/api/notas', exigirAutenticacao);
 app.use('/api/notas/*', exigirAutenticacao);
 app.route('/api/gestores', gestoresRouter);
+app.route('/api/fornecedores', fornecedoresRouter);
 app.route('/api/notas', notasRouter);
 
 // Rotas PÚBLICAS do magic link (Etapa 2) — só o token as protege

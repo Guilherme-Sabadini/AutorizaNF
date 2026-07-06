@@ -65,6 +65,9 @@ type LinhaNota = {
   status: string;
   motivo_recusa: string | null;
   respondida_em: string | null;
+  recorrente: number;
+  recorrencia: string | null;
+  categoria: string | null;
   criada_em: string;
   atualizada_em: string;
 };
@@ -160,6 +163,9 @@ async function montarNotaDetalhe(db: D1Database, id: string) {
     boleto_valor: nota.boleto_valor,
     motivo_recusa: nota.motivo_recusa,
     respondida_em: nota.respondida_em,
+    recorrente: nota.recorrente === 1,
+    recorrencia: nota.recorrencia,
+    categoria: nota.categoria,
     atualizada_em: nota.atualizada_em,
     eventos: eventos.map((evento) => ({
       id: evento.id,
@@ -185,6 +191,54 @@ async function sugerirGestor(db: D1Database, uf: string | null): Promise<string 
     }
   }
   return null;
+}
+
+// Só os 14 dígitos do CNPJ (sem pontuação)
+function soDigitosCnpj(valor: string | null): string | null {
+  if (!valor) return null;
+  const d = valor.replace(/\D/g, '');
+  return d.length === 14 ? d : null;
+}
+
+// Sugere o destinatário aprendido no histórico de fornecedores (por CNPJ).
+// Tem prioridade sobre a regra de UF. Só devolve se o destinatário está ativo.
+async function sugerirPorFornecedor(db: D1Database, cnpj: string | null): Promise<string | null> {
+  const limpo = soDigitosCnpj(cnpj);
+  if (!limpo) return null;
+  const linha = await db
+    .prepare(
+      `SELECT f.destinatario_id
+       FROM fornecedores f
+       JOIN gestores g ON g.id = f.destinatario_id AND g.ativo = 1
+       WHERE f.cnpj = ?`
+    )
+    .bind(limpo)
+    .first<{ destinatario_id: string | null }>();
+  return linha?.destinatario_id ?? null;
+}
+
+// "Aprende": memoriza (upsert por CNPJ) qual destinatário foi escolhido pra
+// aquele fornecedor, pra sugerir sozinho nas próximas notas dele.
+async function memorizarFornecedor(
+  db: D1Database,
+  cnpj: string | null,
+  nome: string | null,
+  destinatarioId: string
+): Promise<void> {
+  const limpo = soDigitosCnpj(cnpj);
+  if (!limpo) return;
+  const agora = new Date().toISOString();
+  await db
+    .prepare(
+      `INSERT INTO fornecedores (id, cnpj, nome, destinatario_id, criado_em, atualizado_em)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(cnpj) DO UPDATE SET
+         nome = COALESCE(fornecedores.nome, excluded.nome),
+         destinatario_id = excluded.destinatario_id,
+         atualizado_em = excluded.atualizado_em`
+    )
+    .bind(crypto.randomUUID(), limpo, nome, destinatarioId, agora, agora)
+    .run();
 }
 
 // ---- Rotas ----
@@ -244,13 +298,19 @@ notasRouter.post('/analisar', async (c) => {
     if (duplicada) avisos.push('Esta nota já foi cadastrada');
   }
 
-  // Sugestão de gestor pela UF do emitente (NFS-e nunca tem UF — gestor manual)
-  const gestorSugeridoId = await sugerirGestor(c.env.DB, dados.uf_emitente);
+  // Sugestão de destinatário: 1º o histórico do fornecedor (por CNPJ), que tem
+  // prioridade; se não houver, cai na regra de UF (gestores de manutenção).
+  let gestorSugeridoId = await sugerirPorFornecedor(c.env.DB, dados.emitente_cnpj);
+  let origemSugestao: 'fornecedor' | 'uf' | null = gestorSugeridoId ? 'fornecedor' : null;
+  if (!gestorSugeridoId) {
+    gestorSugeridoId = await sugerirGestor(c.env.DB, dados.uf_emitente);
+    if (gestorSugeridoId) origemSugestao = 'uf';
+  }
   if (!gestorSugeridoId && dados.tipo !== 'nfse') {
     avisos.push(
       dados.uf_emitente
-        ? `Nenhum gestor atende a UF ${dados.uf_emitente} — escolha o gestor manualmente`
-        : 'UF do emitente não identificada — escolha o gestor manualmente'
+        ? `Nenhum gestor atende a UF ${dados.uf_emitente} — escolha o destinatário manualmente`
+        : 'UF do emitente não identificada — escolha o destinatário manualmente'
     );
   }
 
@@ -260,6 +320,7 @@ notasRouter.post('/analisar', async (c) => {
     avisos,
     duplicada,
     gestor_sugerido_id: gestorSugeridoId,
+    origem_sugestao: origemSugestao,
   });
 });
 
@@ -361,6 +422,42 @@ notasRouter.post('/', async (c) => {
       );
     }
     boletoValor = boletoValorBruto;
+  }
+
+  // --- conta recorrente (opcional): recorrente + periodicidade + categoria ---
+  const RECORRENCIAS = ['mensal', 'bimestral', 'trimestral', 'semestral', 'anual'];
+  const CATEGORIAS = ['energia', 'aluguel', 'seguro', 'gnre', 'outros'];
+  const recorrente = dadosJson.recorrente === true ? 1 : 0;
+  let recorrencia: string | null = null;
+  let categoria: string | null = null;
+  if (recorrente === 1) {
+    const rec = dadosJson.recorrencia;
+    if (typeof rec !== 'string' || !RECORRENCIAS.includes(rec)) {
+      return c.json(
+        { ok: false, erro: 'Para conta recorrente, informe a periodicidade (mensal, bimestral, trimestral, semestral ou anual).' },
+        400
+      );
+    }
+    recorrencia = rec;
+    const cat = dadosJson.categoria;
+    if (typeof cat === 'string' && CATEGORIAS.includes(cat)) {
+      categoria = cat;
+    } else if (cat !== undefined && cat !== null && cat !== '') {
+      return c.json(
+        { ok: false, erro: 'Categoria inválida — use energia, aluguel, seguro, gnre ou outros.' },
+        400
+      );
+    }
+    if (!boletoVencimento) {
+      return c.json(
+        { ok: false, erro: 'Conta recorrente precisa do vencimento do boleto pra gerar os lembretes.' },
+        400
+      );
+    }
+  } else {
+    // categoria pode ser informada mesmo sem recorrência (só pra classificar)
+    const cat = dadosJson.categoria;
+    if (typeof cat === 'string' && CATEGORIAS.includes(cat)) categoria = cat;
   }
 
   // --- monta os campos da nota conforme o tipo ---
@@ -485,8 +582,9 @@ notasRouter.post('/', async (c) => {
       `INSERT INTO notas (
          id, tipo, chave_acesso, numero, serie, emitente_nome, emitente_cnpj, uf_emitente,
          valor, natureza_operacao, data_emissao, arquivo_r2_key, boleto_r2_key,
-         boleto_vencimento, boleto_valor, gestor_id, status, criada_em, atualizada_em
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'recebida', ?, ?)`
+         boleto_vencimento, boleto_valor, gestor_id, recorrente, recorrencia, categoria,
+         status, criada_em, atualizada_em
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'recebida', ?, ?)`
     )
       .bind(
         id,
@@ -505,6 +603,9 @@ notasRouter.post('/', async (c) => {
         boletoVencimento,
         boletoValor,
         gestorId,
+        recorrente,
+        recorrencia,
+        categoria,
         agora,
         agora
       )
@@ -535,6 +636,14 @@ notasRouter.post('/', async (c) => {
       agora
     )
     .run();
+
+  // "Aprende pelo CNPJ": memoriza o destinatário escolhido pra este fornecedor,
+  // pra sugerir sozinho nas próximas notas dele. Não bloqueia o cadastro se falhar.
+  try {
+    await memorizarFornecedor(c.env.DB, emitenteCnpj, emitenteNome, gestorId);
+  } catch (erro) {
+    console.error('Falha ao memorizar fornecedor (ignorada):', erro);
+  }
 
   const nota = await montarNotaDetalhe(c.env.DB, id);
   return c.json({ ok: true, nota }, 201);
@@ -633,6 +742,73 @@ notasRouter.get('/a-pagar', async (c) => {
   );
 
   return c.json({ ok: true, notas: results, total_centavos: totalCentavos });
+});
+
+// GET /api/notas/recorrentes — contas marcadas como recorrentes, com o
+// PRÓXIMO vencimento projetado a partir do vencimento base + periodicidade.
+// Registrada ANTES de /:id pra rota estática ter prioridade.
+notasRouter.get('/recorrentes', async (c) => {
+  const MESES: Record<string, number> = {
+    mensal: 1, bimestral: 2, trimestral: 3, semestral: 6, anual: 12,
+  };
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const hoje = new Date().toISOString().slice(0, 10);
+
+  // Projeta o próximo vencimento >= hoje, respeitando fim de mês (dia 31 -> 30/28)
+  function proximoVencimento(base: string, periodoMeses: number): string {
+    const [a, m, d] = base.split('-').map(Number);
+    if (!a || !m || !d) return base;
+    const montar = (ano: number, mes: number, diaAlvo: number) => {
+      const ultimoDia = new Date(Date.UTC(ano, mes, 0)).getUTCDate();
+      return `${ano}-${pad(mes)}-${pad(Math.min(diaAlvo, ultimoDia))}`;
+    };
+    let ano = a, mes = m;
+    let cand = montar(ano, mes, d);
+    let guarda = 0;
+    while (cand < hoje && guarda < 600) {
+      mes += periodoMeses;
+      while (mes > 12) { mes -= 12; ano++; }
+      cand = montar(ano, mes, d);
+      guarda++;
+    }
+    return cand;
+  }
+
+  const { results } = await c.env.DB.prepare(
+    `SELECT n.id, n.tipo, n.emitente_nome, n.categoria, n.recorrencia,
+            n.valor, n.boleto_valor, n.boleto_vencimento, n.boleto_r2_key,
+            g.nome AS gestor_nome
+     FROM notas n
+     LEFT JOIN gestores g ON g.id = n.gestor_id
+     WHERE n.recorrente = 1
+     ORDER BY n.emitente_nome`
+  ).all<{
+    id: string;
+    tipo: string;
+    emitente_nome: string | null;
+    categoria: string | null;
+    recorrencia: string | null;
+    valor: number | null;
+    boleto_valor: number | null;
+    boleto_vencimento: string | null;
+    boleto_r2_key: string | null;
+    gestor_nome: string | null;
+  }>();
+
+  const contas = results.map((n) => {
+    const periodo = n.recorrencia ? MESES[n.recorrencia] ?? 1 : 1;
+    const proximo =
+      n.boleto_vencimento ? proximoVencimento(n.boleto_vencimento, periodo) : null;
+    return { ...n, proximo_vencimento: proximo };
+  });
+  // Ordena pelos vencimentos mais próximos (sem vencimento no fim)
+  contas.sort((x, y) => {
+    if (!x.proximo_vencimento) return 1;
+    if (!y.proximo_vencimento) return -1;
+    return x.proximo_vencimento < y.proximo_vencimento ? -1 : 1;
+  });
+
+  return c.json({ ok: true, contas });
 });
 
 // POST /api/notas/:id/enviar-financeiro — autorizada -> enviada_financeiro.
