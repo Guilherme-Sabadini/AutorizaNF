@@ -3,13 +3,21 @@
 import { sqliteTable, text, integer, index } from 'drizzle-orm/sqlite-core';
 import { sql } from 'drizzle-orm';
 
-// Gestores que autorizam as notas (um por região)
+// Destinatários que autorizam as notas (tabela historicamente chamada
+// `gestores`). `tipo`='manutencao' são os gestores regionais (Norte/Sul,
+// roteados por UF); `tipo`='avulso' são aprovadores cadastrados à mão, sem
+// região — usados no roteamento por fornecedor. Todos autorizam pelo mesmo
+// magic link.
 export const gestores = sqliteTable('gestores', {
   id: text('id').primaryKey(),
   nome: text('nome').notNull(),
-  regiao: text('regiao', { enum: ['norte', 'sul'] }).notNull(),
+  tipo: text('tipo', { enum: ['manutencao', 'avulso'] })
+    .notNull()
+    .default('avulso'),
+  // null para avulsos; 'norte'/'sul' para os de manutenção
+  regiao: text('regiao', { enum: ['norte', 'sul'] }),
   whatsapp: text('whatsapp').notNull(),
-  // JSON com a lista de UFs atendidas, ex.: ["PR","SC"]
+  // JSON com a lista de UFs atendidas, ex.: ["PR","SC"] (só manutenção)
   ufs: text('ufs').notNull().default('[]'),
   ativo: integer('ativo').notNull().default(1),
   criadoEm: text('criado_em')
@@ -19,6 +27,25 @@ export const gestores = sqliteTable('gestores', {
     .notNull()
     .default(sql`(datetime('now'))`),
 });
+
+// Fornecedores: ligam um CNPJ ao destinatário padrão. Preenchido
+// automaticamente (aprende ao salvar uma nota) e editável na tela Fornecedores.
+export const fornecedores = sqliteTable(
+  'fornecedores',
+  {
+    id: text('id').primaryKey(),
+    cnpj: text('cnpj').notNull().unique(),
+    nome: text('nome'),
+    destinatarioId: text('destinatario_id').references(() => gestores.id),
+    criadoEm: text('criado_em')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    atualizadoEm: text('atualizado_em')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (tabela) => [index('idx_fornecedores_cnpj').on(tabela.cnpj)]
+);
 
 // Notas fiscais recebidas para autorização
 export const notas = sqliteTable(
@@ -49,6 +76,12 @@ export const notas = sqliteTable(
       .default('recebida'),
     motivoRecusa: text('motivo_recusa'),
     respondidaEm: text('respondida_em'),
+    // Conta recorrente (Etapa 5): recorrente=1 liga os lembretes de vencimento.
+    recorrente: integer('recorrente').notNull().default(0),
+    // Periodicidade: mensal | bimestral | trimestral | semestral | anual
+    recorrencia: text('recorrencia'),
+    // Categoria da conta: energia | aluguel | seguro | gnre | outros (null = nota comum)
+    categoria: text('categoria'),
     criadaEm: text('criada_em')
       .notNull()
       .default(sql`(datetime('now'))`),
@@ -60,6 +93,7 @@ export const notas = sqliteTable(
     index('idx_notas_status').on(tabela.status),
     index('idx_notas_chave').on(tabela.chaveAcesso),
     index('idx_notas_boleto_venc').on(tabela.boletoVencimento),
+    index('idx_notas_recorrente').on(tabela.recorrente),
   ]
 );
 
@@ -121,6 +155,8 @@ export const adminSessoes = sqliteTable(
 // Tipos inferidos para uso nas rotas e serviços
 export type Gestor = typeof gestores.$inferSelect;
 export type NovoGestor = typeof gestores.$inferInsert;
+export type Fornecedor = typeof fornecedores.$inferSelect;
+export type NovoFornecedor = typeof fornecedores.$inferInsert;
 export type Nota = typeof notas.$inferSelect;
 export type NovaNota = typeof notas.$inferInsert;
 export type Token = typeof tokens.$inferSelect;
