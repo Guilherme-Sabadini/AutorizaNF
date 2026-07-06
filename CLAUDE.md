@@ -66,6 +66,14 @@ npx wrangler d1 execute autorizanf-db --remote --file=migrations\0001_init.sql
 **Dev local:** `npm run dev` em cada pasta (web na porta 3000 — o CORS da API
 aceita localhost:3000, localhost:5173 e *.autorizanf.pages.dev).
 
+> ⚠️ **CUIDADO no deploy do frontend:** se existir `apps/web/.env.local` com
+> `VITE_API_URL=http://localhost:8787` (usado em testes locais), o `vite build`
+> **assa esse endereço no bundle** e o site em produção tenta falar com o
+> localhost do usuário (erro "Não foi possível falar com o servidor"). SEMPRE
+> apague o `.env.local` ANTES de `npm run build` + `pages deploy`, e confira que
+> o bundle final contém `autorizanf-api...workers.dev` e não `localhost:8787`.
+> (Isso já derrubou o login em produção uma vez — 06/07/2026.)
+
 ---
 
 ## Plano de entregas e status
@@ -229,6 +237,15 @@ aceita localhost:3000, localhost:5173 e *.autorizanf.pages.dev).
     atacante ainda precisaria ter um link válido (256 bits) pra tentar.
   - Testado local ponta a ponta (curl + navegador): definir PIN, PIN errado→401,
     PIN certo→fila, autorizar (some da fila + toast), reautorizar→409.
+- [x] **Envio em lote ao gestor** *(06/07/2026, no ar)*: na tela **Notas**,
+  checkboxes por linha + "selecionar todas" → barra **"Enviar ao gestor"** →
+  `POST /api/notas/enviar-lote` {nota_ids} marca todas como `enviada_gestor`
+  (gera token novo por nota, invalida anteriores), agrupa por gestor e devolve
+  **um link wa.me por gestor** (mensagem de lote em `notificacao.ts`
+  `montarLinkWhatsAppLote`). Modal mostra um botão de WhatsApp por gestor. O
+  gestor abre um link só e vê todas na fila (com PIN). Só notas em
+  recebida/enviada_gestor/recusada são selecionáveis. Testado local ponta a
+  ponta (curl + navegador): agrupou Sul(3)/Norte(2), fila do Sul com 3.
 - [ ] **Depois:** repositório GitHub + CI/CD (ainda não criado — só git local).
 
 ---
