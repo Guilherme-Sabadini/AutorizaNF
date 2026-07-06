@@ -28,8 +28,9 @@ export default function Login() {
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-gray-100 px-4 font-sans antialiased">
-      <div className="w-full max-w-sm rounded-3xl bg-white p-8 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
-        <p className="text-center text-xs font-medium uppercase tracking-widest text-gray-400">
+      <div className="w-full max-w-sm rounded-3xl bg-white p-8 shadow-[0_8px_30px_rgba(0,0,0,0.06)] animate-fade-in">
+        <img src="/blue-logo.png" alt="Blue" className="mx-auto h-12 w-auto object-contain" />
+        <p className="mt-4 text-center text-xs font-medium uppercase tracking-widest text-gray-400">
           Barbieri Transportes
         </p>
         <h1 className="mt-1 text-center text-lg font-semibold tracking-tight text-gray-900">

@@ -203,6 +203,22 @@ export async function listarGestores(): Promise<Gestor[]> {
   return dados.gestores
 }
 
+/** Atualiza nome, WhatsApp e UFs de um gestor (tela de Configurações). */
+export async function atualizarGestor(
+  id: string,
+  dados: { nome: string; whatsapp: string; ufs: string[] },
+): Promise<Gestor> {
+  const resposta = await requisitar<{ ok: true; gestor: Gestor }>(
+    `/api/gestores/${id}`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(dados),
+    },
+  )
+  return resposta.gestor
+}
+
 /** Analisa XML (NF-e/CT-e) ou PDF (DANFE de NF-e/CT-e ou DANFSe de NFS-e). */
 export async function analisarDocumento(arquivo: File): Promise<ResultadoAnalise> {
   const form = new FormData()

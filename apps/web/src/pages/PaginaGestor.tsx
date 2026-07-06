@@ -25,6 +25,7 @@ function Moldura({ children }: { children: React.ReactNode }) {
   return (
     <div className="flex min-h-screen flex-col bg-gray-100 font-sans antialiased">
       <header className="bg-white px-5 pb-4 pt-6 text-center shadow-sm">
+        <img src="/blue-logo.png" alt="Blue" className="mx-auto mb-2 h-10 w-auto object-contain" />
         <p className="text-xs font-medium uppercase tracking-widest text-gray-400">
           Barbieri Transportes
         </p>

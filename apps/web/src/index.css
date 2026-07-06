@@ -1,1 +1,109 @@
 @import "tailwindcss";
+
+/* ─────────────────────────────────────────────────────────────
+   Identidade visual da Blue (mesma do Blue Multa Control):
+   azul-marinho #1E3A5F, cinzas "frios" com leve toque azulado,
+   fontes Plus Jakarta Sans (títulos) + Inter (corpo) e a fluidez
+   iOS (curva cubic-bezier, fade ao trocar de tela, botões-pílula
+   com press tátil). As telas usam as cores utilitárias `blue-*` e
+   `gray-*` do Tailwind — aqui elas são remapeadas para a paleta
+   da Blue, então o visual novo vale pra todas as telas de uma vez.
+   ───────────────────────────────────────────────────────────── */
+@theme {
+  /* Fontes */
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --font-display: "Plus Jakarta Sans", "Inter", system-ui, sans-serif;
+
+  /* Azul-marinho Blue (remapeia toda a escala `blue-*`) */
+  --color-blue-50: #e8eef5;
+  --color-blue-100: #c5d3e6;
+  --color-blue-200: #9db7d4;
+  --color-blue-300: #749bc2;
+  --color-blue-400: #4b7fb0;
+  --color-blue-500: #1e3a5f;
+  --color-blue-600: #183049;
+  --color-blue-700: #122533;
+  --color-blue-800: #0c1a22;
+  --color-blue-900: #060f11;
+
+  /* Cinzas frios estilo iOS (remapeia toda a escala `gray-*`) */
+  --color-gray-50: #f7f8fa;
+  --color-gray-100: #eff1f4;
+  --color-gray-200: #e4e7ec;
+  --color-gray-300: #d3d8e0;
+  --color-gray-400: #a8b0bd;
+  --color-gray-500: #6b7480;
+  --color-gray-600: #525a66;
+  --color-gray-700: #3a414b;
+  --color-gray-800: #262b33;
+  --color-gray-900: #16191f;
+
+  /* Curva de animação iOS + fade ao entrar */
+  --ease-ios: cubic-bezier(0.22, 1, 0.36, 1);
+  --animate-fade-in: fade-in 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@layer base {
+  body {
+    font-family: var(--font-sans);
+    font-feature-settings: "rlig" 1, "calt" 1;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Títulos na fonte de display, com o mesmo tracking apertado do Multa Control */
+  h1, h2, h3, h4, h5, h6 {
+    font-family: var(--font-display);
+    letter-spacing: -0.02em;
+  }
+
+  /* Scrollbar fina estilo iOS */
+  ::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #d3d8e0;
+    border-radius: 9999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: #a8b0bd;
+  }
+
+  /* Scroll com momentum e sem flash de toque no mobile */
+  html {
+    -webkit-overflow-scrolling: touch;
+  }
+
+  /* Fluidez: transições suaves e "press" tátil (encolhe ao tocar), o
+     detalhe que dá a sensação iOS. Vale para botões e links de ação. */
+  button, a, [role="button"] {
+    -webkit-tap-highlight-color: transparent;
+    transition-property: color, background-color, border-color, box-shadow, transform, opacity;
+    transition-duration: 0.18s;
+    transition-timing-function: var(--ease-ios);
+  }
+  button:not(:disabled):active,
+  [role="button"]:not([aria-disabled="true"]):active {
+    transform: scale(0.96);
+  }
+
+  /* Foco visível e acessível (teclado) sem poluir o clique de mouse */
+  :focus-visible {
+    outline: 2px solid var(--color-blue-500);
+    outline-offset: 2px;
+  }
+}
