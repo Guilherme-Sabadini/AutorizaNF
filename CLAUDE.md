@@ -175,6 +175,31 @@ aceita localhost:3000, localhost:5173 e *.autorizanf.pages.dev).
     segurança nem rodar a validação. O código ficou consistente (tsc + build
     passam, 32 testes do parser ok), mas essa revisão/validação precisa ser
     **refeita** antes de considerar a Etapa 4 100% fechada.
+- [x] **Etapa 5 — Fornecedores/destinatários + Contas recorrentes** *(06/07/2026, no ar)*:
+  - **Destinatários:** os "gestores" foram generalizados (migration 0003) —
+    `tipo` = `manutencao` (Norte/Sul, por UF) ou `avulso` (aprovadores sem
+    região, criados em Configurações). Todos aprovam pelo mesmo magic link.
+    Rotas: POST/DELETE `/api/gestores` (avulsos; DELETE bloqueia manutenção e
+    quem tem notas). Tela Configurações separa "Gestores de manutenção"
+    (chips de UF) de "Outros aprovadores".
+  - **Fornecedores** (tabela `fornecedores`, CNPJ único → `destinatario_id`):
+    rotas `/api/fornecedores` (GET, POST upsert por CNPJ, DELETE). O sistema
+    **aprende** — ao salvar uma nota, faz upsert CNPJ→destinatário escolhido.
+    Na análise, a sugestão vem 1º do fornecedor (por CNPJ), senão da UF
+    (`origem_sugestao` no retorno). Tela **Fornecedores** (menu) edita tudo.
+  - **Contas recorrentes:** campos `recorrente`/`recorrencia`/`categoria` na
+    nota (checkbox "recorrente — enviar lembretes" + categoria na Nova nota;
+    exige vencimento do boleto). Rota `/api/notas/recorrentes` projeta o
+    próximo vencimento (mensal/bimestral/trimestral/semestral/anual,
+    respeitando fim de mês). Tela **Contas a pagar** (`/contas`) com semáforo,
+    reusando `lib/semaforo.ts`.
+  - **Validação:** backend testado local (curl) e em produção (rotas 401 sem
+    sessão, banco intacto). Telas conferidas no navegador logado (ambiente
+    local). Migration 0003 aplicada em produção preservando a nota real.
+  - **Pendências:** (1) fluxo completo da Nova nota **com upload real** (o
+    "aprende pelo CNPJ" e o checkbox recorrente ponta a ponta) foi validado no
+    backend mas não clicado na UI logada — vale um teste manual. (2) Bloco 4:
+    **email dos lembretes** (Resend + cron) — destinatário do email a definir.
 - [ ] **Depois:** repositório GitHub + CI/CD (ainda não criado — só git local).
 
 ---
