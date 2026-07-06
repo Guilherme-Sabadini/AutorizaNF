@@ -5,6 +5,7 @@ import RequireAuth from './components/RequireAuth'
 import Login from './pages/Login'
 import ListaNotas from './pages/ListaNotas'
 import NovaNota from './pages/NovaNota'
+import ImportarLote from './pages/ImportarLote'
 import DetalheNota from './pages/DetalheNota'
 import FilaPagar from './pages/FilaPagar'
 import ContasRecorrentes from './pages/ContasRecorrentes'
@@ -28,6 +29,7 @@ export default function App() {
             <Route path="/contas" element={<ContasRecorrentes />} />
             <Route path="/fornecedores" element={<Fornecedores />} />
             <Route path="/nova" element={<NovaNota />} />
+            <Route path="/importar" element={<ImportarLote />} />
             <Route path="/notas/:id" element={<DetalheNota />} />
             <Route path="/configuracoes" element={<Configuracoes />} />
           </Route>

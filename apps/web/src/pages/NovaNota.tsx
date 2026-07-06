@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
 import {
   analisarDocumento,
@@ -310,14 +310,22 @@ export default function NovaNota() {
 
   return (
     <div className="mx-auto max-w-2xl space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-gray-900">
-          Nova nota
-        </h1>
-        <p className="mt-1 text-sm text-gray-500">
-          Envie o XML ou o PDF da nota — a gente tenta ler os dados
-          automaticamente.
-        </p>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight text-gray-900">
+            Nova nota
+          </h1>
+          <p className="mt-1 text-sm text-gray-500">
+            Envie o XML ou o PDF da nota — a gente tenta ler os dados
+            automaticamente.
+          </p>
+        </div>
+        <Link
+          to="/importar"
+          className="rounded-full border border-gray-200 bg-white px-4 py-2 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-50"
+        >
+          Importar vários de uma vez
+        </Link>
       </div>
 
       {/* Passo 1 — arquivo */}
