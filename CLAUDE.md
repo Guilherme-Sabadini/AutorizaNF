@@ -209,6 +209,26 @@ aceita localhost:3000, localhost:5173 e *.autorizanf.pages.dev).
     "aprende pelo CNPJ" e o checkbox recorrente ponta a ponta) foi validado no
     backend mas não clicado na UI logada — vale um teste manual. (2) Bloco 4:
     **email dos lembretes** (Resend + cron) — destinatário do email a definir.
+- [x] **PIN do gestor + aprovação em fila** *(06/07/2026, no ar)*:
+  - Cada gestor pode ter um **PIN de 4–6 dígitos** (coluna `pin_hash`,
+    migration 0004; guardado só como HMAC-SHA256 com SESSION_SECRET). Você
+    define/troca/remove em **Configurações** (seção "PIN de aprovação" em cada
+    card). Rotas admin: `POST/DELETE /api/gestores/:id/pin`; `tem_pin` na lista.
+  - **Página do gestor reformulada** (`/a/:token`): o link continua sendo por
+    nota, mas agora **valida o link → (se tem PIN) pede o PIN → mostra a FILA**
+    de todas as notas `enviada_gestor` daquele gestor → ele aprova/recusa uma a
+    uma (confirmação em 2 passos, motivo na recusa). A nota do link aparece
+    destacada ("aberta pelo link").
+  - Rotas públicas: `GET /api/publico/:token` (diz `precisa_pin`, sem vazar a
+    nota); `POST /:token/fila` {pin} (valida PIN, lista pendentes);
+    `POST /:token/responder` {pin,nota_id,decisao,motivo}. **O token NÃO é mais
+    consumido** — dá acesso à fila enquanto ativo; o uso único agora é por
+    NOTA (status). Arquivo público por `?nota=<id>` (só do gestor do token).
+  - Gestor **sem PIN**: fluxo antigo (link abre a fila direto, sem senha).
+  - Rate limit público existente (30/min/IP) protege o brute force do PIN; o
+    atacante ainda precisaria ter um link válido (256 bits) pra tentar.
+  - Testado local ponta a ponta (curl + navegador): definir PIN, PIN errado→401,
+    PIN certo→fila, autorizar (some da fila + toast), reautorizar→409.
 - [ ] **Depois:** repositório GitHub + CI/CD (ainda não criado — só git local).
 
 ---
