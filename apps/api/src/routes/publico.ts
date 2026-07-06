@@ -1,21 +1,23 @@
-// Rotas PÚBLICAS do magic link — sem nenhuma proteção além do próprio token
-// (seções 7.2 e 11 da especificação). O gestor abre no celular, vê o resumo
-// da nota e responde. O boleto e o vencimento NUNCA saem por aqui.
+// Rotas PÚBLICAS do link do gestor. O link (token de 256 bits) identifica o
+// gestor dono da nota; se esse gestor tem PIN definido, o PIN é a 2ª camada
+// (só a pessoa certa aprova). Autenticado o acesso, o gestor vê a FILA dele —
+// todas as notas pendentes — e aprova/recusa uma a uma. O boleto e o
+// vencimento NUNCA saem por aqui (seção 7.2). O PIN viaja em cada ação (não há
+// sessão) e nunca é logado; no banco só existe o HMAC do PIN.
 import { Hono } from 'hono';
 import { hashToken } from '../lib/tokens';
+import { compararEmTempoConstante } from '../lib/senha';
 
 type Bindings = {
   DB: D1Database;
   STORAGE: R2Bucket;
   TOKEN_SECRET: string;
+  SESSION_SECRET: string;
 };
 
 const publicoRouter = new Hono<{ Bindings: Bindings }>();
 
 // ---- Rate limiting básico (por IP, janela de 1 minuto) ----
-// Em memória do isolate do Worker: zera em novo deploy e não é compartilhado
-// entre datacenters — suficiente como proteção básica contra força bruta,
-// já que o token tem 256 bits de aleatoriedade.
 const LIMITE_POR_MINUTO = 30;
 const janelas = new Map<string, { contagem: number; zeraEm: number }>();
 
@@ -23,7 +25,7 @@ function estourouLimite(ip: string): boolean {
   const agora = Date.now();
   const janela = janelas.get(ip);
   if (!janela || agora > janela.zeraEm) {
-    if (janelas.size > 5000) janelas.clear(); // não deixa o Map crescer sem fim
+    if (janelas.size > 5000) janelas.clear();
     janelas.set(ip, { contagem: 1, zeraEm: agora + 60_000 });
     return false;
   }
@@ -41,48 +43,31 @@ publicoRouter.use('*', async (c, next) => {
 
 // ---- Resolução do token ----
 
-type TokenComNota = {
+type TokenResolvido = {
   token_id: string;
   token_status: string;
   expira_em: string;
   nota_id: string;
-  tipo: string;
-  numero: string | null;
-  serie: string | null;
-  emitente_nome: string | null;
-  emitente_cnpj: string | null;
-  uf_emitente: string | null;
-  valor: number | null;
-  natureza_operacao: string | null;
-  data_emissao: string | null;
-  arquivo_r2_key: string | null;
-  nota_status: string;
-  motivo_recusa: string | null;
-  respondida_em: string | null;
+  gestor_id: string | null;
   gestor_nome: string | null;
+  pin_hash: string | null;
 };
 
-// Busca token + nota pelo HMAC do token apresentado; expira preguiçosamente
-// quando o prazo já passou.
-async function resolverToken(env: Bindings, tokenApresentado: string): Promise<TokenComNota | null> {
-  // Formato do token que geramos: 43 chars base64url. Qualquer outra coisa
-  // nem chega no banco.
+async function resolverToken(env: Bindings, tokenApresentado: string): Promise<TokenResolvido | null> {
   if (!/^[A-Za-z0-9_-]{20,64}$/.test(tokenApresentado)) return null;
 
   const hash = await hashToken(tokenApresentado, env.TOKEN_SECRET);
   const linha = await env.DB.prepare(
     `SELECT t.id AS token_id, t.status AS token_status, t.expira_em,
-            n.id AS nota_id, n.tipo, n.numero, n.serie, n.emitente_nome, n.emitente_cnpj,
-            n.uf_emitente, n.valor, n.natureza_operacao, n.data_emissao, n.arquivo_r2_key,
-            n.status AS nota_status, n.motivo_recusa, n.respondida_em,
-            g.nome AS gestor_nome
+            n.id AS nota_id, n.gestor_id,
+            g.nome AS gestor_nome, g.pin_hash
      FROM tokens t
      JOIN notas n ON n.id = t.nota_id
      LEFT JOIN gestores g ON g.id = n.gestor_id
      WHERE t.token_hash = ?`
   )
     .bind(hash)
-    .first<TokenComNota>();
+    .first<TokenResolvido>();
   if (!linha) return null;
 
   if (linha.token_status === 'ativo' && linha.expira_em < new Date().toISOString()) {
@@ -94,27 +79,55 @@ async function resolverToken(env: Bindings, tokenApresentado: string): Promise<T
   return linha;
 }
 
-type Situacao = 'ativa' | 'respondida' | 'expirada' | 'invalidada';
+type Situacao = 'ativa' | 'expirada' | 'invalidada';
 
 function situacaoDoToken(statusToken: string): Situacao {
-  if (statusToken === 'consumido') return 'respondida';
   if (statusToken === 'expirado') return 'expirada';
   if (statusToken === 'invalidado') return 'invalidada';
+  // 'consumido' (de tokens antigos) e 'ativo' contam como acesso ativo à fila
   return 'ativa';
 }
 
-// Resumo público da nota — SEM boleto, SEM ids internos além do necessário
-function notaPublica(linha: TokenComNota) {
+/** Valida o PIN apresentado contra o hash do gestor (tempo constante). Se o
+ *  gestor não tem PIN, o acesso é liberado sem PIN. */
+async function pinConfere(
+  env: Bindings,
+  pinHash: string | null,
+  pinApresentado: unknown
+): Promise<boolean> {
+  if (!pinHash) return true; // gestor sem PIN definido
+  if (typeof pinApresentado !== 'string' || !/^\d{4,6}$/.test(pinApresentado)) return false;
+  const hash = await hashToken(pinApresentado, env.SESSION_SECRET);
+  return compararEmTempoConstante(hash, pinHash);
+}
+
+// Resumo público de uma nota da fila — SEM boleto, SEM dados internos
+type LinhaFila = {
+  id: string;
+  tipo: string;
+  numero: string | null;
+  serie: string | null;
+  emitente_nome: string | null;
+  emitente_cnpj: string | null;
+  uf_emitente: string | null;
+  valor: number | null;
+  natureza_operacao: string | null;
+  data_emissao: string | null;
+};
+
+function itemFila(n: LinhaFila) {
   return {
-    tipo: linha.tipo,
-    numero: linha.numero,
-    serie: linha.serie,
-    emitente_nome: linha.emitente_nome,
-    emitente_cnpj: linha.emitente_cnpj,
-    uf_emitente: linha.uf_emitente,
-    valor: linha.valor,
-    natureza_operacao: linha.natureza_operacao,
-    data_emissao: linha.data_emissao,
+    nota_id: n.id,
+    tipo: n.tipo,
+    numero: n.numero,
+    serie: n.serie,
+    emitente_nome: n.emitente_nome,
+    emitente_cnpj: n.emitente_cnpj,
+    uf_emitente: n.uf_emitente,
+    valor: n.valor,
+    natureza_operacao: n.natureza_operacao,
+    data_emissao: n.data_emissao,
+    tem_pdf: n.tipo === 'nfse',
   };
 }
 
@@ -130,21 +143,14 @@ async function registrarEvento(
     `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
      VALUES (?, ?, ?, ?, ?, ?, ?)`
   )
-    .bind(
-      crypto.randomUUID(),
-      notaId,
-      tipoEvento,
-      JSON.stringify(detalhes),
-      ip,
-      userAgent,
-      new Date().toISOString()
-    )
+    .bind(crypto.randomUUID(), notaId, tipoEvento, JSON.stringify(detalhes), ip, userAgent, new Date().toISOString())
     .run();
 }
 
 // ---- Rotas ----
 
-// GET /api/publico/:token — valida o link e devolve o resumo pro gestor
+// GET /api/publico/:token — valida o link e diz se precisa de PIN. NÃO devolve
+// dados da nota aqui: eles só saem na /fila, depois do PIN (quando houver).
 publicoRouter.get('/:token', async (c) => {
   const linha = await resolverToken(c.env, c.req.param('token'));
   if (!linha) {
@@ -152,8 +158,6 @@ publicoRouter.get('/:token', async (c) => {
   }
 
   const situacao = situacaoDoToken(linha.token_status);
-
-  // Auditoria: toda abertura de link válido fica registrada, com IP e navegador
   await registrarEvento(
     c.env,
     linha.nota_id,
@@ -163,51 +167,79 @@ publicoRouter.get('/:token', async (c) => {
     c.req.header('user-agent') ?? null
   );
 
-  const jaRespondida = linha.nota_status === 'autorizada' ||
-    linha.nota_status === 'recusada' ||
-    linha.nota_status === 'enviada_financeiro';
-
   return c.json({
     ok: true,
     situacao,
-    nota: notaPublica(linha),
     gestor_nome: linha.gestor_nome,
-    // NFS-e não tem resumo estruturado — o gestor vê o PDF (seção 7.2)
-    tem_pdf: linha.tipo === 'nfse',
-    expira_em: linha.expira_em,
-    resultado: jaRespondida
-      ? {
-          status: linha.nota_status === 'enviada_financeiro' ? 'autorizada' : linha.nota_status,
-          respondida_em: linha.respondida_em,
-          motivo_recusa: linha.motivo_recusa,
-        }
-      : null,
+    precisa_pin: situacao === 'ativa' && linha.pin_hash !== null,
   });
 });
 
-// POST /api/publico/:token/responder — consome o token (uso único)
-publicoRouter.post('/:token/responder', async (c) => {
+// POST /api/publico/:token/fila — { pin? } — valida o PIN e devolve a fila de
+// notas pendentes do gestor (a do link + as demais aguardando resposta).
+publicoRouter.post('/:token/fila', async (c) => {
   const linha = await resolverToken(c.env, c.req.param('token'));
-  if (!linha) {
-    return c.json({ ok: false, erro: 'Este link não é válido.' }, 404);
-  }
+  if (!linha) return c.json({ ok: false, erro: 'Este link não é válido.' }, 404);
 
   const situacao = situacaoDoToken(linha.token_status);
   if (situacao !== 'ativa') {
-    const mensagem =
-      situacao === 'respondida'
-        ? 'Esta autorização já foi respondida.'
-        : situacao === 'expirada'
-          ? 'Este link expirou. Peça um novo ao setor fiscal.'
-          : 'Este link foi substituído por um mais novo. Use o link mais recente.';
-    return c.json({ ok: false, erro: mensagem, situacao }, 409);
+    return c.json({ ok: false, erro: 'Este link não está mais ativo.', situacao }, 409);
   }
 
-  let corpo: { decisao?: unknown; motivo?: unknown };
+  let corpo: { pin?: unknown } = {};
   try {
     corpo = await c.req.json();
   } catch {
-    return c.json({ ok: false, erro: 'Envie a decisão em JSON.' }, 400);
+    // sem corpo: só vale se o gestor não tiver PIN
+  }
+  if (!(await pinConfere(c.env, linha.pin_hash, corpo.pin))) {
+    return c.json({ ok: false, erro: 'PIN incorreto.' }, 401);
+  }
+
+  const { results } = await c.env.DB.prepare(
+    `SELECT id, tipo, numero, serie, emitente_nome, emitente_cnpj, uf_emitente,
+            valor, natureza_operacao, data_emissao
+     FROM notas
+     WHERE gestor_id = ? AND status = 'enviada_gestor'
+     ORDER BY criada_em ASC`
+  )
+    .bind(linha.gestor_id)
+    .all<LinhaFila>();
+
+  return c.json({
+    ok: true,
+    gestor_nome: linha.gestor_nome,
+    nota_link_id: linha.nota_id,
+    pendentes: results.map(itemFila),
+  });
+});
+
+// POST /api/publico/:token/responder — { pin?, nota_id, decisao, motivo? }
+// Autoriza/recusa UMA nota da fila. O token NÃO é consumido (dá pra responder
+// várias); o uso único é por NOTA (transição atômica pelo status).
+publicoRouter.post('/:token/responder', async (c) => {
+  const linha = await resolverToken(c.env, c.req.param('token'));
+  if (!linha) return c.json({ ok: false, erro: 'Este link não é válido.' }, 404);
+
+  const situacao = situacaoDoToken(linha.token_status);
+  if (situacao !== 'ativa') {
+    return c.json({ ok: false, erro: 'Este link não está mais ativo.', situacao }, 409);
+  }
+
+  let corpo: { pin?: unknown; nota_id?: unknown; decisao?: unknown; motivo?: unknown };
+  try {
+    corpo = await c.req.json();
+  } catch {
+    return c.json({ ok: false, erro: 'Envie os dados em JSON.' }, 400);
+  }
+
+  if (!(await pinConfere(c.env, linha.pin_hash, corpo.pin))) {
+    return c.json({ ok: false, erro: 'PIN incorreto.' }, 401);
+  }
+
+  const notaId = corpo.nota_id;
+  if (typeof notaId !== 'string' || notaId === '') {
+    return c.json({ ok: false, erro: 'Nota não informada.' }, 400);
   }
 
   const decisao = corpo.decisao;
@@ -219,64 +251,73 @@ publicoRouter.post('/:token/responder', async (c) => {
   if (decisao === 'recusar') {
     motivo = typeof corpo.motivo === 'string' ? corpo.motivo.trim() : '';
     if (motivo.length < 10) {
-      return c.json(
-        { ok: false, erro: 'Explique o motivo da recusa (pelo menos 10 caracteres).' },
-        400
-      );
+      return c.json({ ok: false, erro: 'Explique o motivo da recusa (pelo menos 10 caracteres).' }, 400);
     }
   }
 
-  // Uso único de verdade: só consome se AINDA estiver ativo. Se outra
-  // requisição chegou primeiro, changes = 0 e respondemos "já respondida".
-  const agora = new Date().toISOString();
-  const consumo = await c.env.DB.prepare(
-    `UPDATE tokens SET status = 'consumido', consumido_em = ? WHERE id = ? AND status = 'ativo'`
+  // A nota tem que ser DO MESMO gestor do link e estar pendente. A transição
+  // é atômica (WHERE status='enviada_gestor'): se já foi respondida, changes=0.
+  const nota = await c.env.DB.prepare(
+    'SELECT id, gestor_id, status FROM notas WHERE id = ?'
   )
-    .bind(agora, linha.token_id)
-    .run();
-  if (consumo.meta.changes !== 1) {
-    return c.json(
-      { ok: false, erro: 'Esta autorização já foi respondida.', situacao: 'respondida' },
-      409
-    );
+    .bind(notaId)
+    .first<{ id: string; gestor_id: string | null; status: string }>();
+  if (!nota || nota.gestor_id !== linha.gestor_id) {
+    return c.json({ ok: false, erro: 'Esta nota não faz parte da sua fila.' }, 404);
+  }
+  if (nota.status !== 'enviada_gestor') {
+    return c.json({ ok: false, erro: 'Esta nota já foi respondida.', situacao: 'respondida' }, 409);
   }
 
+  const agora = new Date().toISOString();
   const novoStatus = decisao === 'autorizar' ? 'autorizada' : 'recusada';
-  await c.env.DB.batch([
-    c.env.DB.prepare(
-      `UPDATE notas SET status = ?, motivo_recusa = ?, respondida_em = ?, atualizada_em = ? WHERE id = ?`
-    ).bind(novoStatus, motivo, agora, agora, linha.nota_id),
-    c.env.DB.prepare(
-      `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
-    ).bind(
-      crypto.randomUUID(),
-      linha.nota_id,
-      novoStatus,
-      JSON.stringify(motivo ? { motivo } : {}),
-      c.req.header('cf-connecting-ip') ?? null,
-      c.req.header('user-agent') ?? null,
-      agora
-    ),
-  ]);
+  const atualizacao = await c.env.DB.prepare(
+    `UPDATE notas SET status = ?, motivo_recusa = ?, respondida_em = ?, atualizada_em = ?
+     WHERE id = ? AND status = 'enviada_gestor'`
+  )
+    .bind(novoStatus, motivo, agora, agora, notaId)
+    .run();
+  if (atualizacao.meta.changes !== 1) {
+    return c.json({ ok: false, erro: 'Esta nota já foi respondida.', situacao: 'respondida' }, 409);
+  }
 
-  return c.json({ ok: true, resultado: novoStatus, respondida_em: agora });
+  await registrarEvento(
+    c.env,
+    notaId,
+    novoStatus,
+    motivo ? { motivo } : {},
+    c.req.header('cf-connecting-ip') ?? null,
+    c.req.header('user-agent') ?? null
+  );
+
+  return c.json({ ok: true, resultado: novoStatus, respondida_em: agora, nota_id: notaId });
 });
 
-// GET /api/publico/:token/arquivo — o documento da nota (PDF da NFS-e) pro
-// gestor visualizar. Só enquanto o link estiver ativo.
+// GET /api/publico/:token/arquivo?nota=<id> — documento (PDF da NFS-e) de uma
+// nota da fila do gestor, pro gestor conferir antes de decidir. Exige o notaId
+// (que só sai da /fila, depois do PIN) e que a nota seja do gestor do token.
 publicoRouter.get('/:token/arquivo', async (c) => {
   const linha = await resolverToken(c.env, c.req.param('token'));
-  if (!linha || situacaoDoToken(linha.token_status) !== 'ativa' || !linha.arquivo_r2_key) {
+  if (!linha || situacaoDoToken(linha.token_status) !== 'ativa') {
     return c.json({ ok: false, erro: 'Arquivo não disponível.' }, 404);
   }
 
-  const objeto = await c.env.STORAGE.get(linha.arquivo_r2_key);
+  const notaId = c.req.query('nota') ?? linha.nota_id;
+  const nota = await c.env.DB.prepare(
+    'SELECT gestor_id, arquivo_r2_key FROM notas WHERE id = ?'
+  )
+    .bind(notaId)
+    .first<{ gestor_id: string | null; arquivo_r2_key: string | null }>();
+  if (!nota || nota.gestor_id !== linha.gestor_id || !nota.arquivo_r2_key) {
+    return c.json({ ok: false, erro: 'Arquivo não disponível.' }, 404);
+  }
+
+  const objeto = await c.env.STORAGE.get(nota.arquivo_r2_key);
   if (!objeto) {
     return c.json({ ok: false, erro: 'Arquivo não disponível.' }, 404);
   }
 
-  const nomeArquivo = linha.arquivo_r2_key.split('/').pop() ?? 'documento';
+  const nomeArquivo = nota.arquivo_r2_key.split('/').pop() ?? 'documento';
   return new Response(objeto.body, {
     status: 200,
     headers: {

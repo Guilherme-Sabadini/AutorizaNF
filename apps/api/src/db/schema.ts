@@ -19,6 +19,8 @@ export const gestores = sqliteTable('gestores', {
   whatsapp: text('whatsapp').notNull(),
   // JSON com a lista de UFs atendidas, ex.: ["PR","SC"] (só manutenção)
   ufs: text('ufs').notNull().default('[]'),
+  // HMAC-SHA256 do PIN (autentica a fila de aprovação pública); null = sem PIN
+  pinHash: text('pin_hash'),
   ativo: integer('ativo').notNull().default(1),
   criadoEm: text('criado_em')
     .notNull()

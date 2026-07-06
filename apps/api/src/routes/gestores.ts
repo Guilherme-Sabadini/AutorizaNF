@@ -1,9 +1,12 @@
 // Rotas de gestores — leitura da lista e edição (tela de Configurações)
 import { Hono } from 'hono';
+import { hashToken } from '../lib/tokens';
 
 type Bindings = {
   DB: D1Database;
   STORAGE: R2Bucket;
+  /** Secret pro HMAC do PIN do gestor — mesmo secret da sessão admin */
+  SESSION_SECRET: string;
 };
 
 const gestoresRouter = new Hono<{ Bindings: Bindings }>();
@@ -47,10 +50,11 @@ function validarWhatsapp(valor: unknown): { ok: true; valor: string } | { ok: fa
   return { ok: true, valor: limpo };
 }
 
-// GET /api/gestores — lista todos os destinatários (ufs vira array de siglas)
+// GET /api/gestores — lista todos os destinatários (ufs vira array de siglas).
+// Devolve só `tem_pin` (boolean) — o hash do PIN NUNCA sai da API.
 gestoresRouter.get('/', async (c) => {
   const { results } = await c.env.DB.prepare(
-    'SELECT id, nome, tipo, regiao, whatsapp, ufs, ativo FROM gestores ORDER BY tipo, nome'
+    'SELECT id, nome, tipo, regiao, whatsapp, ufs, pin_hash, ativo FROM gestores ORDER BY tipo, nome'
   ).all<{
     id: string;
     nome: string;
@@ -58,6 +62,7 @@ gestoresRouter.get('/', async (c) => {
     regiao: string | null;
     whatsapp: string;
     ufs: string;
+    pin_hash: string | null;
     ativo: number;
   }>();
 
@@ -70,11 +75,80 @@ gestoresRouter.get('/', async (c) => {
       regiao: gestor.regiao,
       whatsapp: gestor.whatsapp,
       ufs: lerUfsDoBanco(gestor.ufs),
+      tem_pin: gestor.pin_hash !== null,
       ativo: gestor.ativo === 1,
     };
   });
 
   return c.json({ ok: true, gestores });
+});
+
+// POST /api/gestores/:id/pin — define/redefine o PIN (4 a 6 dígitos) do gestor.
+// Guarda só o HMAC; registra na auditoria (sem o PIN, claro).
+gestoresRouter.post('/:id/pin', async (c) => {
+  const id = c.req.param('id');
+  let corpo: unknown;
+  try {
+    corpo = await c.req.json();
+  } catch {
+    return c.json({ ok: false, erro: 'Envie os dados em formato JSON válido.' }, 400);
+  }
+  const pin = (corpo as { pin?: unknown })?.pin;
+  if (typeof pin !== 'string' || !/^\d{4,6}$/.test(pin)) {
+    return c.json({ ok: false, erro: 'O PIN deve ter de 4 a 6 dígitos numéricos.' }, 400);
+  }
+
+  const gestor = await c.env.DB.prepare('SELECT id FROM gestores WHERE id = ?').bind(id).first();
+  if (!gestor) return c.json({ ok: false, erro: 'Destinatário não encontrado.' }, 404);
+
+  const pinHash = await hashToken(pin, c.env.SESSION_SECRET);
+  const agora = new Date().toISOString();
+  await c.env.DB.batch([
+    c.env.DB.prepare('UPDATE gestores SET pin_hash = ?, atualizado_em = ? WHERE id = ?').bind(
+      pinHash,
+      agora,
+      id
+    ),
+    c.env.DB.prepare(
+      `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+       VALUES (?, NULL, 'gestor_pin_definido', ?, ?, ?, ?)`
+    ).bind(
+      crypto.randomUUID(),
+      JSON.stringify({ gestor_id: id }),
+      c.req.header('cf-connecting-ip') ?? null,
+      c.req.header('user-agent') ?? null,
+      agora
+    ),
+  ]);
+
+  return c.json({ ok: true });
+});
+
+// DELETE /api/gestores/:id/pin — remove o PIN (volta ao acesso só por link)
+gestoresRouter.delete('/:id/pin', async (c) => {
+  const id = c.req.param('id');
+  const gestor = await c.env.DB.prepare('SELECT id FROM gestores WHERE id = ?').bind(id).first();
+  if (!gestor) return c.json({ ok: false, erro: 'Destinatário não encontrado.' }, 404);
+
+  const agora = new Date().toISOString();
+  await c.env.DB.batch([
+    c.env.DB.prepare('UPDATE gestores SET pin_hash = NULL, atualizado_em = ? WHERE id = ?').bind(
+      agora,
+      id
+    ),
+    c.env.DB.prepare(
+      `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+       VALUES (?, NULL, 'gestor_pin_removido', ?, ?, ?, ?)`
+    ).bind(
+      crypto.randomUUID(),
+      JSON.stringify({ gestor_id: id }),
+      c.req.header('cf-connecting-ip') ?? null,
+      c.req.header('user-agent') ?? null,
+      agora
+    ),
+  ]);
+
+  return c.json({ ok: true });
 });
 
 // POST /api/gestores — cria um destinatário AVULSO (aprovador sem região).
@@ -121,7 +195,7 @@ gestoresRouter.post('/', async (c) => {
     .run();
 
   return c.json(
-    { ok: true, gestor: { id, nome: nomeLimpo, tipo: 'avulso', regiao: null, whatsapp: wpp.valor, ufs: [], ativo: true } },
+    { ok: true, gestor: { id, nome: nomeLimpo, tipo: 'avulso', regiao: null, whatsapp: wpp.valor, ufs: [], tem_pin: false, ativo: true } },
     201
   );
 });
@@ -239,7 +313,7 @@ gestoresRouter.put('/:id', async (c) => {
 
   // --- gestor precisa existir; lê o estado ATUAL antes do update (pro "antes" da auditoria) ---
   const atual = await c.env.DB.prepare(
-    'SELECT id, nome, tipo, regiao, whatsapp, ufs, ativo FROM gestores WHERE id = ?'
+    'SELECT id, nome, tipo, regiao, whatsapp, ufs, pin_hash, ativo FROM gestores WHERE id = ?'
   )
     .bind(id)
     .first<{
@@ -249,6 +323,7 @@ gestoresRouter.put('/:id', async (c) => {
       regiao: string | null;
       whatsapp: string;
       ufs: string;
+      pin_hash: string | null;
       ativo: number;
     }>();
 
@@ -300,6 +375,7 @@ gestoresRouter.put('/:id', async (c) => {
       regiao: atual.regiao,
       whatsapp: whatsappLimpo,
       ufs: ufsLimpas,
+      tem_pin: atual.pin_hash !== null,
       ativo: atual.ativo === 1,
     },
   });
