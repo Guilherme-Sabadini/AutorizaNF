@@ -152,9 +152,29 @@ aceita localhost:3000, localhost:5173 e *.autorizanf.pages.dev).
       `/api/notas/analisar` — os dois extraíram corretamente chave/CNPJ/UF/
       valor/data/nome do emitente. **Cadastro completo (POST /api/notas) com
       PDF ainda não foi testado em produção — só a análise.** *(04/07/2026)*
-  - [ ] Tela de configuração de gestores (nome, WhatsApp, UFs).
-  - [ ] Polimento visual.
-  - [ ] Revisão de segurança final (seção 11 da especificação).
+  - [x] **Tela de configuração de gestores:** rota `PUT /api/gestores/:id`
+    (valida nome/WhatsApp E.164/UFs, grava evento `config_gestor_alterada`
+    com antes/depois) + tela `/configuracoes` com chips das 27 UFs, avisos de
+    UF duplicada/órfã e alerta dos telefones placeholder. *(04/07/2026)*
+  - [x] **Identidade visual Blue** (pedido do Guilherme — mesma cara do Blue
+    Multa Control): fontes Plus Jakarta Sans (títulos) + Inter (corpo) via
+    Google Fonts; paleta remapeada no `@theme` do Tailwind v4 em
+    `apps/web/src/index.css` (`blue-*` → azul-marinho #1E3A5F e escala;
+    `gray-*` → cinzas frios azulados) — pega todas as telas de uma vez;
+    fluidez iOS (curva `cubic-bezier(.22,1,.36,1)`, fade-in ao trocar de
+    rota, botões-pílula com press tátil `scale(.96)`, scrollbar fina, foco
+    visível). **Logo = só o símbolo da chama Blue** (`public/blue-logo.png` e
+    `favicon.png`, copiados do multacontrol — NÃO a versão com texto "Multa
+    Control") no header, no login e na página do gestor. Verificado no
+    navegador (login e página do gestor) e no ar. *(06/07/2026)*
+  - [ ] **PENDENTE — revisão de segurança e validação e2e da Etapa 4:** o
+    workflow que faria a revisão adversarial da seção 11 e a validação local
+    (incluindo o **cadastro completo com PDF via POST /api/notas**, que nunca
+    foi testado ponta a ponta) foi **interrompido no meio** em 06/07/2026 —
+    parou logo após editar o `Layout.tsx`, sem completar a análise de
+    segurança nem rodar a validação. O código ficou consistente (tsc + build
+    passam, 32 testes do parser ok), mas essa revisão/validação precisa ser
+    **refeita** antes de considerar a Etapa 4 100% fechada.
 - [ ] **Depois:** repositório GitHub + CI/CD (ainda não criado — só git local).
 
 ---
