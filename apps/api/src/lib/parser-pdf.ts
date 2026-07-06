@@ -83,10 +83,11 @@ const PARADAS_NATUREZA =
 // ---- DANFE de NF-e/CT-e (a chave de acesso já entrega a maior parte) ----
 
 function parseDanfeNfe(texto: string): ResultadoParsePdf {
-  const idxChave = texto.indexOf('CHAVE DE ACESSO');
-  if (idxChave === -1) {
+  const mChave = texto.match(/CHAVE DE ACESSO/i);
+  if (!mChave || mChave.index === undefined) {
     return { ok: false, erro: 'Não foi possível localizar a chave de acesso no PDF.' };
   }
+  const idxChave = mChave.index;
   const janela = texto.slice(idxChave, idxChave + 250);
   const chave = janela.replace(/\D/g, '').slice(0, 44);
   if (chave.length !== 44) {
@@ -171,6 +172,8 @@ function parseDanfeNfe(texto: string): ResultadoParsePdf {
 // ---- DANFSe (NFS-e nacional) ----
 
 function parseDanfse(texto: string): ResultadoParsePdf {
+  // CNPJ do prestador (emitente): primeiro CNPJ que NÃO é o da Barbieri
+  // (tomadora do serviço).
   const candidatosCnpj = [...texto.matchAll(/\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}/g)].map((m) => m[0]);
   const cnpjPrestador = candidatosCnpj.find(
     (c) => !c.replace(/\D/g, '').startsWith(CNPJ_RAIZ_BARBIERI)
@@ -179,7 +182,12 @@ function parseDanfse(texto: string): ResultadoParsePdf {
     return { ok: false, erro: 'Não foi possível identificar o CNPJ do prestador no PDF.' };
   }
 
-  const valorTexto = primeiroGrupo(/VALOR TOTAL DA NOTA\s*=?\s*([\d.,]+)/i, texto);
+  // Valor total: o padrão NACIONAL (DANFSe v1.0) usa "VALOR TOTAL DA NFS-E
+  // ... Valor do Serviço R$ X"; layouts antigos usam "VALOR TOTAL DA NOTA".
+  const valorTexto =
+    primeiroGrupo(/VALOR TOTAL DA NFS-?E\s+Valor do Servi[çc]o\s+R\$?\s*([\d.,]+)/i, texto) ??
+    primeiroGrupo(/Valor do Servi[çc]o\s+R\$?\s*([\d.,]+)/i, texto) ??
+    primeiroGrupo(/VALOR TOTAL DA NOTA\s*=?\s*R?\$?\s*([\d.,]+)/i, texto);
   if (!valorTexto) {
     return { ok: false, erro: 'Não foi possível encontrar o valor total da nota no PDF.' };
   }
@@ -192,31 +200,48 @@ function parseDanfse(texto: string): ResultadoParsePdf {
     'Dados lidos automaticamente do PDF (NFS-e) — confira antes de salvar.',
   ];
 
-  const numero = primeiroGrupo(/N[ÚU]MERO\s+NOTA\s+([\d.]{5,25})/i, texto);
+  // Número: padrão nacional "Número da NFS-e 20643"; antigos "NÚMERO NOTA ...".
+  const numero =
+    primeiroGrupo(/N[úu]mero da NFS-?e\s+([\d.]{1,25})/i, texto) ??
+    primeiroGrupo(/N[ÚU]MERO\s+NOTA\s+([\d.]{5,25})/i, texto);
   if (!numero) avisos.push('Número da nota não identificado — confira manualmente');
 
+  // Data de emissão: padrão nacional "Data e Hora da emissão da NFS-e DD/MM/AAAA".
   const dataTexto =
+    primeiroGrupo(/Data e Hora da emiss[ãa]o da NFS-?e\s+(\d{2}\/\d{2}\/\d{4})/i, texto) ??
     primeiroGrupo(/emitido em\s+(\d{2}\/\d{2}\/\d{4})/i, texto) ??
-    primeiroGrupo(/DATA E HORA DA EMISSÃO\s+(\d{2}\/\d{2}\/\d{4})/i, texto);
+    primeiroGrupo(/DATA E HORA DA EMISS[ÃA]O\s+(\d{2}\/\d{2}\/\d{4})/i, texto);
   const dataEmissao = dataTexto ? dataBrParaIso(dataTexto) : null;
   if (!dataEmissao) avisos.push('Data de emissão não identificada — confira manualmente');
 
-  // Nome do prestador: o texto solto do PDF junta rótulos de tabela (ex.:
-  // "INSCRIÇÃO MUNICIPAL PRESTADOR DE SERVIÇOS") bem antes do nome de
-  // verdade — por isso recortamos a partir do rótulo "PRESTADOR DE
-  // SERVIÇOS" (quando presente) antes de procurar o nome, senão a busca
-  // pega o rótulo junto.
-  const idxCnpj = texto.indexOf(cnpjPrestador);
-  const idxRotuloPrestador = texto.lastIndexOf('PRESTADOR DE SERVIÇOS', idxCnpj);
-  const inicioJanela =
-    idxRotuloPrestador !== -1
-      ? idxRotuloPrestador + 'PRESTADOR DE SERVIÇOS'.length
-      : Math.max(0, idxCnpj - 100);
-  const janelaNome = texto.slice(inicioJanela, idxCnpj);
-  const emitenteNome = primeiroNomeEmpresa(janelaNome);
+  // Nome do prestador: no padrão nacional vem em "Nome / Nome Empresarial
+  // <NOME> E-mail", dentro do bloco do prestador (antes do "TOMADOR"). Recorta
+  // esse bloco pra não capturar o nome do tomador (Barbieri).
+  const idxTomador = texto.search(/TOMADOR DO SERVI[ÇC]O/i);
+  const blocoPrestador = idxTomador !== -1 ? texto.slice(0, idxTomador) : texto;
+  let emitenteNome =
+    primeiroGrupo(/Nome\s*\/\s*Nome Empresarial\s+(.+?)\s+E-?mail/i, blocoPrestador) ??
+    primeiroGrupo(/Nome Empresarial\s+(.+?)\s+E-?mail/i, blocoPrestador);
+  if (emitenteNome) {
+    // limpa espaços repetidos
+    emitenteNome = emitenteNome.replace(/\s{2,}/g, ' ').trim() || null;
+  }
+  if (!emitenteNome) {
+    // fallback: nome de empresa perto do CNPJ do prestador
+    const idxCnpj = texto.indexOf(cnpjPrestador);
+    if (idxCnpj !== -1) {
+      emitenteNome = primeiroNomeEmpresa(texto.slice(idxCnpj, idxCnpj + 250));
+    }
+  }
   if (!emitenteNome) {
     avisos.push('Não foi possível confirmar o nome do prestador automaticamente — confira antes de salvar');
   }
+
+  // UF do prestador (bônus): "Município <cidade> - UF" dentro do bloco do prestador.
+  const ufPrestador = primeiroGrupo(
+    /Munic[íi]pio\s+.+?\s*-\s*([A-Z]{2})\b/,
+    blocoPrestador
+  );
 
   return {
     ok: true,
@@ -228,7 +253,7 @@ function parseDanfse(texto: string): ResultadoParsePdf {
       serie: null,
       emitente_nome: emitenteNome,
       emitente_cnpj: cnpjPrestador.replace(/\D/g, ''),
-      uf_emitente: null, // NFS-e: gestor continua sendo escolhido manualmente
+      uf_emitente: ufPrestador,
       valor,
       natureza_operacao: null,
       data_emissao: dataEmissao,
@@ -281,24 +306,27 @@ export async function analisarPdfFiscal(
     return { ok: false, erro: 'O PDF parece estar vazio ou é uma imagem escaneada (sem texto).' };
   }
 
-  // DANFE de NF-e/CT-e: a chave de acesso é padrão NACIONAL (SEFAZ) — sempre
-  // no mesmo formato não importa a empresa/estado, então esse caminho é
-  // confiável por regra fixa, sem precisar de IA.
-  const pareceDanfe = texto.includes('CHAVE DE ACESSO') && /DANFE|NF-e|CT-e/i.test(texto);
-  if (pareceDanfe) return parseDanfeNfe(texto);
-
-  // NFS-e: não tem padrão nacional único — cada prefeitura tem seu layout.
-  // Priorizamos a IA (entende o documento pelo significado, não por rótulo
-  // exato); se não tiver chave configurada ou a chamada falhar, caímos pra
-  // busca de texto (só cobre o padrão nacional novo de DANFSe).
-  if (apiKeyAnthropic) {
-    const viaIa = await extrairNfseComIa(bytes, apiKeyAnthropic);
-    const resultadoIa = viaIa ? resultadoDaIa(viaIa) : null;
-    if (resultadoIa) return resultadoIa;
+  // NFS-e primeiro (a DANFSe também contém "NFS-e"; se não checasse antes,
+  // poderia cair no ramo de NF-e por engano). O padrão NACIONAL (DANFSe v1.0)
+  // tem layout fixo e é lido por regra — rápido, grátis e preciso. A IA entra
+  // só como REFORÇO, pros layouts municipais antigos que a regra não cobre.
+  const ehNfse = /NFS-?e|DANFSe|NOTA FISCAL DE SERVI/i.test(texto);
+  if (ehNfse) {
+    const viaTexto = parseDanfse(texto);
+    if (viaTexto.ok) return viaTexto;
+    if (apiKeyAnthropic) {
+      const viaIa = await extrairNfseComIa(bytes, apiKeyAnthropic);
+      const resultadoIa = viaIa ? resultadoDaIa(viaIa) : null;
+      if (resultadoIa) return resultadoIa;
+    }
+    return viaTexto; // devolve o erro da leitura por texto → cai no form manual
   }
 
-  const pareceNfse = /NFS-e|NOTA FISCAL DE SERVI/i.test(texto);
-  if (pareceNfse) return parseDanfse(texto);
+  // DANFE de NF-e/CT-e: a chave de acesso é padrão NACIONAL (SEFAZ) — mesmo
+  // formato pra qualquer empresa/estado, então esse caminho é confiável por
+  // regra fixa, sem IA.
+  const pareceDanfe = /CHAVE DE ACESSO/i.test(texto) && /DANFE|NF-?e|CT-?e/i.test(texto);
+  if (pareceDanfe) return parseDanfeNfe(texto);
 
   return {
     ok: false,
