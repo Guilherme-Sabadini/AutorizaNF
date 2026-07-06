@@ -182,23 +182,32 @@ function parseDanfse(texto: string): ResultadoParsePdf {
     return { ok: false, erro: 'Não foi possível identificar o CNPJ do prestador no PDF.' };
   }
 
-  // Valor total: o padrão NACIONAL (DANFSe v1.0) usa "VALOR TOTAL DA NFS-E
-  // ... Valor do Serviço R$ X"; layouts antigos usam "VALOR TOTAL DA NOTA".
-  const valorTexto =
+  // Valor: usamos o VALOR LÍQUIDO da NFS-e (o que efetivamente se paga ao
+  // prestador, já descontadas as retenções federais — PIS/COFINS/CSRF etc.).
+  // Se não houver líquido no layout, cai pro valor do serviço (bruto).
+  const valorLiquidoTexto = primeiroGrupo(
+    /Valor L[íi]quido da NFS-?e\s+R\$?\s*([\d.,]+)/i,
+    texto
+  );
+  const valorBrutoTexto =
     primeiroGrupo(/VALOR TOTAL DA NFS-?E\s+Valor do Servi[çc]o\s+R\$?\s*([\d.,]+)/i, texto) ??
     primeiroGrupo(/Valor do Servi[çc]o\s+R\$?\s*([\d.,]+)/i, texto) ??
     primeiroGrupo(/VALOR TOTAL DA NOTA\s*=?\s*R?\$?\s*([\d.,]+)/i, texto);
+  const valorTexto = valorLiquidoTexto ?? valorBrutoTexto;
   if (!valorTexto) {
-    return { ok: false, erro: 'Não foi possível encontrar o valor total da nota no PDF.' };
+    return { ok: false, erro: 'Não foi possível encontrar o valor da nota no PDF.' };
   }
   const valor = paraCentavosBr(valorTexto);
   if (valor === null) {
-    return { ok: false, erro: 'O valor total encontrado no PDF não pôde ser lido.' };
+    return { ok: false, erro: 'O valor encontrado no PDF não pôde ser lido.' };
   }
 
   const avisos: string[] = [
     'Dados lidos automaticamente do PDF (NFS-e) — confira antes de salvar.',
   ];
+  if (valorLiquidoTexto) {
+    avisos.push('Valor = líquido da NFS-e (já com as retenções descontadas).');
+  }
 
   // Número: padrão nacional "Número da NFS-e 20643"; antigos "NÚMERO NOTA ...".
   const numero =
