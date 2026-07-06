@@ -1,10 +1,16 @@
-// Tela de Configurações (Etapa 4, seção 10 da especificação): edição dos
-// dois gestores regionais — nome, WhatsApp e UFs sob responsabilidade.
-// Os avisos de UF duplicada / UF sem gestor são recalculados AO VIVO conforme
-// os chips são clicados, antes mesmo de salvar.
+// Tela de Configurações (Etapa 4/5): destinatários que aprovam as notas.
+// - Gestores de MANUTENÇÃO (Norte/Sul): editam nome, WhatsApp e UFs (chips).
+// - Outros APROVADORES (avulsos): nome + WhatsApp, criados/removidos aqui.
+// Os avisos de UF duplicada / sem gestor olham só os de manutenção, ao vivo.
 import { Fragment, useEffect, useState } from 'react'
 import { toast } from 'sonner'
-import { atualizarGestor, listarGestores, type Gestor } from '../lib/api'
+import {
+  atualizarGestor,
+  criarDestinatario,
+  excluirDestinatario,
+  listarGestores,
+  type Gestor,
+} from '../lib/api'
 import { useTitulo } from '../lib/titulo'
 
 /** As 27 UFs do Brasil, em ordem alfabética de sigla */
@@ -46,12 +52,12 @@ function CaixaErro({ children }: { children: React.ReactNode }) {
 
 function SkeletonCard() {
   return (
-    <div className="rounded-3xl bg-white p-6 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
-      <div className="h-5 w-40 animate-pulse rounded-lg bg-gray-100" />
+    <div className="card p-6">
+      <div className="skeleton h-5 w-40" />
       <div className="mt-5 space-y-4">
-        <div className="h-11 w-full animate-pulse rounded-2xl bg-gray-100" />
-        <div className="h-11 w-full animate-pulse rounded-2xl bg-gray-100" />
-        <div className="h-24 w-full animate-pulse rounded-2xl bg-gray-100" />
+        <div className="skeleton h-11 w-full" />
+        <div className="skeleton h-11 w-full" />
+        <div className="skeleton h-24 w-full" />
       </div>
     </div>
   )
@@ -64,28 +70,34 @@ export default function Configuracoes() {
   const [carregando, setCarregando] = useState(true)
   const [erroCarga, setErroCarga] = useState<string | null>(null)
 
-  // rascunho editável de cada gestor (id -> campos), independente do que
-  // está salvo — os avisos abaixo olham pro rascunho, não pro banco
+  // rascunho editável de cada gestor (id -> campos)
   const [rascunhos, setRascunhos] = useState<Record<string, Rascunho>>({})
   const [salvandoId, setSalvandoId] = useState<string | null>(null)
-  const [salvoId, setSalvoId] = useState<string | null>(null)
   const [erros, setErros] = useState<Record<string, string | null>>({})
+
+  // form de novo aprovador avulso
+  const [novoNome, setNovoNome] = useState('')
+  const [novoWhatsapp, setNovoWhatsapp] = useState('')
+  const [adicionando, setAdicionando] = useState(false)
+
+  function aplicarLista(lista: Gestor[]) {
+    setGestores(lista)
+    const iniciais: Record<string, Rascunho> = {}
+    for (const gestor of lista) {
+      iniciais[gestor.id] = {
+        nome: gestor.nome,
+        whatsapp: gestor.whatsapp,
+        ufs: [...gestor.ufs],
+      }
+    }
+    setRascunhos(iniciais)
+  }
 
   useEffect(() => {
     let ativo = true
     listarGestores()
       .then((lista) => {
-        if (!ativo) return
-        setGestores(lista)
-        const iniciais: Record<string, Rascunho> = {}
-        for (const gestor of lista) {
-          iniciais[gestor.id] = {
-            nome: gestor.nome,
-            whatsapp: gestor.whatsapp,
-            ufs: [...gestor.ufs],
-          }
-        }
-        setRascunhos(iniciais)
+        if (ativo) aplicarLista(lista)
       })
       .catch((e: Error) => {
         if (ativo) setErroCarga(e.message)
@@ -97,13 +109,6 @@ export default function Configuracoes() {
       ativo = false
     }
   }, [])
-
-  // some sozinho depois de alguns segundos
-  useEffect(() => {
-    if (!salvoId) return
-    const timer = setTimeout(() => setSalvoId(null), 3000)
-    return () => clearTimeout(timer)
-  }, [salvoId])
 
   function alterarRascunho(id: string, mudanca: Partial<Rascunho>) {
     setRascunhos((atual) => {
@@ -132,20 +137,19 @@ export default function Configuracoes() {
     const whatsapp = rascunho.whatsapp.trim()
 
     if (!nome) {
-      setErros((e) => ({ ...e, [gestor.id]: 'Informe o nome do gestor.' }))
+      setErros((e) => ({ ...e, [gestor.id]: 'Informe o nome.' }))
       return
     }
     if (!whatsappValido(whatsapp)) {
       setErros((e) => ({
         ...e,
         [gestor.id]:
-          'WhatsApp inválido: use só dígitos, começando com 55, com 10 a 15 dígitos no total (ex.: 5549999990000).',
+          'WhatsApp inválido: use só dígitos, começando com 55, com 10 a 15 dígitos (ex.: 5549999990000).',
       }))
       return
     }
 
     setSalvandoId(gestor.id)
-    setSalvoId(null)
     setErros((e) => ({ ...e, [gestor.id]: null }))
     try {
       const atualizado = await atualizarGestor(gestor.id, {
@@ -153,9 +157,7 @@ export default function Configuracoes() {
         whatsapp,
         ufs: rascunho.ufs,
       })
-      setGestores((lista) =>
-        lista.map((g) => (g.id === atualizado.id ? atualizado : g)),
-      )
+      setGestores((lista) => lista.map((g) => (g.id === atualizado.id ? atualizado : g)))
       setRascunhos((atual) => ({
         ...atual,
         [gestor.id]: {
@@ -164,7 +166,6 @@ export default function Configuracoes() {
           ufs: [...atualizado.ufs],
         },
       }))
-      setSalvoId(gestor.id)
       toast.success(`${atualizado.nome}: alterações salvas.`)
     } catch (e) {
       const msg = (e as Error).message
@@ -175,24 +176,66 @@ export default function Configuracoes() {
     }
   }
 
-  // ---- Avisos ao vivo (calculados sobre os rascunhos) ----
-  const listaRascunhos = gestores
+  async function adicionarAvulso(evento: React.FormEvent) {
+    evento.preventDefault()
+    const nome = novoNome.trim()
+    const whatsapp = novoWhatsapp.trim()
+    if (!nome) {
+      toast.error('Informe o nome do aprovador.')
+      return
+    }
+    if (!whatsappValido(whatsapp)) {
+      toast.error('WhatsApp inválido — use 55 + DDD + número, só dígitos.')
+      return
+    }
+    setAdicionando(true)
+    try {
+      const criado = await criarDestinatario({ nome, whatsapp })
+      setGestores((lista) => [...lista, criado])
+      setRascunhos((atual) => ({
+        ...atual,
+        [criado.id]: { nome: criado.nome, whatsapp: criado.whatsapp, ufs: [] },
+      }))
+      setNovoNome('')
+      setNovoWhatsapp('')
+      toast.success(`${criado.nome} adicionado.`)
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setAdicionando(false)
+    }
+  }
+
+  async function removerAvulso(gestor: Gestor) {
+    setSalvandoId(gestor.id)
+    try {
+      await excluirDestinatario(gestor.id)
+      setGestores((lista) => lista.filter((g) => g.id !== gestor.id))
+      toast.success(`${gestor.nome} removido.`)
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setSalvandoId(null)
+    }
+  }
+
+  const manutencao = gestores.filter((g) => g.tipo === 'manutencao')
+  const avulsos = gestores.filter((g) => g.tipo === 'avulso')
+
+  // ---- Avisos ao vivo (só os de manutenção têm UF) ----
+  const rascunhosManutencao = manutencao
     .map((g) => rascunhos[g.id])
     .filter((r): r is Rascunho => Boolean(r))
 
   const ufsDuplicadas = TODAS_UFS.filter(
-    (uf) => listaRascunhos.filter((r) => r.ufs.includes(uf)).length >= 2,
+    (uf) => rascunhosManutencao.filter((r) => r.ufs.includes(uf)).length >= 2,
   )
   const ufsSemGestor =
-    listaRascunhos.length === 0
+    rascunhosManutencao.length === 0
       ? []
-      : TODAS_UFS.filter((uf) =>
-          listaRascunhos.every((r) => !r.ufs.includes(uf)),
-        )
+      : TODAS_UFS.filter((uf) => rascunhosManutencao.every((r) => !r.ufs.includes(uf)))
 
-  const temTelefonePlaceholder = listaRascunhos.some((r) =>
-    r.whatsapp.startsWith(PREFIXO_PLACEHOLDER),
-  )
+  const temTelefonePlaceholder = gestores.some((g) => g.whatsapp.startsWith(PREFIXO_PLACEHOLDER))
 
   const avisosUfs = (ufsDuplicadas.length > 0 || ufsSemGestor.length > 0) && (
     <div className="space-y-3">
@@ -205,9 +248,8 @@ export default function Configuracoes() {
             </>
           ) : (
             <>
-              As UFs <strong>{ufsDuplicadas.join(', ')}</strong> estão
-              atribuídas aos dois gestores — a sugestão automática vai escolher
-              um deles.
+              As UFs <strong>{ufsDuplicadas.join(', ')}</strong> estão atribuídas
+              aos dois gestores — a sugestão automática vai escolher um deles.
             </>
           )}
         </div>
@@ -221,19 +263,18 @@ export default function Configuracoes() {
     </div>
   )
 
-  function cardGestor(gestor: Gestor) {
+  function cardManutencao(gestor: Gestor) {
     const rascunho = rascunhos[gestor.id]
     if (!rascunho) return null
-
     const whatsappInvalido =
       rascunho.whatsapp.trim() !== '' && !whatsappValido(rascunho.whatsapp.trim())
     const salvando = salvandoId === gestor.id
 
     return (
-      <div className="rounded-3xl bg-white p-6 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
+      <div className="card p-6">
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="text-base font-semibold tracking-tight text-gray-900">
-            {TITULO_REGIAO[gestor.regiao] ?? gestor.nome}
+            {TITULO_REGIAO[gestor.regiao ?? ''] ?? gestor.nome}
           </h2>
           <span className="rounded-full bg-blue-100 px-2.5 py-0.5 text-xs font-medium capitalize text-blue-700">
             Região {gestor.regiao}
@@ -242,10 +283,7 @@ export default function Configuracoes() {
 
         <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
-            <label
-              htmlFor={`nome-${gestor.id}`}
-              className="mb-1.5 block text-sm font-medium text-gray-700"
-            >
+            <label htmlFor={`nome-${gestor.id}`} className="mb-1.5 block text-sm font-medium text-gray-700">
               Nome
             </label>
             <input
@@ -258,10 +296,7 @@ export default function Configuracoes() {
             />
           </div>
           <div>
-            <label
-              htmlFor={`whatsapp-${gestor.id}`}
-              className="mb-1.5 block text-sm font-medium text-gray-700"
-            >
+            <label htmlFor={`whatsapp-${gestor.id}`} className="mb-1.5 block text-sm font-medium text-gray-700">
               WhatsApp
             </label>
             <input
@@ -269,9 +304,7 @@ export default function Configuracoes() {
               type="text"
               inputMode="numeric"
               value={rascunho.whatsapp}
-              onChange={(e) =>
-                alterarRascunho(gestor.id, { whatsapp: e.target.value })
-              }
+              onChange={(e) => alterarRascunho(gestor.id, { whatsapp: e.target.value })}
               placeholder="5549999990000"
               className={`${inputClasses} ${
                 whatsappInvalido
@@ -288,9 +321,7 @@ export default function Configuracoes() {
         <div className="mt-5">
           <p className="mb-1.5 text-sm font-medium text-gray-700">
             UFs sob responsabilidade{' '}
-            <span className="font-normal text-gray-400">
-              ({rascunho.ufs.length} de 27)
-            </span>
+            <span className="font-normal text-gray-400">({rascunho.ufs.length} de 27)</span>
           </p>
           <div className="grid grid-cols-6 gap-2 sm:grid-cols-9">
             {TODAS_UFS.map((uf) => {
@@ -315,18 +346,70 @@ export default function Configuracoes() {
           </div>
         </div>
 
-        {erros[gestor.id] && (
-          <div className="mt-5">
-            <CaixaErro>{erros[gestor.id]}</CaixaErro>
-          </div>
-        )}
+        {erros[gestor.id] && <div className="mt-5"><CaixaErro>{erros[gestor.id]}</CaixaErro></div>}
 
         <div className="mt-5 flex items-center justify-end gap-3">
-          {salvoId === gestor.id && (
-            <span className="text-sm font-medium text-green-600">
-              Alterações salvas ✓
-            </span>
-          )}
+          <button
+            type="button"
+            onClick={() => salvar(gestor)}
+            disabled={salvandoId !== null}
+            className="btn-primary px-6"
+          >
+            {salvando ? 'Salvando…' : 'Salvar'}
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  function cardAvulso(gestor: Gestor) {
+    const rascunho = rascunhos[gestor.id]
+    if (!rascunho) return null
+    const whatsappInvalido =
+      rascunho.whatsapp.trim() !== '' && !whatsappValido(rascunho.whatsapp.trim())
+    const salvando = salvandoId === gestor.id
+
+    return (
+      <div key={gestor.id} className="card p-6">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div>
+            <label className="mb-1.5 block text-sm font-medium text-gray-700">Nome</label>
+            <input
+              type="text"
+              value={rascunho.nome}
+              onChange={(e) => alterarRascunho(gestor.id, { nome: e.target.value })}
+              placeholder="Nome do aprovador"
+              className={`${inputClasses} border-gray-200 focus:border-blue-400`}
+            />
+          </div>
+          <div>
+            <label className="mb-1.5 block text-sm font-medium text-gray-700">WhatsApp</label>
+            <input
+              type="text"
+              inputMode="numeric"
+              value={rascunho.whatsapp}
+              onChange={(e) => alterarRascunho(gestor.id, { whatsapp: e.target.value })}
+              placeholder="5549999990000"
+              className={`${inputClasses} ${
+                whatsappInvalido
+                  ? 'border-red-300 focus:border-red-400 focus:ring-red-100'
+                  : 'border-gray-200 focus:border-blue-400'
+              }`}
+            />
+          </div>
+        </div>
+
+        {erros[gestor.id] && <div className="mt-4"><CaixaErro>{erros[gestor.id]}</CaixaErro></div>}
+
+        <div className="mt-4 flex items-center justify-end gap-3">
+          <button
+            type="button"
+            onClick={() => removerAvulso(gestor)}
+            disabled={salvandoId !== null}
+            className="rounded-full px-4 py-2 text-sm font-medium text-red-600 transition-colors hover:bg-red-50 disabled:opacity-50"
+          >
+            Remover
+          </button>
           <button
             type="button"
             onClick={() => salvar(gestor)}
@@ -343,18 +426,17 @@ export default function Configuracoes() {
   return (
     <div className="mx-auto max-w-2xl space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-gray-900">
-          Configurações
-        </h1>
+        <h1 className="text-2xl font-semibold tracking-tight text-gray-900">Configurações</h1>
         <p className="mt-1 text-sm text-gray-500">
-          Nome, WhatsApp e UFs de responsabilidade de cada gestor regional.
+          Destinatários que aprovam as notas: gestores de manutenção (por UF) e
+          outros aprovadores.
         </p>
       </div>
 
       {temTelefonePlaceholder && (
         <div className="rounded-2xl border border-amber-100 bg-amber-50 px-4 py-3 text-sm text-amber-800">
-          Os telefones cadastrados ainda são <strong>exemplos</strong> — troque
-          pelos números reais dos gestores antes de usar o sistema de verdade.
+          Alguns telefones ainda são <strong>exemplos</strong> — troque pelos
+          números reais antes de usar o sistema de verdade.
         </div>
       )}
 
@@ -369,25 +451,70 @@ export default function Configuracoes() {
           <SkeletonCard />
           <SkeletonCard />
         </>
-      ) : gestores.length === 0 && !erroCarga ? (
-        <div className="rounded-3xl bg-white p-10 text-center shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
-          <p className="text-sm text-gray-500">
-            Nenhum gestor cadastrado. Os gestores são criados pelo seed do
-            banco — fale com o suporte técnico.
-          </p>
-        </div>
       ) : (
-        gestores.map((gestor, i) => (
-          <Fragment key={gestor.id}>
-            {/* Avisos ao vivo ficam ENTRE os dois cards */}
-            {i === 1 && avisosUfs}
-            {cardGestor(gestor)}
-          </Fragment>
-        ))
-      )}
+        <>
+          {/* Gestores de manutenção (por UF) */}
+          <h2 className="text-sm font-semibold uppercase tracking-wide text-gray-400">
+            Gestores de manutenção
+          </h2>
+          {manutencao.map((gestor, i) => (
+            <Fragment key={gestor.id}>
+              {i === 1 && avisosUfs}
+              {cardManutencao(gestor)}
+            </Fragment>
+          ))}
+          {manutencao.length === 1 && avisosUfs}
 
-      {/* Com menos de 2 gestores os avisos aparecem no fim */}
-      {!carregando && gestores.length === 1 && avisosUfs}
+          {/* Outros aprovadores (avulsos) */}
+          <h2 className="pt-2 text-sm font-semibold uppercase tracking-wide text-gray-400">
+            Outros aprovadores
+          </h2>
+          <p className="-mt-3 text-sm text-gray-500">
+            Pessoas que aprovam notas fora do fluxo por UF (você liga um
+            fornecedor a elas na tela Fornecedores).
+          </p>
+          {avulsos.length === 0 ? (
+            <div className="card p-6 text-center text-sm text-gray-500">
+              Nenhum aprovador avulso ainda. Adicione um abaixo.
+            </div>
+          ) : (
+            avulsos.map((gestor) => cardAvulso(gestor))
+          )}
+
+          {/* Adicionar aprovador */}
+          <form onSubmit={adicionarAvulso} className="card p-6">
+            <h3 className="text-sm font-semibold text-gray-900">Adicionar aprovador</h3>
+            <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label className="mb-1.5 block text-sm font-medium text-gray-700">Nome</label>
+                <input
+                  type="text"
+                  value={novoNome}
+                  onChange={(e) => setNovoNome(e.target.value)}
+                  placeholder="Ex.: João da Silva"
+                  className={`${inputClasses} border-gray-200 focus:border-blue-400`}
+                />
+              </div>
+              <div>
+                <label className="mb-1.5 block text-sm font-medium text-gray-700">WhatsApp</label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={novoWhatsapp}
+                  onChange={(e) => setNovoWhatsapp(e.target.value)}
+                  placeholder="5549999990000"
+                  className={`${inputClasses} border-gray-200 focus:border-blue-400`}
+                />
+              </div>
+            </div>
+            <div className="mt-4 flex justify-end">
+              <button type="submit" disabled={adicionando} className="btn-primary px-6">
+                {adicionando ? 'Adicionando…' : 'Adicionar'}
+              </button>
+            </div>
+          </form>
+        </>
+      )}
     </div>
   )
 }

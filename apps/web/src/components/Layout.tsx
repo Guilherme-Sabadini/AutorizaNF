@@ -81,6 +81,30 @@ export default function Layout() {
               A pagar
             </NavLink>
             <NavLink
+              to="/contas"
+              className={({ isActive }) =>
+                `rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
+                  isActive
+                    ? 'bg-blue-500 text-white'
+                    : 'text-gray-600 hover:bg-gray-100 hover:text-gray-900'
+                }`
+              }
+            >
+              Contas
+            </NavLink>
+            <NavLink
+              to="/fornecedores"
+              className={({ isActive }) =>
+                `rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
+                  isActive
+                    ? 'bg-blue-500 text-white'
+                    : 'text-gray-600 hover:bg-gray-100 hover:text-gray-900'
+                }`
+              }
+            >
+              Fornecedores
+            </NavLink>
+            <NavLink
               to="/configuracoes"
               aria-label="Configurações"
               title="Configurações"

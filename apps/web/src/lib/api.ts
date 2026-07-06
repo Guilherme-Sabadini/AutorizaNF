@@ -34,13 +34,45 @@ export type StatusNota =
   | 'recusada'
   | 'enviada_financeiro'
 
+export type TipoDestinatario = 'manutencao' | 'avulso'
+
 export interface Gestor {
   id: string
   nome: string
-  regiao: string
+  /** 'manutencao' = Norte/Sul por UF; 'avulso' = aprovador cadastrado à mão */
+  tipo: TipoDestinatario
+  /** null para avulsos */
+  regiao: string | null
   whatsapp: string
   ufs: string[]
   ativo: boolean
+}
+
+export interface Fornecedor {
+  id: string
+  cnpj: string
+  nome: string | null
+  destinatario_id: string | null
+  destinatario_nome: string | null
+  destinatario_tipo: string | null
+  atualizado_em: string
+}
+
+export type Recorrencia = 'mensal' | 'bimestral' | 'trimestral' | 'semestral' | 'anual'
+export type CategoriaConta = 'energia' | 'aluguel' | 'seguro' | 'gnre' | 'outros'
+
+export interface ContaRecorrente {
+  id: string
+  tipo: TipoNota
+  emitente_nome: string | null
+  categoria: CategoriaConta | null
+  recorrencia: Recorrencia | null
+  valor: number | null
+  boleto_valor: number | null
+  boleto_vencimento: string | null
+  boleto_r2_key: string | null
+  gestor_nome: string | null
+  proximo_vencimento: string | null
 }
 
 export interface DadosAnalise {
@@ -64,6 +96,8 @@ export interface ResultadoAnalise {
   avisos: string[]
   duplicada: boolean
   gestor_sugerido_id: string | null
+  /** De onde veio a sugestão: 'fornecedor' (histórico por CNPJ) ou 'uf' */
+  origem_sugestao: 'fornecedor' | 'uf' | null
 }
 
 export interface NotaResumo {
@@ -106,6 +140,9 @@ export interface NotaDetalhe extends NotaResumo {
   boleto_valor: number | null
   motivo_recusa: string | null
   respondida_em: string | null
+  recorrente: boolean
+  recorrencia: Recorrencia | null
+  categoria: CategoriaConta | null
   atualizada_em: string | null
   link: LinkInfo | null
   eventos: EventoAuditoria[]
@@ -135,6 +172,9 @@ export interface DadosNovaNota {
   serie?: string
   valor?: number
   data_emissao?: string
+  recorrente?: boolean
+  recorrencia?: Recorrencia
+  categoria?: CategoriaConta
 }
 
 // ---------- Erro amigável ----------
@@ -219,6 +259,58 @@ export async function atualizarGestor(
   return resposta.gestor
 }
 
+/** Cria um destinatário avulso (aprovador sem região). */
+export async function criarDestinatario(dados: {
+  nome: string
+  whatsapp: string
+}): Promise<Gestor> {
+  const resposta = await requisitar<{ ok: true; gestor: Gestor }>('/api/gestores', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(dados),
+  })
+  return resposta.gestor
+}
+
+/** Remove um destinatário avulso (bloqueado se for de manutenção ou tiver notas). */
+export async function excluirDestinatario(id: string): Promise<void> {
+  await requisitar(`/api/gestores/${id}`, { method: 'DELETE' })
+}
+
+// ---------- Fornecedores (Etapa 5) ----------
+
+export async function listarFornecedores(): Promise<Fornecedor[]> {
+  const dados = await requisitar<{ ok: true; fornecedores: Fornecedor[] }>('/api/fornecedores')
+  return dados.fornecedores
+}
+
+/** Cria/atualiza (upsert por CNPJ) o vínculo fornecedor -> destinatário. */
+export async function salvarFornecedor(dados: {
+  cnpj: string
+  nome?: string | null
+  destinatario_id?: string | null
+}): Promise<Fornecedor> {
+  const resposta = await requisitar<{ ok: true; fornecedor: Fornecedor }>('/api/fornecedores', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(dados),
+  })
+  return resposta.fornecedor
+}
+
+export async function excluirFornecedor(id: string): Promise<void> {
+  await requisitar(`/api/fornecedores/${id}`, { method: 'DELETE' })
+}
+
+// ---------- Contas recorrentes (Etapa 5) ----------
+
+export async function listarRecorrentes(): Promise<ContaRecorrente[]> {
+  const dados = await requisitar<{ ok: true; contas: ContaRecorrente[] }>(
+    '/api/notas/recorrentes',
+  )
+  return dados.contas
+}
+
 /** Analisa XML (NF-e/CT-e) ou PDF (DANFE de NF-e/CT-e ou DANFSe de NFS-e). */
 export async function analisarDocumento(arquivo: File): Promise<ResultadoAnalise> {
   const form = new FormData()
@@ -232,6 +324,7 @@ export async function analisarDocumento(arquivo: File): Promise<ResultadoAnalise
     avisos: dados.avisos,
     duplicada: dados.duplicada,
     gestor_sugerido_id: dados.gestor_sugerido_id,
+    origem_sugestao: dados.origem_sugestao,
   }
 }
 

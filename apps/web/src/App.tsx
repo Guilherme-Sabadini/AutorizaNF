@@ -7,6 +7,8 @@ import ListaNotas from './pages/ListaNotas'
 import NovaNota from './pages/NovaNota'
 import DetalheNota from './pages/DetalheNota'
 import FilaPagar from './pages/FilaPagar'
+import ContasRecorrentes from './pages/ContasRecorrentes'
+import Fornecedores from './pages/Fornecedores'
 import Configuracoes from './pages/Configuracoes'
 import PaginaGestor from './pages/PaginaGestor'
 
@@ -23,6 +25,8 @@ export default function App() {
           <Route element={<Layout />}>
             <Route path="/" element={<ListaNotas />} />
             <Route path="/a-pagar" element={<FilaPagar />} />
+            <Route path="/contas" element={<ContasRecorrentes />} />
+            <Route path="/fornecedores" element={<Fornecedores />} />
             <Route path="/nova" element={<NovaNota />} />
             <Route path="/notas/:id" element={<DetalheNota />} />
             <Route path="/configuracoes" element={<Configuracoes />} />

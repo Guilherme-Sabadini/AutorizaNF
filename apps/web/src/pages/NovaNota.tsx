@@ -5,8 +5,10 @@ import {
   analisarDocumento,
   criarNota,
   listarGestores,
+  type CategoriaConta,
   type DadosNovaNota,
   type Gestor,
+  type Recorrencia,
   type ResultadoAnalise,
 } from '../lib/api'
 import { cnpj, dataBr, dinheiro, parseDinheiroBr, TIPO_LABEL } from '../lib/formato'
@@ -54,6 +56,30 @@ function Rotulo({
 const inputClasses =
   'h-11 w-full rounded-2xl border border-gray-200 bg-white px-4 text-sm text-gray-800 shadow-sm outline-none placeholder:text-gray-400 focus:border-blue-400 focus:ring-2 focus:ring-blue-100'
 
+// Rótulo de cada destinatário no select (manutenção mostra a região; avulso é "aprovador")
+function rotuloDestinatario(g: Gestor): string {
+  if (g.tipo === 'manutencao') {
+    return `${g.nome}${g.regiao ? ` — manutenção (${g.regiao})` : ' — manutenção'}`
+  }
+  return `${g.nome} — aprovador`
+}
+
+const CATEGORIAS: { valor: CategoriaConta; label: string }[] = [
+  { valor: 'energia', label: 'Energia' },
+  { valor: 'aluguel', label: 'Aluguel' },
+  { valor: 'seguro', label: 'Seguro' },
+  { valor: 'gnre', label: 'GNRE' },
+  { valor: 'outros', label: 'Outros' },
+]
+
+const RECORRENCIAS: { valor: Recorrencia; label: string }[] = [
+  { valor: 'mensal', label: 'Mensal' },
+  { valor: 'bimestral', label: 'Bimestral' },
+  { valor: 'trimestral', label: 'Trimestral' },
+  { valor: 'semestral', label: 'Semestral' },
+  { valor: 'anual', label: 'Anual' },
+]
+
 export default function NovaNota() {
   const navigate = useNavigate()
   const inputArquivoRef = useRef<HTMLInputElement>(null)
@@ -91,6 +117,11 @@ export default function NovaNota() {
   const [boletoVencimento, setBoletoVencimento] = useState('')
   const [boletoValorTexto, setBoletoValorTexto] = useState('')
 
+  // conta / recorrência (opcional)
+  const [categoria, setCategoria] = useState<CategoriaConta | ''>('')
+  const [recorrente, setRecorrente] = useState(false)
+  const [recorrencia, setRecorrencia] = useState<Recorrencia>('mensal')
+
   const [salvando, setSalvando] = useState(false)
   const [erroSalvar, setErroSalvar] = useState<string | null>(null)
 
@@ -119,6 +150,9 @@ export default function NovaNota() {
     setErroBoleto(null)
     setBoletoVencimento('')
     setBoletoValorTexto('')
+    setCategoria('')
+    setRecorrente(false)
+    setRecorrencia('mensal')
     setErroSalvar(null)
     if (inputArquivoRef.current) inputArquivoRef.current.value = ''
   }
@@ -242,6 +276,19 @@ export default function NovaNota() {
         return
       }
       dados.boleto_valor = boletoCentavos
+    }
+
+    // categoria (opcional) e recorrência (liga os lembretes de vencimento)
+    if (categoria) dados.categoria = categoria
+    if (recorrente) {
+      if (!boletoVencimento) {
+        setErroSalvar(
+          'Conta recorrente precisa do vencimento do boleto pra gerar os lembretes.',
+        )
+        return
+      }
+      dados.recorrente = true
+      dados.recorrencia = recorrencia
     }
 
     setSalvando(true)
@@ -542,13 +589,26 @@ export default function NovaNota() {
         <>
           <div className="rounded-3xl bg-white p-6 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
             <h2 className="text-sm font-semibold text-gray-900">
-              {modo === 'manual' ? '3' : '2'}. Gestor responsável
+              {modo === 'manual' ? '3' : '2'}. Destinatário (quem aprova)
             </h2>
 
+            {/* De onde veio a sugestão automática */}
+            {analise && analise.gestor_sugerido_id && analise.origem_sugestao === 'fornecedor' && (
+              <p className="mt-2 text-xs text-blue-700">
+                ✓ Sugerido pelo histórico deste fornecedor.
+              </p>
+            )}
+            {analise && analise.gestor_sugerido_id && analise.origem_sugestao === 'uf' && (
+              <p className="mt-2 text-xs text-gray-500">
+                Sugerido pela UF do emitente. Ao salvar, o sistema memoriza sua
+                escolha pra este fornecedor.
+              </p>
+            )}
             {analise && analise.gestor_sugerido_id === null && (
               <div className="mt-3">
                 <CaixaAviso>
-                  UF sem gestor mapeado — selecione manualmente.
+                  Sem sugestão automática — selecione o destinatário manualmente.
+                  Sua escolha fica salva pra este fornecedor.
                 </CaixaAviso>
               </div>
             )}
@@ -559,7 +619,7 @@ export default function NovaNota() {
             )}
 
             <div className="mt-4">
-              <Rotulo obrigatorio>Gestor</Rotulo>
+              <Rotulo obrigatorio>Destinatário</Rotulo>
               <select
                 value={gestorId}
                 onChange={(e) => setGestorId(e.target.value)}
@@ -569,10 +629,10 @@ export default function NovaNota() {
                     : ''
                 }`}
               >
-                <option value="">Selecione o gestor…</option>
+                <option value="">Selecione o destinatário…</option>
                 {gestores.map((g) => (
                   <option key={g.id} value={g.id}>
-                    {g.nome} — {g.regiao}
+                    {rotuloDestinatario(g)}
                   </option>
                 ))}
               </select>
@@ -636,6 +696,71 @@ export default function NovaNota() {
                 />
               </div>
             </div>
+          </div>
+
+          {/* Categoria + conta recorrente */}
+          <div className="rounded-3xl bg-white p-6 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
+            <h2 className="text-sm font-semibold text-gray-900">
+              {modo === 'manual' ? '5' : '4'}. Conta{' '}
+              <span className="font-normal text-gray-400">(opcional)</span>
+            </h2>
+
+            <div className="mt-4">
+              <Rotulo>Categoria</Rotulo>
+              <select
+                value={categoria}
+                onChange={(e) => setCategoria(e.target.value as CategoriaConta | '')}
+                className={inputClasses}
+              >
+                <option value="">Sem categoria</option>
+                {CATEGORIAS.map((cat) => (
+                  <option key={cat.valor} value={cat.valor}>
+                    {cat.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <label className="mt-4 flex cursor-pointer items-start gap-3 rounded-2xl bg-gray-50 p-4">
+              <input
+                type="checkbox"
+                checked={recorrente}
+                onChange={(e) => setRecorrente(e.target.checked)}
+                className="mt-0.5 h-5 w-5 shrink-0 rounded accent-blue-600"
+              />
+              <span className="text-sm">
+                <span className="font-medium text-gray-800">
+                  Conta recorrente — enviar lembretes
+                </span>
+                <span className="mt-0.5 block text-xs text-gray-500">
+                  Aparece na tela “Contas a pagar” com semáforo de vencimento
+                  (energia, aluguel, seguro, GNRE…). Precisa do vencimento do
+                  boleto informado acima.
+                </span>
+              </span>
+            </label>
+
+            {recorrente && (
+              <div className="mt-4">
+                <Rotulo obrigatorio>Periodicidade</Rotulo>
+                <select
+                  value={recorrencia}
+                  onChange={(e) => setRecorrencia(e.target.value as Recorrencia)}
+                  className={inputClasses}
+                >
+                  {RECORRENCIAS.map((r) => (
+                    <option key={r.valor} value={r.valor}>
+                      {r.label}
+                    </option>
+                  ))}
+                </select>
+                {!boletoVencimento && (
+                  <p className="mt-2 text-xs text-amber-700">
+                    ⚠️ Informe o vencimento do boleto acima pra gerar os lembretes.
+                  </p>
+                )}
+              </div>
+            )}
           </div>
 
           {erroSalvar && <CaixaErro>{erroSalvar}</CaixaErro>}
