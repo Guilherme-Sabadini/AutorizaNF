@@ -7,8 +7,10 @@ import { toast } from 'sonner'
 import {
   atualizarGestor,
   criarDestinatario,
+  definirPinGestor,
   excluirDestinatario,
   listarGestores,
+  removerPinGestor,
   type Gestor,
 } from '../lib/api'
 import { useTitulo } from '../lib/titulo'
@@ -79,6 +81,94 @@ export default function Configuracoes() {
   const [novoNome, setNovoNome] = useState('')
   const [novoWhatsapp, setNovoWhatsapp] = useState('')
   const [adicionando, setAdicionando] = useState(false)
+
+  // PIN por gestor (input) e ação em curso
+  const [pins, setPins] = useState<Record<string, string>>({})
+  const [pinEmAcao, setPinEmAcao] = useState<string | null>(null)
+
+  async function salvarPin(gestor: Gestor) {
+    const pin = (pins[gestor.id] ?? '').trim()
+    if (!/^\d{4,6}$/.test(pin)) {
+      toast.error('O PIN deve ter de 4 a 6 dígitos numéricos.')
+      return
+    }
+    setPinEmAcao(gestor.id)
+    try {
+      await definirPinGestor(gestor.id, pin)
+      setGestores((lista) => lista.map((g) => (g.id === gestor.id ? { ...g, tem_pin: true } : g)))
+      setPins((p) => ({ ...p, [gestor.id]: '' }))
+      toast.success(`PIN de ${gestor.nome} definido.`)
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setPinEmAcao(null)
+    }
+  }
+
+  async function removerPin(gestor: Gestor) {
+    setPinEmAcao(gestor.id)
+    try {
+      await removerPinGestor(gestor.id)
+      setGestores((lista) => lista.map((g) => (g.id === gestor.id ? { ...g, tem_pin: false } : g)))
+      toast.success(`PIN de ${gestor.nome} removido.`)
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setPinEmAcao(null)
+    }
+  }
+
+  function secaoPin(gestor: Gestor) {
+    const emAcao = pinEmAcao === gestor.id
+    return (
+      <div className="mt-5 rounded-2xl bg-gray-50 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-sm font-medium text-gray-700">
+            PIN de aprovação{' '}
+            {gestor.tem_pin ? (
+              <span className="text-xs font-normal text-green-600">· definido ✓</span>
+            ) : (
+              <span className="text-xs font-normal text-amber-600">· ainda sem PIN</span>
+            )}
+          </p>
+          {gestor.tem_pin && (
+            <button
+              type="button"
+              onClick={() => removerPin(gestor)}
+              disabled={emAcao}
+              className="text-xs font-medium text-red-600 transition-colors hover:underline disabled:opacity-50"
+            >
+              Remover PIN
+            </button>
+          )}
+        </div>
+        <p className="mt-1 text-xs text-gray-400">
+          Sem PIN, o link abre direto. Com PIN, o gestor digita ele pra ver e autorizar
+          as notas. Passe o PIN ao gestor por um canal seguro.
+        </p>
+        <div className="mt-3 flex gap-2">
+          <input
+            type="text"
+            inputMode="numeric"
+            value={pins[gestor.id] ?? ''}
+            onChange={(e) =>
+              setPins((p) => ({ ...p, [gestor.id]: e.target.value.replace(/\D/g, '').slice(0, 6) }))
+            }
+            placeholder={gestor.tem_pin ? 'Novo PIN (4 a 6 dígitos)' : 'PIN (4 a 6 dígitos)'}
+            className={`${inputClasses} border-gray-200 focus:border-blue-400`}
+          />
+          <button
+            type="button"
+            onClick={() => salvarPin(gestor)}
+            disabled={emAcao}
+            className="btn-secondary shrink-0 px-5"
+          >
+            {emAcao ? '…' : gestor.tem_pin ? 'Trocar' : 'Definir'}
+          </button>
+        </div>
+      </div>
+    )
+  }
 
   function aplicarLista(lista: Gestor[]) {
     setGestores(lista)
@@ -346,6 +436,8 @@ export default function Configuracoes() {
           </div>
         </div>
 
+        {secaoPin(gestor)}
+
         {erros[gestor.id] && <div className="mt-5"><CaixaErro>{erros[gestor.id]}</CaixaErro></div>}
 
         <div className="mt-5 flex items-center justify-end gap-3">
@@ -398,6 +490,8 @@ export default function Configuracoes() {
             />
           </div>
         </div>
+
+        {secaoPin(gestor)}
 
         {erros[gestor.id] && <div className="mt-4"><CaixaErro>{erros[gestor.id]}</CaixaErro></div>}
 

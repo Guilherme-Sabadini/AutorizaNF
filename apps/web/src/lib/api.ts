@@ -45,6 +45,8 @@ export interface Gestor {
   regiao: string | null
   whatsapp: string
   ufs: string[]
+  /** true se o gestor tem PIN definido (o PIN em si nunca sai da API) */
+  tem_pin: boolean
   ativo: boolean
 }
 
@@ -277,6 +279,20 @@ export async function excluirDestinatario(id: string): Promise<void> {
   await requisitar(`/api/gestores/${id}`, { method: 'DELETE' })
 }
 
+/** Define/redefine o PIN (4-6 dígitos) que o gestor usa pra aprovar as notas. */
+export async function definirPinGestor(id: string, pin: string): Promise<void> {
+  await requisitar(`/api/gestores/${id}/pin`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pin }),
+  })
+}
+
+/** Remove o PIN do gestor (volta ao acesso só pelo link). */
+export async function removerPinGestor(id: string): Promise<void> {
+  await requisitar(`/api/gestores/${id}/pin`, { method: 'DELETE' })
+}
+
 // ---------- Fornecedores (Etapa 5) ----------
 
 export async function listarFornecedores(): Promise<Fornecedor[]> {
@@ -438,11 +454,18 @@ export async function enviarWhatsApp(id: string): Promise<RespostaEnvioWhatsApp>
   )
 }
 
-// ----- Página pública do gestor -----
+// ----- Página pública do gestor (fila + PIN) -----
 
-export type SituacaoLink = 'ativa' | 'respondida' | 'expirada' | 'invalidada'
+export type SituacaoLink = 'ativa' | 'expirada' | 'invalidada'
 
-export interface NotaPublica {
+export interface StatusLink {
+  situacao: SituacaoLink
+  gestor_nome: string | null
+  precisa_pin: boolean
+}
+
+export interface NotaFila {
+  nota_id: string
   tipo: TipoNota
   numero: string | null
   serie: string | null
@@ -452,42 +475,46 @@ export interface NotaPublica {
   valor: number | null
   natureza_operacao: string | null
   data_emissao: string | null
-}
-
-export interface RespostaPublico {
-  situacao: SituacaoLink
-  nota: NotaPublica
-  gestor_nome: string | null
   tem_pdf: boolean
-  expira_em: string
-  resultado: {
-    status: 'autorizada' | 'recusada'
-    respondida_em: string | null
-    motivo_recusa: string | null
-  } | null
 }
 
-export async function obterLinkPublico(token: string): Promise<RespostaPublico> {
-  return requisitar<{ ok: true } & RespostaPublico>(`/api/publico/${token}`)
+export interface RespostaFila {
+  gestor_nome: string | null
+  nota_link_id: string
+  pendentes: NotaFila[]
 }
 
-export async function responderLinkPublico(
+/** Passo 1: valida o link e diz se precisa de PIN (sem trazer dados da nota). */
+export async function obterStatusLink(token: string): Promise<StatusLink> {
+  return requisitar<{ ok: true } & StatusLink>(`/api/publico/${token}`)
+}
+
+/** Passo 2: entra na fila (valida o PIN quando houver) e lista as pendentes. */
+export async function entrarFila(token: string, pin?: string): Promise<RespostaFila> {
+  return requisitar<{ ok: true } & RespostaFila>(`/api/publico/${token}/fila`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(pin ? { pin } : {}),
+  })
+}
+
+/** Autoriza/recusa UMA nota da fila (o PIN viaja junto quando houver). */
+export async function responderNotaPublica(
   token: string,
-  decisao: 'autorizar' | 'recusar',
-  motivo?: string,
-): Promise<{ resultado: 'autorizada' | 'recusada' }> {
-  return requisitar<{ ok: true; resultado: 'autorizada' | 'recusada' }>(
+  dados: { nota_id: string; decisao: 'autorizar' | 'recusar'; pin?: string; motivo?: string },
+): Promise<{ resultado: 'autorizada' | 'recusada'; nota_id: string }> {
+  return requisitar<{ ok: true; resultado: 'autorizada' | 'recusada'; nota_id: string }>(
     `/api/publico/${token}/responder`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ decisao, motivo }),
+      body: JSON.stringify(dados),
     },
   )
 }
 
-export function urlArquivoPublico(token: string): string {
-  return `${API_URL}/api/publico/${token}/arquivo`
+export function urlArquivoPublico(token: string, notaId: string): string {
+  return `${API_URL}/api/publico/${token}/arquivo?nota=${encodeURIComponent(notaId)}`
 }
 
 // ---------- Login admin (Etapa 4) ----------
