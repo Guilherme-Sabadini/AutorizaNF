@@ -196,6 +196,15 @@ aceita localhost:3000, localhost:5173 e *.autorizanf.pages.dev).
   - **Validação:** backend testado local (curl) e em produção (rotas 401 sem
     sessão, banco intacto). Telas conferidas no navegador logado (ambiente
     local). Migration 0003 aplicada em produção preservando a nota real.
+  - **Importação em lote** (`/importar`, acesso pela Nova nota): sobe vários
+    XML/PDF de uma vez; a orquestração é toda no cliente reusando `/analisar`
+    (lê cada arquivo, IA nas NFS-e) e POST `/notas` (cadastra), com
+    concorrência limitada (3). Revisão em lista com destinatário editável por
+    linha e status pronta/duplicada/erro; cadastro em bloco. Backend NÃO mudou.
+    Testado local: injeção de XML → item "Pronta" com dados corretos e gestor
+    sugerido. **Cadastro em bloco não clicado na UI (reusa rota já testada) —
+    validar com arquivos reais.** ANTHROPIC_API_KEY já com crédito (04/07/2026:
+    a leitura de NFS-e por IA agora funciona). *(06/07/2026, no ar)*
   - **Pendências:** (1) fluxo completo da Nova nota **com upload real** (o
     "aprende pelo CNPJ" e o checkbox recorrente ponta a ponta) foi validado no
     backend mas não clicado na UI logada — vale um teste manual. (2) Bloco 4:
