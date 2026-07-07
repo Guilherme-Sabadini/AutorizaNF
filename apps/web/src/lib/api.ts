@@ -200,6 +200,9 @@ export interface DadosNovaNota {
   data_emissao?: string
   /** UF do prestador (NFS-e) — a análise sugere via IA/CEP, editável no form */
   uf_emitente?: string
+  /** Placa (NFS-e) — sugestão da análise (regex/IA); o servidor revalida e a
+   *  regex do próprio servidor tem prioridade */
+  placa?: string
   recorrente?: boolean
   recorrencia?: Recorrencia
   categoria?: CategoriaConta

@@ -173,6 +173,7 @@ export default function ImportarLote() {
       dados.valor = item.dados.valor ?? undefined
       if (item.dados.data_emissao) dados.data_emissao = item.dados.data_emissao
       if (item.dados.uf_emitente) dados.uf_emitente = item.dados.uf_emitente
+      if (item.placa) dados.placa = item.placa
     } else if (item.dados.emitente_nome) {
       // NF-e/CT-e de PDF: manda o nome caso o backend precise (XML ele ignora)
       dados.emitente_nome = item.dados.emitente_nome

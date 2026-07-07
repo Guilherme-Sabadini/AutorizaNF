@@ -8,6 +8,7 @@
 // (posição + dígito verificador), que é estruturalmente confiável.
 import { UFS_VALIDAS } from './parser-fiscal';
 import { ufPorCep } from './cep';
+import { normalizarPlaca } from './placa';
 
 const MODELO_EXTRACAO = 'claude-haiku-4-5-20251001';
 
@@ -90,6 +91,8 @@ export interface DadosExtraidosIa {
   data_emissao: string | null; // AAAA-MM-DD
   /** UF do PRESTADOR: da IA (validada) ou derivada do CEP pela faixa dos Correios */
   uf_emitente: string | null;
+  /** Placa de veículo escrita na descrição do serviço (canônica) — null se não há */
+  placa: string | null;
 }
 
 const FERRAMENTA_NFSE = {
@@ -124,8 +127,15 @@ const FERRAMENTA_NFSE = {
         type: ['string', 'null'],
         description: 'CEP do endereço do PRESTADOR (8 dígitos, ex.: 89803-604)',
       },
+      placa: {
+        type: ['string', 'null'],
+        description:
+          'Placa de veículo brasileira ESCRITA na descrição do serviço, em qualquer grafia ' +
+          '("PLACA: ABC1234", "ABC-1234", "RYY1B48", "RYY-1B48"…). Devolva só a placa, ' +
+          'sem hífen. Se houver mais de uma, a primeira. Se nenhuma estiver escrita, null — nunca invente.',
+      },
     },
-    required: ['emitente_nome', 'emitente_cnpj', 'numero', 'valor', 'data_emissao', 'uf_emitente', 'cep_emitente'],
+    required: ['emitente_nome', 'emitente_cnpj', 'numero', 'valor', 'data_emissao', 'uf_emitente', 'cep_emitente', 'placa'],
   },
 };
 
@@ -133,7 +143,9 @@ const PROMPT_NFSE =
   'Este documento é uma Nota Fiscal de Serviços Eletrônica (NFS-e) brasileira, de alguma ' +
   'prefeitura municipal — o layout varia por cidade. A empresa que RECEBE o serviço ' +
   '(tomadora) é sempre a Barbieri Transportes S/A — não extraia os dados dela. ' +
-  'Extraia os dados do PRESTADOR de serviços (emitente da nota), que é a outra empresa.';
+  'Extraia os dados do PRESTADOR de serviços (emitente da nota), que é a outra empresa. ' +
+  'A Barbieri é uma transportadora: a descrição do serviço costuma citar a PLACA do ' +
+  'veículo atendido (em qualquer grafia) — quando estiver escrita, registre no campo placa.';
 
 function coagirDadosNfse(dados: Record<string, unknown>): DadosExtraidosIa {
   // UF: o que a IA disse só vale se for uma das 27 siglas; senão tenta derivar
@@ -160,6 +172,8 @@ function coagirDadosNfse(dados: Record<string, unknown>): DadosExtraidosIa {
         ? dados.data_emissao
         : null,
     uf_emitente: uf,
+    // A IA só SUGERE a placa — fora do formato canônico, descarta
+    placa: normalizarPlaca(typeof dados.placa === 'string' ? dados.placa : null),
   };
 }
 

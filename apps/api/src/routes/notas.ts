@@ -314,10 +314,8 @@ type ContextoEnriquecimento = {
   placaJaEncontrada: boolean;
   itensDescricoes: string[];
   infoComplementar: string | null;
-  /** Texto do documento já extraído no cadastro (PDF de NF-e/CT-e) */
+  /** Texto do documento já extraído no cadastro (PDF ou XML de NFS-e) */
   textoDocumento: string | null;
-  /** Bytes do PDF pra extrair texto em background (NFS-e, que não re-parseia) */
-  bytesPdf: ArrayBuffer | null;
 };
 
 /**
@@ -335,18 +333,12 @@ async function enriquecerNotaEmBackground(
   ctx: ContextoEnriquecimento
 ): Promise<void> {
   try {
-    let textoDocumento = ctx.textoDocumento;
-    if (!textoDocumento && ctx.bytesPdf) {
-      textoDocumento = await extrairTextoPdf(ctx.bytesPdf);
-    }
+    const textoDocumento = ctx.textoDocumento;
 
-    // Placa por regex sobre o que o cadastro ainda não tinha (texto de NFS-e)
+    // Placa: o cadastro já tentou regex + sugestão da IA; aqui só sobra a
+    // busca da IA do resumo (abaixo) como último reforço.
     let placa: string | null = null;
     let placaOrigem: 'regex' | 'ia' | null = null;
-    if (!ctx.placaJaEncontrada) {
-      placa = extrairPlacaDeTextos([...ctx.itensDescricoes, ctx.infoComplementar, textoDocumento]);
-      if (placa) placaOrigem = 'regex';
-    }
 
     const { mediana, quantidade } = await medianaDoFornecedor(env.DB, ctx.emitenteCnpj, notaId);
 
@@ -457,7 +449,7 @@ notasRouter.post('/analisar', async (c) => {
         data_emissao: viaIa.data_emissao,
       };
       avisos = avisosIa;
-      placa = extrairPlacaDeTextos([textoXml]);
+      placa = extrairPlacaDeTextos([textoXml]) ?? viaIa.placa;
     } else {
       return c.json({ ok: false, erro: resultado.erro }, 400);
     }
@@ -468,7 +460,9 @@ notasRouter.post('/analisar', async (c) => {
     }
     dados = resultado.dados;
     avisos = [...resultado.avisos];
-    placa = extrairPlacaDeTextos([resultado.texto]);
+    // Regex sobre o texto primeiro (determinístico); a sugestão da IA (NFS-e)
+    // cobre grafias que a regex não pega.
+    placa = extrairPlacaDeTextos([resultado.texto]) ?? resultado.placa ?? null;
   } else {
     return c.json(
       { ok: false, erro: 'Para análise automática, envie o XML ou o PDF da nota.' },
@@ -779,17 +773,27 @@ notasRouter.post('/', async (c) => {
       ufEmitente = uf;
     }
 
-    // NFS-e em XML (raro): o próprio texto serve pra busca de placa/resumo.
-    // NFS-e em PDF: o texto é extraído em background (o cadastro não re-parseia).
+    // NFS-e: extrai o texto AGORA (síncrono e rápido) — a placa precisa
+    // aparecer já no cadastro, não segundos depois em background.
     if (ehXml(arquivo)) {
       textoDocumento = new TextDecoder().decode(bytesArquivo);
+    } else if (ehPdf(arquivo)) {
+      textoDocumento = await extrairTextoPdf(bytesArquivo);
     }
   }
 
-  // --- placa por regex (Etapa A3): itens + infCpl do XML, ou texto do PDF ---
-  const placa = extrairPlacaDeTextos([...itensDescricoes, infoComplementar, textoDocumento]);
-  const placaOrigem = placa ? 'regex' : null;
-  // Provisório quando ainda falta texto/IA (NFS-e): o background limpa se achar
+  // --- placa (Etapa A3): regex sobre itens + infCpl do XML ou texto do PDF;
+  // pra NFS-e, a sugestão da IA (vinda da análise, validada de novo aqui)
+  // cobre grafias que a regex não pega ---
+  let placa = extrairPlacaDeTextos([...itensDescricoes, infoComplementar, textoDocumento]);
+  let placaOrigem: 'regex' | 'ia' | null = placa ? 'regex' : null;
+  if (!placa && tipo === 'nfse') {
+    const sugerida = normalizarPlaca(textoOuNull(dadosJson.placa));
+    if (sugerida) {
+      placa = sugerida;
+      placaOrigem = 'ia';
+    }
+  }
   const placaAusente = placa === null && gestorEhManutencao ? 1 : 0;
 
   // Itens/serviços com valor (Etapa B) — null quando não há (PDF, NFS-e manual)
@@ -921,7 +925,6 @@ notasRouter.post('/', async (c) => {
     itensDescricoes,
     infoComplementar,
     textoDocumento,
-    bytesPdf: tipo === 'nfse' && ehPdf(arquivo) ? bytesArquivo : null,
   });
   try {
     c.executionCtx.waitUntil(enriquecimento);

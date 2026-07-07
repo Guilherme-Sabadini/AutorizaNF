@@ -494,6 +494,28 @@ aceita localhost:3000, localhost:5173 e *.autorizanf.pages.dev).
     notas antigas sem UF na mão.
   - 69/69 testes (`testa-parser.ts` cobre RLP-7i69 e as faixas de CEP),
     tsc/build limpos, deploy API + Pages.
+- [x] **Placa da NFS-e extraída NA HORA (não mais só em background)**
+  *(07/07/2026, no ar — feedback do Guilherme com a nota 2528 de São Borja,
+  descrição "INSPECAO TECNICA: RYY1B48; SXB6D81")*. Diagnóstico com o script
+  novo `scripts/le-pdf.mjs` (extrai o texto de um PDF igual ao servidor e
+  mostra o que a regex de placa acha): a regex JÁ achava as placas — o
+  problema era o FLUXO: pra NFS-e a extração rodava só em background,
+  segundos DEPOIS de salvar, invisível no formulário e no detalhe recém-salvo.
+  - **Cadastro de NFS-e (PDF) extrai o texto sincronamente** (`extrairTextoPdf`
+    no `POST /notas`) → placa por regex entra JÁ no INSERT; o campo `bytesPdf`
+    do background morreu (o texto vai resolvido no contexto).
+  - **A IA da NFS-e também devolve `placa`** (campo novo em FERRAMENTA_NFSE,
+    lendo o PDF INTEIRO — cobre grafias que a regex não pega: "PLACA:",
+    "RYY-1B48", colada etc.; validada com `normalizarPlaca`, IA só sugere).
+    Prompt lembra que a Barbieri é transportadora e a descrição costuma citar
+    placa. Ordem: regex no texto > sugestão da IA.
+  - **Formulário da Nova nota ganhou o campo "Placa do veículo"** (prefill da
+    análise, editável); preview de NF-e/CT-e mostra a placa extraída; o lote
+    repassa `dados.placa`. `POST /notas` aceita `placa` pra NFS-e (revalidada;
+    a regex do servidor tem prioridade), origem 'ia'.
+  - **Limitação conhecida:** nota com DUAS+ placas (como a 2528) guarda só a
+    PRIMEIRA — o modelo é 1 placa por nota. Se precisar de várias, é evolução
+    de schema (conversar antes).
 - [ ] **Depois:** repositório GitHub + CI/CD (ainda não criado — só git local).
 
 ---

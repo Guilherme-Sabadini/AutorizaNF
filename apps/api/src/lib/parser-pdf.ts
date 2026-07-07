@@ -38,6 +38,11 @@ export type ResultadoParsePdf =
        * contexto do resumo de IA. Nunca vai pro cliente nem pro banco.
        */
       texto?: string;
+      /**
+       * Placa sugerida pela IA da NFS-e (já canônica) — reforço pra quando a
+       * regex sobre o texto não acha (grafia fora do padrão).
+       */
+      placa?: string | null;
     }
   | { ok: false; erro: string };
 
@@ -353,6 +358,7 @@ function resultadoDaIa(dados: NonNullable<Awaited<ReturnType<typeof extrairNfseC
       natureza_operacao: null,
       data_emissao: dados.data_emissao,
     },
+    placa: dados.placa,
   };
 }
 

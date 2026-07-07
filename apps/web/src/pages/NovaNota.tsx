@@ -127,6 +127,7 @@ export default function NovaNota() {
   const [valorTexto, setValorTexto] = useState('')
   const [dataEmissao, setDataEmissao] = useState('')
   const [ufEmitente, setUfEmitente] = useState('')
+  const [placa, setPlaca] = useState('')
   // nome do emitente editável no preview de NF-e/CT-e lido de PDF (o XML nunca precisa disso)
   const [emitenteNomePdf, setEmitenteNomePdf] = useState('')
 
@@ -170,6 +171,7 @@ export default function NovaNota() {
     setValorTexto('')
     setDataEmissao('')
     setUfEmitente('')
+    setPlaca('')
     setEmitenteNomePdf('')
     setGestorId('')
     setBoleto(null)
@@ -221,6 +223,7 @@ export default function NovaNota() {
           )
           setDataEmissao(resultado.dados.data_emissao ?? '')
           setUfEmitente(resultado.dados.uf_emitente ?? '')
+          setPlaca(resultado.placa ?? '')
           setAvisosManual(resultado.avisos)
           setModo('manual')
           return
@@ -295,6 +298,7 @@ export default function NovaNota() {
       dados.valor = valorCentavos
       if (dataEmissao) dados.data_emissao = dataEmissao
       if (ufEmitente) dados.uf_emitente = ufEmitente
+      if (placa.trim()) dados.placa = placa.trim()
     }
 
     if (boletoVencimento) dados.boleto_vencimento = boletoVencimento
@@ -504,6 +508,15 @@ export default function NovaNota() {
                 {analise.dados.uf_emitente ?? '—'}
               </dd>
             </div>
+            {analise.placa && (
+              <div>
+                <dt className="text-xs text-gray-400">Placa do veículo</dt>
+                <dd className="mt-0.5 font-mono text-gray-800">
+                  {analise.placa}{' '}
+                  <span className="text-xs font-sans text-blue-600">(extraída)</span>
+                </dd>
+              </div>
+            )}
             {analise.dados.natureza_operacao && (
               <div className="col-span-2 sm:col-span-3">
                 <dt className="text-xs text-gray-400">Natureza da operação</dt>
@@ -643,6 +656,20 @@ export default function NovaNota() {
                   </option>
                 ))}
               </select>
+            </div>
+            <div>
+              <Rotulo>Placa do veículo</Rotulo>
+              <input
+                type="text"
+                value={placa}
+                onChange={(e) => setPlaca(e.target.value.toUpperCase())}
+                placeholder="ABC1D23"
+                maxLength={8}
+                className={`${inputClasses} font-mono uppercase`}
+              />
+              <p className="mt-1 text-xs text-gray-400">
+                Preenchida sozinha quando está na descrição do serviço.
+              </p>
             </div>
           </div>
         </div>
