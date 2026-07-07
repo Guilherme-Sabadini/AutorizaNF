@@ -12,7 +12,9 @@ type BlocoConteudo =
   | { type: 'document'; source: { type: 'base64'; media_type: 'application/pdf'; data: string } }
   | { type: 'text'; text: string };
 
-function arrayBufferParaBase64(buffer: ArrayBuffer): string {
+// Exportado: também usado pra mandar o ÁUDIO da recusa por voz pro Whisper
+// (routes/publico.ts, Etapa C2).
+export function arrayBufferParaBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
   let binario = '';
   const tamanhoBloco = 0x8000; // evita estourar o limite de argumentos do apply/spread

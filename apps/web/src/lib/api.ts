@@ -686,7 +686,9 @@ export async function entrarFila(token: string, pin?: string): Promise<RespostaF
 }
 
 /** Autoriza/recusa UMA nota da fila (o PIN viaja junto quando houver).
- *  `ressalva` (só na autorização) marca "autorizada com ressalva" (Etapa C1). */
+ *  `ressalva` (só na autorização) marca "autorizada com ressalva" (Etapa C1).
+ *  `audio_key` referencia a gravação original quando o motivo/observação veio
+ *  por voz (Etapa C2) — vira prova na auditoria. */
 export async function responderNotaPublica(
   token: string,
   dados: {
@@ -695,6 +697,7 @@ export async function responderNotaPublica(
     pin?: string
     motivo?: string
     ressalva?: string
+    audio_key?: string
   },
 ): Promise<{ resultado: 'autorizada' | 'recusada'; nota_id: string }> {
   return requisitar<{ ok: true; resultado: 'autorizada' | 'recusada'; nota_id: string }>(
@@ -704,6 +707,22 @@ export async function responderNotaPublica(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(dados),
     },
+  )
+}
+
+/** C2: sobe a gravação do gestor, guarda o original no R2 e devolve a
+ *  transcrição do Whisper pra ele conferir antes de confirmar a decisão. */
+export async function transcreverAudioPublico(
+  token: string,
+  dados: { nota_id: string; audio: Blob; pin?: string },
+): Promise<{ transcricao: string; audio_key: string }> {
+  const form = new FormData()
+  form.append('audio', dados.audio, 'gravacao')
+  form.append('nota_id', dados.nota_id)
+  if (dados.pin) form.append('pin', dados.pin)
+  return requisitar<{ ok: true; transcricao: string; audio_key: string }>(
+    `/api/publico/${token}/audio`,
+    { method: 'POST', body: form },
   )
 }
 

@@ -9,12 +9,16 @@ import { hashToken } from '../lib/tokens';
 import { compararEmTempoConstante } from '../lib/senha';
 import { normalizarPlaca } from '../lib/placa';
 import { buscarRecusaSemelhante } from '../lib/alertas';
+import { arrayBufferParaBase64 } from '../lib/ia-extracao';
 
 type Bindings = {
   DB: D1Database;
   STORAGE: R2Bucket;
   TOKEN_SECRET: string;
   SESSION_SECRET: string;
+  /** Workers AI (binding [ai] no wrangler.toml) — Whisper da recusa por voz.
+   *  Tipado à mão pra não depender da versão do @cloudflare/workers-types. */
+  AI: { run: (modelo: string, entradas: Record<string, unknown>) => Promise<unknown> };
 };
 
 const publicoRouter = new Hono<{ Bindings: Bindings }>();
@@ -277,7 +281,14 @@ publicoRouter.post('/:token/responder', async (c) => {
     return c.json({ ok: false, erro: 'Este link não está mais ativo.', situacao }, 409);
   }
 
-  let corpo: { pin?: unknown; nota_id?: unknown; decisao?: unknown; motivo?: unknown; ressalva?: unknown };
+  let corpo: {
+    pin?: unknown;
+    nota_id?: unknown;
+    decisao?: unknown;
+    motivo?: unknown;
+    ressalva?: unknown;
+    audio_key?: unknown;
+  };
   try {
     corpo = await c.req.json();
   } catch {
@@ -313,6 +324,17 @@ publicoRouter.post('/:token/responder', async (c) => {
     ressalva = corpo.ressalva.trim();
   }
 
+  // C2: referência do áudio original (quando o motivo/observação veio por voz).
+  // Só aceita chave que a rota /audio gerou PRA ESTA nota — impede apontar
+  // áudio de outra nota. Vai pra auditoria como prova.
+  let audioKey: string | null = null;
+  if (typeof corpo.audio_key === 'string' && corpo.audio_key !== '') {
+    if (!corpo.audio_key.startsWith(`recusas/${notaId}/`)) {
+      return c.json({ ok: false, erro: 'Referência de áudio inválida.' }, 400);
+    }
+    audioKey = corpo.audio_key;
+  }
+
   // A nota tem que ser DO MESMO gestor do link e estar pendente. A transição
   // é atômica (WHERE status='enviada_gestor'): se já foi respondida, changes=0.
   const nota = await c.env.DB.prepare(
@@ -342,6 +364,7 @@ publicoRouter.post('/:token/responder', async (c) => {
   const detalhes: Record<string, unknown> = {};
   if (motivo) detalhes.motivo = motivo;
   if (ressalva) detalhes.ressalva = ressalva;
+  if (audioKey) detalhes.audio_r2_key = audioKey; // prova: gravação original no R2
   await registrarEvento(
     c.env,
     notaId,
@@ -422,6 +445,102 @@ publicoRouter.post('/:token/placa', async (c) => {
   ]);
 
   return c.json({ ok: true, nota_id: notaId, placa });
+});
+
+// POST /api/publico/:token/audio — multipart { audio, nota_id, pin? } (C2).
+// Recebe a gravação do gestor (motivo de recusa ou observação por voz), salva
+// o áudio ORIGINAL no R2 (prova) e transcreve com Whisper (Workers AI). A
+// decisão em si NÃO é gravada aqui — o gestor confere a transcrição na tela e
+// só então o /responder recebe o texto confirmado + a referência do áudio.
+const TAMANHO_MAX_AUDIO = 5 * 1024 * 1024; // 5 MB (~90s até nos formatos pesados)
+
+publicoRouter.post('/:token/audio', async (c) => {
+  const linha = await resolverToken(c.env, c.req.param('token'));
+  if (!linha) return c.json({ ok: false, erro: 'Este link não é válido.' }, 404);
+
+  const situacao = situacaoDoToken(linha.token_status);
+  if (situacao !== 'ativa') {
+    return c.json({ ok: false, erro: 'Este link não está mais ativo.', situacao }, 409);
+  }
+
+  let corpo: Record<string, string | File>;
+  try {
+    corpo = await c.req.parseBody();
+  } catch {
+    return c.json({ ok: false, erro: "Envie o áudio como multipart/form-data no campo 'audio'." }, 400);
+  }
+
+  const pin = typeof corpo['pin'] === 'string' ? corpo['pin'] : undefined;
+  if (!(await pinConfere(c.env, linha.pin_hash, pin))) {
+    return c.json({ ok: false, erro: 'PIN incorreto.' }, 401);
+  }
+
+  const notaId = corpo['nota_id'];
+  if (typeof notaId !== 'string' || notaId === '') {
+    return c.json({ ok: false, erro: 'Nota não informada.' }, 400);
+  }
+
+  const audio = corpo['audio'];
+  if (!(audio instanceof File)) {
+    return c.json({ ok: false, erro: "Envie a gravação no campo 'audio'." }, 400);
+  }
+  if (audio.size === 0) {
+    return c.json({ ok: false, erro: 'A gravação veio vazia — tente de novo.' }, 400);
+  }
+  if (audio.size > TAMANHO_MAX_AUDIO) {
+    return c.json({ ok: false, erro: 'Gravação muito longa — o limite é 90 segundos.' }, 400);
+  }
+
+  // A nota tem que ser do gestor do link e ainda estar pendente
+  const nota = await c.env.DB.prepare('SELECT id, gestor_id, status FROM notas WHERE id = ?')
+    .bind(notaId)
+    .first<{ id: string; gestor_id: string | null; status: string }>();
+  if (!nota || nota.gestor_id !== linha.gestor_id) {
+    return c.json({ ok: false, erro: 'Esta nota não faz parte da sua fila.' }, 404);
+  }
+  if (nota.status !== 'enviada_gestor') {
+    return c.json({ ok: false, erro: 'Esta nota já foi respondida.', situacao: 'respondida' }, 409);
+  }
+
+  // Guarda o áudio original no R2 (sufixo aleatório: regravar não sobrescreve)
+  const tipoAudio = (audio.type || '').toLowerCase();
+  const extensao = tipoAudio.includes('webm')
+    ? 'webm'
+    : tipoAudio.includes('mp4') || tipoAudio.includes('m4a') || tipoAudio.includes('aac')
+      ? 'mp4'
+      : tipoAudio.includes('ogg')
+        ? 'ogg'
+        : tipoAudio.includes('mpeg') || tipoAudio.includes('mp3')
+          ? 'mp3'
+          : 'bin';
+  const audioKey = `recusas/${notaId}/audio-${crypto.randomUUID().slice(0, 8)}.${extensao}`;
+  const bytesAudio = await audio.arrayBuffer();
+  await c.env.STORAGE.put(audioKey, bytesAudio, {
+    httpMetadata: { contentType: tipoAudio || 'application/octet-stream' },
+  });
+
+  // Transcrição com Whisper (Workers AI). Falha aqui não é fatal pro fluxo —
+  // o frontend cai pro campo de texto.
+  let transcricao: string | null = null;
+  try {
+    const resultado = (await c.env.AI.run('@cf/openai/whisper-large-v3-turbo', {
+      audio: arrayBufferParaBase64(bytesAudio),
+      language: 'pt',
+    })) as { text?: unknown };
+    if (typeof resultado?.text === 'string' && resultado.text.trim() !== '') {
+      transcricao = resultado.text.trim();
+    }
+  } catch (erro) {
+    console.error('Whisper falhou (o gestor cai pro texto):', erro);
+  }
+  if (!transcricao) {
+    return c.json(
+      { ok: false, erro: 'Não deu pra entender o áudio — grave de novo ou escreva o motivo.' },
+      422
+    );
+  }
+
+  return c.json({ ok: true, transcricao, audio_key: audioKey });
 });
 
 // GET /api/publico/:token/arquivo?nota=<id> — documento (PDF da NFS-e) de uma

@@ -17,3 +17,7 @@ database_id = "157c5c05-0de4-42e7-8402-170349fdb671"
 [[r2_buckets]]
 binding = "STORAGE"
 bucket_name = "autorizanf-files"
+
+# Workers AI (Etapa C2): transcrição da recusa/observação por voz (Whisper)
+[ai]
+binding = "AI"

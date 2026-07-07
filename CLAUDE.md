@@ -443,16 +443,35 @@ aceita localhost:3000, localhost:5173 e *.autorizanf.pages.dev).
   dentro de ±5%) de uma nota com status `recusada`.
   - Na tela do gestor: faixa **laranja** no topo do card com a data e o motivo
     da recusa anterior.
-  - No admin: mesmo alerta na revisão da **importação em lote** (`/api/notas/
-    analisar` passou a devolver `alerta_recusa`). **Pendente (fácil):** mostrar
-    também na tela de Nova nota (upload individual) — usa a mesma rota.
+  - No admin: mesmo alerta na revisão da **importação em lote** e na **Nova
+    nota** (preview e formulário manual) — `/api/notas/analisar` devolve
+    `alerta_recusa`.
   - Índice `idx_notas_emitente_cnpj` (da migration 0005) sustenta a busca.
-- [ ] **Etapa C2 — Recusa por voz** *(BLOQUEADA — aguardando decisão)*: precisa
-  do binding `[ai]` de Workers AI (Whisper) no wrangler.toml, que hoje não
-  existe. Combinar custo/habilitação na conta com o Guilherme ANTES de ativar.
-  A lógica de decisão já está desacoplada da UI (rota `/responder` recebe
-  `{nota, decisao, motivo/ressalva}`), então o canal de voz encaixa sem
-  refatorar.
+- [x] **Etapa C2 — Recusa (e ressalva) por voz** *(07/07/2026, no ar)*: o
+  gestor pode GRAVAR o motivo da recusa ou a observação da ressalva em vez de
+  digitar. Workers AI habilitado na conta (binding `[ai] binding = "AI"` no
+  wrangler.toml — o deploy aceitou; modelo `@cf/openai/whisper-large-v3-turbo`
+  com `language: 'pt'`; custo por uso, tem franquia diária gratuita).
+  - **Fluxo:** RECUSAR (ou "Autorizar com observação") → duas opções grandes
+    "🎤 Gravar" (destaque) e "⌨️ Escrever" → grava (máx. 90s, bolinha vermelha
+    pulsando + cronômetro grande + botão gigante "⏹ Parar e revisar") → o áudio
+    ORIGINAL sobe pro R2 (`recusas/{nota_id}/audio-{sufixo}.{ext}`, sufixo
+    aleatório: regravar não sobrescreve) → Whisper transcreve → a transcrição
+    aparece EM FONTE GRANDE com "Confirmar" / "🎤 Gravar de novo" / "⌨️ Prefiro
+    escrever" (que pré-preenche o texto com a transcrição pra corrigir).
+  - **Nunca beco sem saída:** navegador sem MediaRecorder, microfone negado,
+    upload/transcrição falhou → cai automaticamente pro campo de texto (toast).
+    iOS Safari: detecção via `MediaRecorder.isTypeSupported` (webm → mp4 → ogg).
+  - **Backend:** rota pública `POST /api/publico/:token/audio` (multipart
+    audio + nota_id + pin; ≤5 MB; exige nota do gestor + `enviada_gestor`;
+    salva no R2 e transcreve). A decisão em si continua SÓ no `/responder`,
+    que agora aceita `audio_key` (validado com prefixo `recusas/{nota_id}/` —
+    não dá pra apontar áudio de outra nota) e grava
+    `detalhes.audio_r2_key` no evento de auditoria (prova), junto do texto
+    confirmado (motivo/ressalva).
+  - **Pendências:** teste REAL no iPhone e no Android (MediaRecorder/mp4 —
+    nunca testado em aparelho de verdade); admin ainda não tem player pra
+    OUVIR o áudio referenciado na auditoria (só a transcrição aparece).
 - [ ] **Depois:** repositório GitHub + CI/CD (ainda não criado — só git local).
 
 ---

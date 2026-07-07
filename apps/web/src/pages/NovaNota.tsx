@@ -5,6 +5,7 @@ import {
   analisarDocumento,
   criarNota,
   listarGestores,
+  type AlertaRecusa,
   type CategoriaConta,
   type DadosNovaNota,
   type Gestor,
@@ -34,6 +35,19 @@ function CaixaAviso({ children }: { children: React.ReactNode }) {
   return (
     <div className="rounded-2xl border border-amber-100 bg-amber-50 p-4 text-sm text-amber-800">
       {children}
+    </div>
+  )
+}
+
+// C3: alerta de recusa anterior parecida deste fornecedor
+function CaixaAlertaRecusa({ alerta }: { alerta: AlertaRecusa }) {
+  return (
+    <div className="rounded-2xl border border-orange-200 bg-orange-50 p-4 text-sm text-orange-800">
+      <p className="font-semibold">
+        ⚠ Uma nota parecida deste fornecedor já foi recusada
+        {alerta.data ? ` em ${dataBr(alerta.data)}` : ''}.
+      </p>
+      {alerta.motivo && <p className="mt-1">Motivo: “{alerta.motivo}”</p>}
     </div>
   )
 }
@@ -91,6 +105,9 @@ export default function NovaNota() {
 
   const [analise, setAnalise] = useState<ResultadoAnalise | null>(null)
   const [erroAnalise, setErroAnalise] = useState<string | null>(null)
+  // C3: recusa anterior parecida (estado próprio pra valer também no modo
+  // manual da NFS-e, que não guarda o resultado da análise inteiro)
+  const [alertaRecusa, setAlertaRecusa] = useState<AlertaRecusa | null>(null)
   // true quando o arquivo analisado é PDF (DANFE/NFS-e) — dados são "melhor
   // esforço", diferente do XML, que é sempre confiável
   const [origemPdf, setOrigemPdf] = useState(false)
@@ -137,6 +154,7 @@ export default function NovaNota() {
     setErroArquivo(null)
     setAnalise(null)
     setErroAnalise(null)
+    setAlertaRecusa(null)
     setOrigemPdf(false)
     setAvisosManual([])
     setEmitenteNome('')
@@ -182,6 +200,7 @@ export default function NovaNota() {
     setModo('analisando')
     analisarDocumento(file)
       .then((resultado) => {
+        setAlertaRecusa(resultado.alerta_recusa)
         if (resultado.dados.tipo === 'nfse') {
           // NFS-e: prefill do formulário manual — sempre editável antes de salvar
           setEmitenteNome(resultado.dados.emitente_nome ?? '')
@@ -505,6 +524,12 @@ export default function NovaNota() {
               </CaixaAviso>
             </div>
           )}
+
+          {alertaRecusa && (
+            <div className="mt-5">
+              <CaixaAlertaRecusa alerta={alertaRecusa} />
+            </div>
+          )}
         </div>
       )}
 
@@ -534,6 +559,12 @@ export default function NovaNota() {
                   ))}
                 </ul>
               </CaixaAviso>
+            </div>
+          )}
+
+          {alertaRecusa && (
+            <div className="mt-4">
+              <CaixaAlertaRecusa alerta={alertaRecusa} />
             </div>
           )}
 

@@ -2,7 +2,7 @@
 // celular. Mobile-first, sem login. Fluxo: valida o link → (se o gestor tem
 // PIN) pede o PIN → mostra a FILA de notas pendentes do gestor → ele
 // autoriza/recusa uma a uma. Boleto e vencimento NUNCA aparecem aqui.
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import {
@@ -11,6 +11,7 @@ import {
   entrarFila,
   obterStatusLink,
   responderNotaPublica,
+  transcreverAudioPublico,
   urlArquivoPublico,
   type NotaFila,
 } from '../lib/api'
@@ -68,6 +69,228 @@ function CartaoResultado({ resultado }: { resultado: 'autorizada' | 'recusada' }
   )
 }
 
+// ---- Gravador de voz (Etapa C2) ----
+// Grava → sobe pro Worker (R2 + Whisper) → o gestor CONFERE a transcrição em
+// fonte grande e só então confirma. Qualquer falha (navegador sem
+// MediaRecorder, microfone negado, upload/transcrição falhou) cai
+// AUTOMATICAMENTE pro campo de texto — nunca um beco sem saída.
+const LIMITE_GRAVACAO_S = 90
+
+function tipoAudioSuportado(): string | null {
+  if (typeof MediaRecorder === 'undefined') return null
+  // iOS Safari não grava webm — testa o que o aparelho REALMENTE suporta
+  const candidatos = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus']
+  for (const tipo of candidatos) {
+    try {
+      if (MediaRecorder.isTypeSupported(tipo)) return tipo
+    } catch {
+      // navegador estranho: tenta o próximo
+    }
+  }
+  return null
+}
+
+function GravadorAudio({
+  transcrever,
+  aoConfirmar,
+  aoEscrever,
+  rotuloConfirmar,
+  corConfirmar,
+  enviando,
+  minimoCaracteres = 0,
+}: {
+  /** Sobe o blob e devolve a transcrição + a chave do áudio no R2 */
+  transcrever: (audio: Blob) => Promise<{ transcricao: string; audio_key: string }>
+  /** Gestor confirmou a transcrição — o pai grava a decisão */
+  aoConfirmar: (texto: string, audioKey: string) => void
+  /** Cair/optar pelo texto (prefill = transcrição, quando houver) */
+  aoEscrever: (prefill?: string) => void
+  rotuloConfirmar: string
+  corConfirmar: 'red' | 'green'
+  /** true enquanto o pai está gravando a decisão no servidor */
+  enviando: boolean
+  minimoCaracteres?: number
+}) {
+  const [fase, setFase] = useState<'gravando' | 'transcrevendo' | 'conferir'>('gravando')
+  const [segundos, setSegundos] = useState(0)
+  const [transcricao, setTranscricao] = useState('')
+  const [audioKey, setAudioKey] = useState('')
+  const gravadorRef = useRef<MediaRecorder | null>(null)
+  const timerRef = useRef<number | null>(null)
+
+  function pararTimer() {
+    if (timerRef.current !== null) {
+      clearInterval(timerRef.current)
+      timerRef.current = null
+    }
+  }
+
+  const iniciar = useCallback(async () => {
+    const tipo = tipoAudioSuportado()
+    if (!tipo || !navigator.mediaDevices?.getUserMedia) {
+      toast.error('Este aparelho não permite gravar áudio aqui — escreva, por favor.')
+      aoEscrever()
+      return
+    }
+    let stream: MediaStream
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+    } catch {
+      toast.error('Sem acesso ao microfone — escreva, por favor.')
+      aoEscrever()
+      return
+    }
+
+    const pedacos: Blob[] = []
+    const gravador = new MediaRecorder(stream, { mimeType: tipo })
+    gravadorRef.current = gravador
+    gravador.ondataavailable = (e) => {
+      if (e.data.size > 0) pedacos.push(e.data)
+    }
+    gravador.onstop = () => {
+      stream.getTracks().forEach((t) => t.stop())
+      const blob = new Blob(pedacos, { type: tipo })
+      setFase('transcrevendo')
+      transcrever(blob)
+        .then((r) => {
+          setTranscricao(r.transcricao)
+          setAudioKey(r.audio_key)
+          setFase('conferir')
+        })
+        .catch((e) => {
+          toast.error(
+            e instanceof ApiError ? e.message : 'Não deu pra enviar o áudio — escreva, por favor.',
+          )
+          aoEscrever()
+        })
+    }
+
+    gravador.start()
+    setSegundos(0)
+    setFase('gravando')
+    timerRef.current = window.setInterval(() => {
+      setSegundos((s) => {
+        if (s + 1 >= LIMITE_GRAVACAO_S) {
+          // limite de 90s: para sozinho e segue pra transcrição
+          pararTimer()
+          const g = gravadorRef.current
+          if (g && g.state !== 'inactive') g.stop()
+        }
+        return s + 1
+      })
+    }, 1000)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // Começa a gravar assim que o componente aparece (o toque no "🎤 Gravar" que
+  // abriu esta tela é o gesto do usuário; getUserMedia pede a permissão).
+  useEffect(() => {
+    void iniciar()
+    // Saiu da tela no meio? Encerra timer e microfone.
+    return () => {
+      pararTimer()
+      const g = gravadorRef.current
+      if (g && g.state !== 'inactive') {
+        try {
+          g.stream.getTracks().forEach((t) => t.stop())
+          g.stop()
+        } catch {
+          // gravador já parado
+        }
+      }
+    }
+  }, [iniciar])
+
+  function pararGravacao() {
+    pararTimer()
+    const g = gravadorRef.current
+    if (g && g.state !== 'inactive') g.stop()
+  }
+
+  const minutos = Math.floor(segundos / 60)
+  const cronometro = `${minutos}:${String(segundos % 60).padStart(2, '0')}`
+  const confirmarOk = transcricao.trim().length >= minimoCaracteres
+  const corBotao =
+    corConfirmar === 'red' ? 'bg-red-600 hover:bg-red-700' : 'bg-green-600 hover:bg-green-700'
+
+  if (fase === 'gravando') {
+    return (
+      <div className="mt-3 rounded-2xl bg-gray-50 p-5 text-center">
+        <div className="flex items-center justify-center gap-3">
+          <span className="h-4 w-4 animate-pulse rounded-full bg-red-600" />
+          <span className="text-3xl font-semibold tabular-nums text-gray-900">{cronometro}</span>
+          <span className="text-sm text-gray-400">/ 1:30</span>
+        </div>
+        <p className="mt-2 text-sm text-gray-600">Gravando… fale o motivo com calma.</p>
+        <button
+          type="button"
+          onClick={pararGravacao}
+          className="mt-4 flex min-h-16 w-full items-center justify-center rounded-full bg-gray-900 text-base font-semibold text-white transition-colors hover:bg-gray-700"
+        >
+          ⏹ Parar e revisar
+        </button>
+        <button
+          type="button"
+          onClick={() => aoEscrever()}
+          className="mt-2 w-full py-2 text-sm font-medium text-gray-500 hover:underline"
+        >
+          Prefiro escrever
+        </button>
+      </div>
+    )
+  }
+
+  if (fase === 'transcrevendo') {
+    return (
+      <div className="mt-3 rounded-2xl bg-gray-50 p-6 text-center">
+        <div className="mx-auto h-8 w-8 animate-spin rounded-full border-[3px] border-blue-200 border-t-blue-600" />
+        <p className="mt-3 text-sm font-medium text-gray-700">Entendendo o áudio…</p>
+      </div>
+    )
+  }
+
+  // fase === 'conferir'
+  return (
+    <div className="mt-3">
+      <p className="text-sm font-medium text-gray-800">Foi isso que você disse?</p>
+      <p className="mt-2 rounded-2xl bg-gray-50 p-4 text-lg leading-relaxed text-gray-900">
+        “{transcricao}”
+      </p>
+      {!confirmarOk && (
+        <p className="mt-2 text-sm text-amber-700">
+          O motivo ficou muito curto — grave de novo ou escreva.
+        </p>
+      )}
+      <div className="mt-3 grid grid-cols-1 gap-2">
+        <button
+          type="button"
+          onClick={() => aoConfirmar(transcricao, audioKey)}
+          disabled={!confirmarOk || enviando}
+          className={`flex min-h-16 items-center justify-center rounded-full text-base font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:bg-gray-300 ${corBotao}`}
+        >
+          {enviando ? 'Enviando…' : rotuloConfirmar}
+        </button>
+        <button
+          type="button"
+          onClick={() => void iniciar()}
+          disabled={enviando}
+          className="flex min-h-16 items-center justify-center rounded-full border border-gray-200 bg-white text-base font-semibold text-gray-700 transition-colors hover:bg-gray-50"
+        >
+          🎤 Gravar de novo
+        </button>
+        <button
+          type="button"
+          onClick={() => aoEscrever(transcricao)}
+          disabled={enviando}
+          className="w-full py-2 text-sm font-medium text-gray-500 hover:underline"
+        >
+          ⌨️ Prefiro escrever (dá pra corrigir o texto)
+        </button>
+      </div>
+    </div>
+  )
+}
+
 // Card de uma nota na fila, com os botões de responder (confirmação em 2 passos)
 function CartaoNota({
   nota,
@@ -85,6 +308,9 @@ function CartaoNota({
   onPlacaAtualizada: (notaId: string, novaPlaca: string) => void
 }) {
   const [etapa, setEtapa] = useState<'resumo' | 'confirmar' | 'recusar' | 'ressalva'>('resumo')
+  // Como o motivo/observação chega: 'escolha' (🎤 ou ⌨️), 'voz' ou 'texto'
+  const [modoMotivo, setModoMotivo] = useState<'escolha' | 'voz' | 'texto'>('escolha')
+  const [modoRessalva, setModoRessalva] = useState<'escolha' | 'voz' | 'texto'>('escolha')
   const [motivo, setMotivo] = useState('')
   const [ressalvaTexto, setRessalvaTexto] = useState('')
   const [enviando, setEnviando] = useState(false)
@@ -92,21 +318,33 @@ function CartaoNota({
   const [salvandoPlaca, setSalvandoPlaca] = useState(false)
   const [mostrarTodosItens, setMostrarTodosItens] = useState(false)
 
-  async function responder(decisao: 'autorizar' | 'recusar', ressalva?: string) {
+  async function responder(
+    decisao: 'autorizar' | 'recusar',
+    extras?: { motivo?: string; ressalva?: string; audio_key?: string },
+  ) {
     setEnviando(true)
     try {
       const r = await responderNotaPublica(token, {
         nota_id: nota.nota_id,
         decisao,
         pin: pin || undefined,
-        motivo: decisao === 'recusar' ? motivo.trim() : undefined,
-        ressalva: ressalva?.trim() || undefined,
+        motivo: extras?.motivo?.trim() || undefined,
+        ressalva: extras?.ressalva?.trim() || undefined,
+        audio_key: extras?.audio_key || undefined,
       })
       onRespondida(nota.nota_id, r.resultado)
     } catch (e) {
       toast.error(e instanceof ApiError ? e.message : 'Não foi possível responder. Tente de novo.')
       setEnviando(false)
     }
+  }
+
+  function transcrever(audio: Blob) {
+    return transcreverAudioPublico(token, {
+      nota_id: nota.nota_id,
+      audio,
+      pin: pin || undefined,
+    })
   }
 
   async function salvarPlaca() {
@@ -329,34 +567,87 @@ function CartaoNota({
       {etapa === 'recusar' && (
         <div className="mt-4">
           <p className="text-sm font-medium text-gray-800">Por que está recusando?</p>
-          <textarea
-            value={motivo}
-            onChange={(e) => setMotivo(e.target.value)}
-            rows={3}
-            placeholder="Mínimo de 10 caracteres…"
-            className="mt-2 w-full rounded-2xl border border-gray-200 bg-white p-3 text-sm text-gray-800 outline-none placeholder:text-gray-400 focus:border-red-300 focus:ring-2 focus:ring-red-100"
-          />
-          <div className="mt-2 grid grid-cols-1 gap-2">
-            <button
-              type="button"
-              onClick={() => responder('recusar')}
-              disabled={!motivoOk || enviando}
-              className="flex min-h-16 items-center justify-center rounded-full bg-red-600 text-sm font-semibold text-white transition-colors hover:bg-red-700 disabled:cursor-not-allowed disabled:bg-gray-300"
-            >
-              {enviando ? 'Enviando…' : 'Confirmar recusa'}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setEtapa('resumo')
-                setMotivo('')
+
+          {modoMotivo === 'escolha' && (
+            <div className="mt-3 grid grid-cols-1 gap-2">
+              <button
+                type="button"
+                onClick={() => setModoMotivo('voz')}
+                className="flex min-h-16 items-center justify-center rounded-full bg-gray-900 text-base font-semibold text-white transition-colors hover:bg-gray-700"
+              >
+                🎤 Gravar o motivo
+              </button>
+              <button
+                type="button"
+                onClick={() => setModoMotivo('texto')}
+                className="flex min-h-16 items-center justify-center rounded-full border border-gray-200 bg-white text-base font-semibold text-gray-700 transition-colors hover:bg-gray-50"
+              >
+                ⌨️ Escrever
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEtapa('resumo')
+                  setModoMotivo('escolha')
+                  setMotivo('')
+                }}
+                className="rounded-full py-2 text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100"
+              >
+                Voltar
+              </button>
+            </div>
+          )}
+
+          {modoMotivo === 'voz' && (
+            <GravadorAudio
+              transcrever={transcrever}
+              rotuloConfirmar="Confirmar recusa"
+              corConfirmar="red"
+              enviando={enviando}
+              minimoCaracteres={10}
+              aoConfirmar={(texto, audioKey) =>
+                responder('recusar', { motivo: texto, audio_key: audioKey })
+              }
+              aoEscrever={(prefill) => {
+                if (prefill) setMotivo(prefill)
+                setModoMotivo('texto')
               }}
-              disabled={enviando}
-              className="rounded-full py-2 text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100"
-            >
-              Voltar
-            </button>
-          </div>
+            />
+          )}
+
+          {modoMotivo === 'texto' && (
+            <>
+              <textarea
+                value={motivo}
+                onChange={(e) => setMotivo(e.target.value)}
+                rows={3}
+                placeholder="Mínimo de 10 caracteres…"
+                className="mt-2 w-full rounded-2xl border border-gray-200 bg-white p-3 text-base text-gray-800 outline-none placeholder:text-gray-400 focus:border-red-300 focus:ring-2 focus:ring-red-100"
+              />
+              <div className="mt-2 grid grid-cols-1 gap-2">
+                <button
+                  type="button"
+                  onClick={() => responder('recusar', { motivo })}
+                  disabled={!motivoOk || enviando}
+                  className="flex min-h-16 items-center justify-center rounded-full bg-red-600 text-sm font-semibold text-white transition-colors hover:bg-red-700 disabled:cursor-not-allowed disabled:bg-gray-300"
+                >
+                  {enviando ? 'Enviando…' : 'Confirmar recusa'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEtapa('resumo')
+                    setModoMotivo('escolha')
+                    setMotivo('')
+                  }}
+                  disabled={enviando}
+                  className="rounded-full py-2 text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100"
+                >
+                  Voltar
+                </button>
+              </div>
+            </>
+          )}
         </div>
       )}
 
@@ -366,34 +657,87 @@ function CartaoNota({
           <p className="mt-0.5 text-xs text-gray-500">
             A nota é autorizada normalmente — a observação fica registrada pro escritório.
           </p>
-          <textarea
-            value={ressalvaTexto}
-            onChange={(e) => setRessalvaTexto(e.target.value)}
-            rows={3}
-            placeholder="Ex.: valor um pouco acima do combinado, mas liberei."
-            className="mt-2 w-full rounded-2xl border border-gray-200 bg-white p-3 text-sm text-gray-800 outline-none placeholder:text-gray-400 focus:border-green-300 focus:ring-2 focus:ring-green-100"
-          />
-          <div className="mt-2 grid grid-cols-1 gap-2">
-            <button
-              type="button"
-              onClick={() => responder('autorizar', ressalvaTexto)}
-              disabled={ressalvaTexto.trim() === '' || enviando}
-              className="flex min-h-16 items-center justify-center rounded-full bg-green-600 text-sm font-semibold text-white transition-colors hover:bg-green-700 disabled:cursor-not-allowed disabled:bg-gray-300"
-            >
-              {enviando ? 'Enviando…' : '✅ Autorizar com observação'}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setEtapa('resumo')
-                setRessalvaTexto('')
+
+          {modoRessalva === 'escolha' && (
+            <div className="mt-3 grid grid-cols-1 gap-2">
+              <button
+                type="button"
+                onClick={() => setModoRessalva('voz')}
+                className="flex min-h-16 items-center justify-center rounded-full bg-gray-900 text-base font-semibold text-white transition-colors hover:bg-gray-700"
+              >
+                🎤 Gravar a observação
+              </button>
+              <button
+                type="button"
+                onClick={() => setModoRessalva('texto')}
+                className="flex min-h-16 items-center justify-center rounded-full border border-gray-200 bg-white text-base font-semibold text-gray-700 transition-colors hover:bg-gray-50"
+              >
+                ⌨️ Escrever
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEtapa('resumo')
+                  setModoRessalva('escolha')
+                  setRessalvaTexto('')
+                }}
+                className="rounded-full py-2 text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100"
+              >
+                Voltar
+              </button>
+            </div>
+          )}
+
+          {modoRessalva === 'voz' && (
+            <GravadorAudio
+              transcrever={transcrever}
+              rotuloConfirmar="✅ Autorizar com esta observação"
+              corConfirmar="green"
+              enviando={enviando}
+              minimoCaracteres={1}
+              aoConfirmar={(texto, audioKey) =>
+                responder('autorizar', { ressalva: texto, audio_key: audioKey })
+              }
+              aoEscrever={(prefill) => {
+                if (prefill) setRessalvaTexto(prefill)
+                setModoRessalva('texto')
               }}
-              disabled={enviando}
-              className="rounded-full py-2 text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100"
-            >
-              Voltar
-            </button>
-          </div>
+            />
+          )}
+
+          {modoRessalva === 'texto' && (
+            <>
+              <textarea
+                value={ressalvaTexto}
+                onChange={(e) => setRessalvaTexto(e.target.value)}
+                rows={3}
+                placeholder="Ex.: valor um pouco acima do combinado, mas liberei."
+                className="mt-2 w-full rounded-2xl border border-gray-200 bg-white p-3 text-base text-gray-800 outline-none placeholder:text-gray-400 focus:border-green-300 focus:ring-2 focus:ring-green-100"
+              />
+              <div className="mt-2 grid grid-cols-1 gap-2">
+                <button
+                  type="button"
+                  onClick={() => responder('autorizar', { ressalva: ressalvaTexto })}
+                  disabled={ressalvaTexto.trim() === '' || enviando}
+                  className="flex min-h-16 items-center justify-center rounded-full bg-green-600 text-sm font-semibold text-white transition-colors hover:bg-green-700 disabled:cursor-not-allowed disabled:bg-gray-300"
+                >
+                  {enviando ? 'Enviando…' : '✅ Autorizar com observação'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEtapa('resumo')
+                    setModoRessalva('escolha')
+                    setRessalvaTexto('')
+                  }}
+                  disabled={enviando}
+                  className="rounded-full py-2 text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100"
+                >
+                  Voltar
+                </button>
+              </div>
+            </>
+          )}
         </div>
       )}
     </div>
