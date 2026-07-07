@@ -10,11 +10,12 @@ import {
   criarNota,
   listarGestores,
   ApiError,
+  type AlertaRecusa,
   type DadosAnalise,
   type DadosNovaNota,
   type Gestor,
 } from '../lib/api'
-import { cnpj, dinheiro, TIPO_LABEL } from '../lib/formato'
+import { cnpj, dataBr, dinheiro, TIPO_LABEL } from '../lib/formato'
 import { useTitulo } from '../lib/titulo'
 
 const TAMANHO_MAX = 10 * 1024 * 1024 // 10 MB
@@ -38,6 +39,8 @@ interface ItemImport {
   mensagem: string | null
   /** Placa achada por regex na análise (Etapa A) — null = não achou */
   placa: string | null
+  /** Recusa anterior parecida do mesmo fornecedor (Etapa C3) — null se não há */
+  alertaRecusa: AlertaRecusa | null
 }
 
 function extensao(nome: string): string {
@@ -108,6 +111,7 @@ export default function ImportarLote() {
         gestorId: resultado.gestor_sugerido_id ?? '',
         status: resultado.duplicada ? 'duplicada' : 'pronta',
         placa: resultado.placa,
+        alertaRecusa: resultado.alerta_recusa,
         mensagem: resultado.duplicada
           ? 'Esta nota já foi cadastrada antes.'
           : resultado.avisos[0] ?? null,
@@ -132,17 +136,17 @@ export default function ImportarLote() {
       if (ext !== 'xml' && ext !== 'pdf') {
         novos.push({
           id, nomeArquivo: file.name, file, status: 'erro', dados: null,
-          gestorId: '', mensagem: 'Formato não aceito (só XML ou PDF).', placa: null,
+          gestorId: '', mensagem: 'Formato não aceito (só XML ou PDF).', placa: null, alertaRecusa: null,
         })
       } else if (file.size > TAMANHO_MAX) {
         novos.push({
           id, nomeArquivo: file.name, file, status: 'erro', dados: null,
-          gestorId: '', mensagem: 'Arquivo maior que 10 MB.', placa: null,
+          gestorId: '', mensagem: 'Arquivo maior que 10 MB.', placa: null, alertaRecusa: null,
         })
       } else {
         novos.push({
           id, nomeArquivo: file.name, file, status: 'analisando', dados: null,
-          gestorId: '', mensagem: null, placa: null,
+          gestorId: '', mensagem: null, placa: null, alertaRecusa: null,
         })
       }
     }
@@ -333,6 +337,13 @@ export default function ImportarLote() {
                     {item.mensagem && (
                       <p className={`mt-0.5 text-xs ${item.status === 'erro' ? 'text-red-600' : 'text-amber-700'}`}>
                         {item.mensagem}
+                      </p>
+                    )}
+                    {item.alertaRecusa && (
+                      <p className="mt-0.5 text-xs font-medium text-orange-700">
+                        ⚠ Fornecedor já teve uma nota parecida recusada
+                        {item.alertaRecusa.data ? ` em ${dataBr(item.alertaRecusa.data)}` : ''}
+                        {item.alertaRecusa.motivo ? ` — “${item.alertaRecusa.motivo}”` : ''}
                       </p>
                     )}
                   </div>

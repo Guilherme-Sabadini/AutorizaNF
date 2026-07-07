@@ -459,6 +459,11 @@ export default function DetalheNota() {
               <span className="rounded-full bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-600">
                 {TIPO_LABEL[nota.tipo]}
               </span>
+              {nota.ressalva && (
+                <span className="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-medium text-amber-800">
+                  com ressalva
+                </span>
+              )}
             </div>
             <h1 className="mt-3 text-xl font-semibold tracking-tight text-gray-900">
               {nota.emitente_nome}
@@ -483,6 +488,13 @@ export default function DetalheNota() {
           <div className="mt-4 rounded-2xl border border-red-100 bg-red-50 p-4 text-sm text-red-700">
             <span className="font-medium">Motivo da recusa:</span>{' '}
             “{nota.motivo_recusa}”
+          </div>
+        )}
+
+        {nota.ressalva && (
+          <div className="mt-4 rounded-2xl border border-amber-100 bg-amber-50 p-4 text-sm text-amber-800">
+            <span className="font-medium">Observação do gestor (ressalva):</span>{' '}
+            “{nota.ressalva}”
           </div>
         )}
       </div>

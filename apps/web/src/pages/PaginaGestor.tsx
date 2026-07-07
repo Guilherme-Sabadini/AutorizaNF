@@ -84,14 +84,15 @@ function CartaoNota({
   onRespondida: (notaId: string, resultado: 'autorizada' | 'recusada') => void
   onPlacaAtualizada: (notaId: string, novaPlaca: string) => void
 }) {
-  const [etapa, setEtapa] = useState<'resumo' | 'confirmar' | 'recusar'>('resumo')
+  const [etapa, setEtapa] = useState<'resumo' | 'confirmar' | 'recusar' | 'ressalva'>('resumo')
   const [motivo, setMotivo] = useState('')
+  const [ressalvaTexto, setRessalvaTexto] = useState('')
   const [enviando, setEnviando] = useState(false)
   const [placaEdicao, setPlacaEdicao] = useState('')
   const [salvandoPlaca, setSalvandoPlaca] = useState(false)
   const [mostrarTodosItens, setMostrarTodosItens] = useState(false)
 
-  async function responder(decisao: 'autorizar' | 'recusar') {
+  async function responder(decisao: 'autorizar' | 'recusar', ressalva?: string) {
     setEnviando(true)
     try {
       const r = await responderNotaPublica(token, {
@@ -99,6 +100,7 @@ function CartaoNota({
         decisao,
         pin: pin || undefined,
         motivo: decisao === 'recusar' ? motivo.trim() : undefined,
+        ressalva: ressalva?.trim() || undefined,
       })
       onRespondida(nota.nota_id, r.resultado)
     } catch (e) {
@@ -139,6 +141,19 @@ function CartaoNota({
           <span className="text-xs font-medium text-blue-600">aberta pelo link</span>
         )}
       </div>
+      {nota.alerta_recusa && (
+        <div className="mt-3 rounded-2xl border border-orange-200 bg-orange-50 p-4">
+          <p className="text-sm font-semibold text-orange-900">
+            ⚠ Uma nota parecida deste fornecedor já foi recusada
+            {nota.alerta_recusa.data ? ` em ${dataBr(nota.alerta_recusa.data)}` : ''}.
+          </p>
+          {nota.alerta_recusa.motivo && (
+            <p className="mt-1 text-sm text-orange-800">
+              Motivo: “{nota.alerta_recusa.motivo}”
+            </p>
+          )}
+        </div>
+      )}
       {/* Resumo da IA em destaque no topo — é a frase que o gestor lê pra
           decidir (Etapa A2/B2). Quando ainda não existe, o emitente e o valor
           abaixo (ambos grandes) já dão o essencial, então não mostramos nada. */}
@@ -257,22 +272,32 @@ function CartaoNota({
 
       {/* Ações */}
       {etapa === 'resumo' && (
-        <div className="mt-4 grid grid-cols-2 gap-3">
+        <>
+          <div className="mt-4 grid grid-cols-2 gap-3">
+            <button
+              type="button"
+              onClick={() => setEtapa('recusar')}
+              className="flex min-h-16 items-center justify-center rounded-full bg-red-600 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-red-700"
+            >
+              ❌ Recusar
+            </button>
+            <button
+              type="button"
+              onClick={() => setEtapa('confirmar')}
+              className="flex min-h-16 items-center justify-center rounded-full bg-green-600 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-green-700"
+            >
+              ✅ Autorizar
+            </button>
+          </div>
+          {/* C1: opção discreta de autorizar deixando uma observação */}
           <button
             type="button"
-            onClick={() => setEtapa('recusar')}
-            className="flex min-h-16 items-center justify-center rounded-full bg-red-600 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-red-700"
+            onClick={() => setEtapa('ressalva')}
+            className="mt-3 w-full py-1 text-center text-sm font-medium text-gray-500 transition-colors hover:text-gray-700 hover:underline"
           >
-            ❌ Recusar
+            Autorizar com observação
           </button>
-          <button
-            type="button"
-            onClick={() => setEtapa('confirmar')}
-            className="flex min-h-16 items-center justify-center rounded-full bg-green-600 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-green-700"
-          >
-            ✅ Autorizar
-          </button>
-        </div>
+        </>
       )}
 
       {etapa === 'confirmar' && (
@@ -325,6 +350,43 @@ function CartaoNota({
               onClick={() => {
                 setEtapa('resumo')
                 setMotivo('')
+              }}
+              disabled={enviando}
+              className="rounded-full py-2 text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100"
+            >
+              Voltar
+            </button>
+          </div>
+        </div>
+      )}
+
+      {etapa === 'ressalva' && (
+        <div className="mt-4">
+          <p className="text-sm font-medium text-gray-800">Autorizar com uma observação</p>
+          <p className="mt-0.5 text-xs text-gray-500">
+            A nota é autorizada normalmente — a observação fica registrada pro escritório.
+          </p>
+          <textarea
+            value={ressalvaTexto}
+            onChange={(e) => setRessalvaTexto(e.target.value)}
+            rows={3}
+            placeholder="Ex.: valor um pouco acima do combinado, mas liberei."
+            className="mt-2 w-full rounded-2xl border border-gray-200 bg-white p-3 text-sm text-gray-800 outline-none placeholder:text-gray-400 focus:border-green-300 focus:ring-2 focus:ring-green-100"
+          />
+          <div className="mt-2 grid grid-cols-1 gap-2">
+            <button
+              type="button"
+              onClick={() => responder('autorizar', ressalvaTexto)}
+              disabled={ressalvaTexto.trim() === '' || enviando}
+              className="flex min-h-16 items-center justify-center rounded-full bg-green-600 text-sm font-semibold text-white transition-colors hover:bg-green-700 disabled:cursor-not-allowed disabled:bg-gray-300"
+            >
+              {enviando ? 'Enviando…' : '✅ Autorizar com observação'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setEtapa('resumo')
+                setRessalvaTexto('')
               }}
               disabled={enviando}
               className="rounded-full py-2 text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100"

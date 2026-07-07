@@ -7,6 +7,7 @@ import { analisarPdfFiscal, extrairTextoPdf, type DadosDocumentoAmplo } from '..
 import { extrairPlacaDeTextos, normalizarPlaca } from '../lib/placa';
 import { gerarResumoNota } from '../lib/ia-resumo';
 import { extrairNfseTextoComIa } from '../lib/ia-extracao';
+import { buscarRecusaSemelhante } from '../lib/alertas';
 import { gerarToken, hashToken, VALIDADE_TOKEN_MS } from '../lib/tokens';
 import { montarLinkWhatsApp, montarLinkWhatsAppLote } from '../lib/notificacao';
 
@@ -67,6 +68,7 @@ type LinhaNota = {
   gestor_nome: string | null;
   status: string;
   motivo_recusa: string | null;
+  ressalva: string | null;
   respondida_em: string | null;
   recorrente: number;
   recorrencia: string | null;
@@ -175,6 +177,7 @@ async function montarNotaDetalhe(db: D1Database, id: string) {
     boleto_r2_key: nota.boleto_r2_key,
     boleto_valor: nota.boleto_valor,
     motivo_recusa: nota.motivo_recusa,
+    ressalva: nota.ressalva,
     respondida_em: nota.respondida_em,
     recorrente: nota.recorrente === 1,
     recorrencia: nota.recorrencia,
@@ -499,6 +502,13 @@ notasRouter.post('/analisar', async (c) => {
     );
   }
 
+  // C3: já avisa na revisão se este fornecedor tem uma recusa parecida antes
+  const alertaRecusa = await buscarRecusaSemelhante(c.env.DB, {
+    emitenteCnpj: dados.emitente_cnpj,
+    valor: dados.valor,
+    numero: dados.numero,
+  });
+
   return c.json({
     ok: true,
     dados,
@@ -507,6 +517,7 @@ notasRouter.post('/analisar', async (c) => {
     gestor_sugerido_id: gestorSugeridoId,
     origem_sugestao: origemSugestao,
     placa,
+    alerta_recusa: alertaRecusa,
   });
 });
 

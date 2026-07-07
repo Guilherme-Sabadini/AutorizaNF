@@ -422,6 +422,37 @@ aceita localhost:3000, localhost:5173 e *.autorizanf.pages.dev).
   - Validado: `tsc --noEmit` + `npm run build` limpos, deploy feito (API +
     Pages), API saudável. **Teste manual pela UI ainda pendente** (editar um
     campo, trocar destinatário, excluir uma nota de teste).
+- [x] **Etapa C1 — Aprovar com ressalva** *(07/07/2026, no ar, migration 0007)*:
+  o gestor pode autorizar deixando uma observação. Na tela do gestor, abaixo dos
+  botões, link discreto "Autorizar com observação" → campo de texto → confirma.
+  - **Decisão de schema:** em vez do status `autorizada_com_ressalva` (bateria
+    no CHECK de notas.status e exigiria recriar a tabela no D1), o status
+    continua `autorizada` (conta normal na fila/financeiro) e a observação vai
+    na coluna nova **`notas.ressalva`** (migration 0007). `ressalva != null` é o
+    que marca "autorizada com ressalva".
+  - Rota `POST /api/publico/:token/responder` aceita `ressalva` na autorização;
+    grava em `notas.ressalva` e no detalhe do evento de auditoria `autorizada`.
+  - No admin (`DetalheNota`): badge "com ressalva" no cabeçalho + faixa âmbar
+    com a observação. **Por texto** por enquanto — a opção de ÁUDIO fica pra
+    Etapa C2 (voz/Whisper). **Pendente:** histórico de ressalvas na página do
+    fornecedor (precisa de uma tela de detalhe do fornecedor, que não existe —
+    juntar com o score de fornecedor da Etapa D).
+- [x] **Etapa C3 — Alerta de recusa anterior** *(07/07/2026, no ar)*: avisa
+  quando chega uma nota parecida a uma já recusada. Regra (`lib/alertas.ts`,
+  `buscarRecusaSemelhante`): mesmo CNPJ emitente **E** (mesmo número **ou** valor
+  dentro de ±5%) de uma nota com status `recusada`.
+  - Na tela do gestor: faixa **laranja** no topo do card com a data e o motivo
+    da recusa anterior.
+  - No admin: mesmo alerta na revisão da **importação em lote** (`/api/notas/
+    analisar` passou a devolver `alerta_recusa`). **Pendente (fácil):** mostrar
+    também na tela de Nova nota (upload individual) — usa a mesma rota.
+  - Índice `idx_notas_emitente_cnpj` (da migration 0005) sustenta a busca.
+- [ ] **Etapa C2 — Recusa por voz** *(BLOQUEADA — aguardando decisão)*: precisa
+  do binding `[ai]` de Workers AI (Whisper) no wrangler.toml, que hoje não
+  existe. Combinar custo/habilitação na conta com o Guilherme ANTES de ativar.
+  A lógica de decisão já está desacoplada da UI (rota `/responder` recebe
+  `{nota, decisao, motivo/ressalva}`), então o canal de voz encaixa sem
+  refatorar.
 - [ ] **Depois:** repositório GitHub + CI/CD (ainda não criado — só git local).
 
 ---

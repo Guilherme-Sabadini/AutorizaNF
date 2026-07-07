@@ -8,6 +8,7 @@ import { Hono } from 'hono';
 import { hashToken } from '../lib/tokens';
 import { compararEmTempoConstante } from '../lib/senha';
 import { normalizarPlaca } from '../lib/placa';
+import { buscarRecusaSemelhante } from '../lib/alertas';
 
 type Bindings = {
   DB: D1Database;
@@ -242,11 +243,25 @@ publicoRouter.post('/:token/fila', async (c) => {
     .bind(linha.gestor_id)
     .all<LinhaFila>();
 
+  // C3: por nota, procura uma recusa anterior parecida (mesmo CNPJ + número
+  // ou valor ±5%). Volume da fila é baixo, então uma consulta por nota é ok.
+  const pendentes = await Promise.all(
+    results.map(async (n) => ({
+      ...itemFila(n),
+      alerta_recusa: await buscarRecusaSemelhante(c.env.DB, {
+        emitenteCnpj: n.emitente_cnpj,
+        valor: n.valor,
+        numero: n.numero,
+        excluirNotaId: n.id,
+      }),
+    }))
+  );
+
   return c.json({
     ok: true,
     gestor_nome: linha.gestor_nome,
     nota_link_id: linha.nota_id,
-    pendentes: results.map(itemFila),
+    pendentes,
   });
 });
 
@@ -262,7 +277,7 @@ publicoRouter.post('/:token/responder', async (c) => {
     return c.json({ ok: false, erro: 'Este link não está mais ativo.', situacao }, 409);
   }
 
-  let corpo: { pin?: unknown; nota_id?: unknown; decisao?: unknown; motivo?: unknown };
+  let corpo: { pin?: unknown; nota_id?: unknown; decisao?: unknown; motivo?: unknown; ressalva?: unknown };
   try {
     corpo = await c.req.json();
   } catch {
@@ -291,6 +306,13 @@ publicoRouter.post('/:token/responder', async (c) => {
     }
   }
 
+  // C1: "autorizar com ressalva" — observação opcional só na autorização.
+  // Não muda o status (segue 'autorizada'); ressalva != null é o que marca.
+  let ressalva: string | null = null;
+  if (decisao === 'autorizar' && typeof corpo.ressalva === 'string' && corpo.ressalva.trim() !== '') {
+    ressalva = corpo.ressalva.trim();
+  }
+
   // A nota tem que ser DO MESMO gestor do link e estar pendente. A transição
   // é atômica (WHERE status='enviada_gestor'): se já foi respondida, changes=0.
   const nota = await c.env.DB.prepare(
@@ -308,20 +330,23 @@ publicoRouter.post('/:token/responder', async (c) => {
   const agora = new Date().toISOString();
   const novoStatus = decisao === 'autorizar' ? 'autorizada' : 'recusada';
   const atualizacao = await c.env.DB.prepare(
-    `UPDATE notas SET status = ?, motivo_recusa = ?, respondida_em = ?, atualizada_em = ?
+    `UPDATE notas SET status = ?, motivo_recusa = ?, ressalva = ?, respondida_em = ?, atualizada_em = ?
      WHERE id = ? AND status = 'enviada_gestor'`
   )
-    .bind(novoStatus, motivo, agora, agora, notaId)
+    .bind(novoStatus, motivo, ressalva, agora, agora, notaId)
     .run();
   if (atualizacao.meta.changes !== 1) {
     return c.json({ ok: false, erro: 'Esta nota já foi respondida.', situacao: 'respondida' }, 409);
   }
 
+  const detalhes: Record<string, unknown> = {};
+  if (motivo) detalhes.motivo = motivo;
+  if (ressalva) detalhes.ressalva = ressalva;
   await registrarEvento(
     c.env,
     notaId,
     novoStatus,
-    motivo ? { motivo } : {},
+    detalhes,
     c.req.header('cf-connecting-ip') ?? null,
     c.req.header('user-agent') ?? null
   );

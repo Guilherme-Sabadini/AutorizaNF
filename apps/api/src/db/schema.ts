@@ -77,6 +77,9 @@ export const notas = sqliteTable(
       .notNull()
       .default('recebida'),
     motivoRecusa: text('motivo_recusa'),
+    // Observação do gestor ao "autorizar com ressalva" (Etapa C1). NULL =
+    // autorização normal; texto = autorizada com ressalva (status segue 'autorizada').
+    ressalva: text('ressalva'),
     respondidaEm: text('respondida_em'),
     // Conta recorrente (Etapa 5): recorrente=1 liga os lembretes de vencimento.
     recorrente: integer('recorrente').notNull().default(0),

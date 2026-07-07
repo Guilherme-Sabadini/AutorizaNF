@@ -93,6 +93,12 @@ export interface DadosAnalise {
   data_emissao: string | null
 }
 
+/** Alerta de recusa anterior parecida (Etapa C3) */
+export interface AlertaRecusa {
+  data: string | null
+  motivo: string | null
+}
+
 export interface ResultadoAnalise {
   dados: DadosAnalise
   avisos: string[]
@@ -102,6 +108,8 @@ export interface ResultadoAnalise {
   origem_sugestao: 'fornecedor' | 'uf' | null
   /** Placa achada por regex no documento (Etapa A) — só preview; quem manda é o cadastro */
   placa: string | null
+  /** Recusa anterior parecida do mesmo fornecedor (Etapa C3) — null se não há */
+  alerta_recusa: AlertaRecusa | null
 }
 
 export interface NotaResumo {
@@ -147,6 +155,8 @@ export interface NotaDetalhe extends NotaResumo {
   boleto_r2_key: string | null
   boleto_valor: number | null
   motivo_recusa: string | null
+  /** Observação do gestor ao autorizar com ressalva (Etapa C1); null = normal */
+  ressalva: string | null
   respondida_em: string | null
   recorrente: boolean
   recorrencia: Recorrencia | null
@@ -356,6 +366,7 @@ export async function analisarDocumento(arquivo: File): Promise<ResultadoAnalise
     gestor_sugerido_id: dados.gestor_sugerido_id,
     origem_sugestao: dados.origem_sugestao,
     placa: dados.placa,
+    alerta_recusa: dados.alerta_recusa,
   }
 }
 
@@ -644,6 +655,8 @@ export interface NotaFila {
   itens: ItemNota[]
   /** Frase curta da IA pro gestor decidir — null enquanto não gerou/falhou */
   resumo_ia: string | null
+  /** Recusa anterior parecida do mesmo fornecedor (Etapa C3) — null se não há */
+  alerta_recusa: AlertaRecusa | null
 }
 
 export interface ItemNota {
@@ -672,10 +685,17 @@ export async function entrarFila(token: string, pin?: string): Promise<RespostaF
   })
 }
 
-/** Autoriza/recusa UMA nota da fila (o PIN viaja junto quando houver). */
+/** Autoriza/recusa UMA nota da fila (o PIN viaja junto quando houver).
+ *  `ressalva` (só na autorização) marca "autorizada com ressalva" (Etapa C1). */
 export async function responderNotaPublica(
   token: string,
-  dados: { nota_id: string; decisao: 'autorizar' | 'recusar'; pin?: string; motivo?: string },
+  dados: {
+    nota_id: string
+    decisao: 'autorizar' | 'recusar'
+    pin?: string
+    motivo?: string
+    ressalva?: string
+  },
 ): Promise<{ resultado: 'autorizada' | 'recusada'; nota_id: string }> {
   return requisitar<{ ok: true; resultado: 'autorizada' | 'recusada'; nota_id: string }>(
     `/api/publico/${token}/responder`,
