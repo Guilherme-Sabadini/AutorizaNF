@@ -1,5 +1,5 @@
 # AutorizaNF — Estado do Projeto
-### Ponto de salvamento · 04/07/2026 (Etapas 1, 2 e 3 concluídas e no ar)
+### Ponto de salvamento · 07/07/2026 (Etapas 1–5 + PIN/lote + Etapa A no ar)
 
 > Sistema interno da **Barbieri Transportes** para autorização de notas fiscais
 > por gestores regionais via magic link no WhatsApp. A especificação completa
@@ -246,6 +246,38 @@ aceita localhost:3000, localhost:5173 e *.autorizanf.pages.dev).
   gestor abre um link só e vê todas na fila (com PIN). Só notas em
   recebida/enviada_gestor/recusada são selecionáveis. Testado local ponta a
   ponta (curl + navegador): agrupou Sul(3)/Norte(2), fila do Sul com 3.
+- [x] **Etapa A — Pipeline de entrada inteligente** *(07/07/2026, no ar)*:
+  migration **0005** (aditiva) aplicada em produção + deploy backend/frontend.
+  - **A1 — Snapshot imutável:** SHA-256 dos bytes originais calculado NO
+    SERVIDOR no `POST /api/notas` + cópia **write-once** no R2 em
+    `snapshots/{ano}/{nota_id}/original.{ext}` (nenhuma rota apaga/sobrescreve
+    esse prefixo). Colunas `snapshot_hash`/`snapshot_r2_key`/
+    `snapshot_criado_em`. Download só admin em `GET /:id/snapshot`
+    (`attachment`). Nota anterior à 0005 fica com os campos nulos, sem erro.
+  - **A2 — Resumo de IA:** `lib/ia-resumo.ts` (mesmo padrão do `ia-extracao.ts`,
+    `claude-haiku-4-5-20251001`, tool use forçado, nunca lança). Roda em
+    **background** (`ctx.waitUntil`) DEPOIS de salvar — não trava importação em
+    lote. Usa a **mediana histórica** do fornecedor (3+ notas decididas) pra
+    dizer se está dentro/acima do padrão. Falha da IA nunca bloqueia; fallback
+    `"{Emitente} — R$ {valor}"`. Salvo em `resumo_ia`.
+  - **A3 — Placa do veículo:** `lib/placa.ts` (regex formatos antigo/Mercosul,
+    canônico maiúsculo sem hífen). Parser de XML agora lê itens
+    (`det/prod/xProd` + `infAdProd`) e `infAdic/infCpl` (CT-e: `proPred` +
+    `compl/xObs`). Regex primeiro; se não achar, a IA sugere na MESMA chamada do
+    resumo (descartada se não bater o formato). `placa_ausente=1` p/ gestor de
+    manutenção sem placa → badge "⚠ sem placa" na lista/importação. Admin edita
+    em `PUT /:id/placa` (auditado).
+  - **Bônus:** corrigido 401 nos downloads do admin (Ver documento/boleto) —
+    `<a href>` numa rota protegida por Bearer não manda o header; agora é
+    **fetch autenticado + blob** (`api.ts`).
+  - **Pendência menor conhecida:** `medianaDoFornecedor` casa `emitente_cnpj`
+    por 14 dígitos, mas NFS-e digitada à mão pode gravar CNPJ pontuado → a
+    comparação com o padrão pode faltar p/ esses fornecedores (cosmético, só a
+    frase da IA). Normalizar o CNPJ no cadastro resolve.
+  - **Validado:** 53/53 testes do parser, `tsc` limpo (API+web), build limpo;
+    em produção: migration aplicada (colunas conferidas), deploy OK, health/DB
+    OK, 4 secrets presentes. Teste e2e pela UI (upload real → snapshot + resumo)
+    fica pro Guilherme, que tem a senha admin.
 - [ ] **Depois:** repositório GitHub + CI/CD (ainda não criado — só git local).
 
 ---

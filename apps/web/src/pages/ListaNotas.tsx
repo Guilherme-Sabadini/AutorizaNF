@@ -426,8 +426,17 @@ export default function ListaNotas() {
                           title={podeEnviar ? '' : 'Já autorizada — não pode reenviar'}
                         />
                       </td>
-                      <td className="max-w-64 truncate px-4 py-3.5 font-medium text-gray-900">
-                        {nota.emitente_nome}
+                      <td className="max-w-72 px-4 py-3.5">
+                        <div className="flex items-center gap-2">
+                          <span className="truncate font-medium text-gray-900">
+                            {nota.emitente_nome}
+                          </span>
+                          {nota.placa_ausente && (
+                            <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800">
+                              ⚠ sem placa
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="px-4 py-3.5 text-gray-600">{nota.numero ?? '—'}</td>
                       <td className="px-4 py-3.5 text-gray-600">{TIPO_LABEL[nota.tipo]}</td>

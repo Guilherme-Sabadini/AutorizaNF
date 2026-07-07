@@ -100,6 +100,8 @@ export interface ResultadoAnalise {
   gestor_sugerido_id: string | null
   /** De onde veio a sugestão: 'fornecedor' (histórico por CNPJ) ou 'uf' */
   origem_sugestao: 'fornecedor' | 'uf' | null
+  /** Placa achada por regex no documento (Etapa A) — só preview; quem manda é o cadastro */
+  placa: string | null
 }
 
 export interface NotaResumo {
@@ -117,6 +119,10 @@ export interface NotaResumo {
   gestor_id: string | null
   gestor_nome: string | null
   boleto_vencimento: string | null
+  /** Placa canônica (ABC1234/ABC1D23) — extraída, sugerida por IA ou manual */
+  placa: string | null
+  /** true = nota de gestor de manutenção sem placa (aviso, não bloqueio) */
+  placa_ausente: boolean
 }
 
 export interface EventoAuditoria {
@@ -145,6 +151,14 @@ export interface NotaDetalhe extends NotaResumo {
   recorrente: boolean
   recorrencia: Recorrencia | null
   categoria: CategoriaConta | null
+  /** SHA-256 (hex) dos bytes originais — null em notas de antes da Etapa A */
+  snapshot_hash: string | null
+  snapshot_r2_key: string | null
+  snapshot_criado_em: string | null
+  /** Frase curta gerada por IA em background — null = ainda não gerou/falhou */
+  resumo_ia: string | null
+  /** De onde a placa veio: 'regex' | 'ia' | 'manual' (null = sem placa) */
+  placa_origem: 'regex' | 'ia' | 'manual' | null
   atualizada_em: string | null
   link: LinkInfo | null
   eventos: EventoAuditoria[]
@@ -341,6 +355,7 @@ export async function analisarDocumento(arquivo: File): Promise<ResultadoAnalise
     duplicada: dados.duplicada,
     gestor_sugerido_id: dados.gestor_sugerido_id,
     origem_sugestao: dados.origem_sugestao,
+    placa: dados.placa,
   }
 }
 
@@ -384,12 +399,103 @@ export async function obterNota(id: string): Promise<NotaDetalhe> {
   return dados.nota
 }
 
-export function urlArquivo(id: string): string {
-  return `${API_URL}/api/notas/${id}/arquivo`
+/** Corrige/preenche/remove a placa da nota (null ou '' remove). Auditado. */
+export async function atualizarPlacaNota(
+  id: string,
+  placa: string | null,
+): Promise<NotaDetalhe> {
+  const dados = await requisitar<{ ok: true; nota: NotaDetalhe }>(
+    `/api/notas/${id}/placa`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ placa }),
+    },
+  )
+  return dados.nota
 }
 
-export function urlBoleto(id: string): string {
-  return `${API_URL}/api/notas/${id}/boleto`
+// ---------- Arquivos protegidos ----------
+// As rotas /api/notas/:id/{arquivo,boleto,snapshot} exigem a sessão no header
+// Authorization — um <a href> puro NÃO manda esse header (dava 401 desde que o
+// login entrou na Etapa 4). Por isso o arquivo é buscado via fetch autenticado
+// e aberto/baixado como blob.
+
+export function caminhoArquivo(id: string): string {
+  return `/api/notas/${id}/arquivo`
+}
+
+export function caminhoBoleto(id: string): string {
+  return `/api/notas/${id}/boleto`
+}
+
+export function caminhoSnapshot(id: string): string {
+  return `/api/notas/${id}/snapshot`
+}
+
+async function buscarBlobProtegido(caminho: string): Promise<Blob> {
+  const chaveSessao = obterChaveSessao()
+  const cabecalhos = new Headers()
+  if (chaveSessao) cabecalhos.set('Authorization', `Bearer ${chaveSessao}`)
+
+  let res: Response
+  try {
+    res = await fetch(`${API_URL}${caminho}`, { headers: cabecalhos })
+  } catch {
+    throw new ApiError(ERRO_REDE, 0)
+  }
+  if (res.status === 401) {
+    limparChaveSessao()
+    window.dispatchEvent(new Event(EVENTO_NAO_AUTENTICADO))
+  }
+  if (!res.ok) {
+    throw new ApiError(
+      res.status === 404
+        ? 'Arquivo não encontrado.'
+        : 'Não foi possível abrir o arquivo.',
+      res.status,
+    )
+  }
+  return res.blob()
+}
+
+/**
+ * Abre o arquivo numa aba nova. Passe a janela criada NO clique
+ * (`window.open('', '_blank')`) pra não cair no bloqueador de pop-up —
+ * a navegação acontece quando o download termina.
+ */
+export async function abrirArquivoProtegido(
+  caminho: string,
+  janela?: Window | null,
+): Promise<void> {
+  let blob: Blob
+  try {
+    blob = await buscarBlobProtegido(caminho)
+  } catch (e) {
+    janela?.close()
+    throw e
+  }
+  const url = URL.createObjectURL(blob)
+  if (janela) janela.location.href = url
+  else window.open(url, '_blank', 'noopener')
+  // O viewer já carregou o conteúdo; depois disso a URL pode ser liberada
+  setTimeout(() => URL.revokeObjectURL(url), 60_000)
+}
+
+/** Baixa o arquivo com nome amigável (downloads não passam pelo bloqueador). */
+export async function baixarArquivoProtegido(
+  caminho: string,
+  nomeArquivo: string,
+): Promise<void> {
+  const blob = await buscarBlobProtegido(caminho)
+  const url = URL.createObjectURL(blob)
+  const ancora = document.createElement('a')
+  ancora.href = url
+  ancora.download = nomeArquivo
+  document.body.appendChild(ancora)
+  ancora.click()
+  ancora.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 60_000)
 }
 
 // ---------- Fila "A pagar" (Etapa 3) ----------

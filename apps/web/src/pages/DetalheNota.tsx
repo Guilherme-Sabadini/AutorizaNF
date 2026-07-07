@@ -2,13 +2,17 @@ import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import {
+  abrirArquivoProtegido,
   ApiError,
+  atualizarPlacaNota,
+  baixarArquivoProtegido,
+  caminhoArquivo,
+  caminhoBoleto,
+  caminhoSnapshot,
   desfazerEnviadaFinanceiro,
   enviarWhatsApp,
   marcarEnviadaFinanceiro,
   obterNota,
-  urlArquivo,
-  urlBoleto,
   type NotaDetalhe,
 } from '../lib/api'
 import {
@@ -31,6 +35,7 @@ const EVENTO_LABEL: Record<string, string> = {
   recusada: 'Nota recusada pelo gestor',
   enviada_financeiro: 'Enviada ao financeiro',
   desfazer_financeiro: 'Envio ao financeiro desfeito',
+  placa_editada: 'Placa editada',
 }
 
 function labelEvento(tipo: string): string {
@@ -124,6 +129,54 @@ export default function DetalheNota() {
   const [confirmandoFinanceiro, setConfirmandoFinanceiro] = useState(false)
   const [processandoFinanceiro, setProcessandoFinanceiro] = useState(false)
   const [erroFinanceiro, setErroFinanceiro] = useState<string | null>(null)
+
+  // Placa (Etapa A3): edição inline pelo admin
+  const [editandoPlaca, setEditandoPlaca] = useState(false)
+  const [placaEdicao, setPlacaEdicao] = useState('')
+  const [salvandoPlaca, setSalvandoPlaca] = useState(false)
+
+  async function salvarPlaca() {
+    if (!nota) return
+    setSalvandoPlaca(true)
+    try {
+      const atualizada = await atualizarPlacaNota(nota.id, placaEdicao.trim() || null)
+      setNota(atualizada)
+      setEditandoPlaca(false)
+      toast.success(placaEdicao.trim() ? 'Placa salva.' : 'Placa removida.')
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setSalvandoPlaca(false)
+    }
+  }
+
+  // Abre documento/boleto buscando com a sessão (link puro não manda o header
+  // e voltava 401). A janela é criada NO clique pra não cair no bloqueador.
+  function abrirArquivo(caminho: string) {
+    const janela = window.open('', '_blank')
+    abrirArquivoProtegido(caminho, janela).catch((e) =>
+      toast.error((e as Error).message),
+    )
+  }
+
+  async function copiarHash() {
+    if (!nota?.snapshot_hash) return
+    try {
+      await navigator.clipboard.writeText(nota.snapshot_hash)
+      toast.success('Hash copiado!')
+    } catch {
+      // navegador bloqueou o clipboard: o hash fica visível pra copiar na mão
+    }
+  }
+
+  function baixarSnapshot() {
+    if (!nota) return
+    const extensao = nota.snapshot_r2_key?.endsWith('.xml') ? 'xml' : 'pdf'
+    const nome = `nota-${nota.numero ?? nota.id}-original.${extensao}`
+    baixarArquivoProtegido(caminhoSnapshot(nota.id), nome).catch((e) =>
+      toast.error((e as Error).message),
+    )
+  }
 
   async function acaoFinanceiro(acao: 'enviar' | 'desfazer') {
     if (!nota) return
@@ -231,6 +284,11 @@ export default function DetalheNota() {
             <h1 className="mt-3 text-xl font-semibold tracking-tight text-gray-900">
               {nota.emitente_nome}
             </h1>
+            {nota.resumo_ia && (
+              <p className="mt-2 max-w-xl text-sm text-gray-600">
+                ✨ {nota.resumo_ia}
+              </p>
+            )}
           </div>
           <div className="text-right">
             <p className="text-xs uppercase tracking-wide text-gray-400">
@@ -419,6 +477,67 @@ export default function DetalheNota() {
             {nota.natureza_operacao ?? '—'}
           </Campo>
           <Campo rotulo="Gestor responsável">{nota.gestor_nome ?? '—'}</Campo>
+          <div>
+            <dt className="text-xs text-gray-400">Placa do veículo</dt>
+            <dd className="mt-0.5 text-sm text-gray-800">
+              {editandoPlaca ? (
+                <span className="flex flex-wrap items-center gap-2">
+                  <input
+                    value={placaEdicao}
+                    onChange={(e) => setPlacaEdicao(e.target.value.toUpperCase())}
+                    placeholder="ABC1D23"
+                    maxLength={8}
+                    className="campo h-8 w-28 font-mono uppercase"
+                    aria-label="Placa do veículo"
+                  />
+                  <button
+                    type="button"
+                    onClick={salvarPlaca}
+                    disabled={salvandoPlaca}
+                    className="rounded-full bg-gray-900 px-3 py-1 text-xs font-medium text-white transition-colors hover:bg-gray-700 disabled:opacity-50"
+                  >
+                    {salvandoPlaca ? 'Salvando…' : 'Salvar'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditandoPlaca(false)}
+                    disabled={salvandoPlaca}
+                    className="text-xs text-gray-500 hover:underline"
+                  >
+                    Cancelar
+                  </button>
+                </span>
+              ) : (
+                <span className="flex flex-wrap items-center gap-2">
+                  {nota.placa ? (
+                    <span className="font-mono font-medium">{nota.placa}</span>
+                  ) : nota.placa_ausente ? (
+                    <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium text-amber-800">
+                      ⚠ sem placa
+                    </span>
+                  ) : (
+                    '—'
+                  )}
+                  {nota.placa &&
+                    (nota.placa_origem === 'regex' || nota.placa_origem === 'ia') && (
+                      <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700">
+                        extraída automaticamente
+                      </span>
+                    )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPlacaEdicao(nota.placa ?? '')
+                      setEditandoPlaca(true)
+                    }}
+                    className="text-xs font-medium text-blue-600 hover:underline"
+                  >
+                    {nota.placa ? 'Editar' : 'Preencher'}
+                  </button>
+                </span>
+              )}
+            </dd>
+          </div>
           <div className="col-span-2 sm:col-span-3">
             <dt className="text-xs text-gray-400">Chave de acesso</dt>
             <dd className="mt-0.5 break-all font-mono text-sm text-gray-800">
@@ -434,23 +553,21 @@ export default function DetalheNota() {
       <div className="rounded-3xl bg-white p-6 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
         <h2 className="text-sm font-semibold text-gray-900">Arquivos</h2>
         <div className="mt-4 flex flex-wrap items-center gap-3">
-          <a
-            href={urlArquivo(nota.id)}
-            target="_blank"
-            rel="noreferrer"
+          <button
+            type="button"
+            onClick={() => abrirArquivo(caminhoArquivo(nota.id))}
             className="rounded-full bg-gray-900 px-5 py-2 text-sm font-medium text-white transition-colors hover:bg-gray-700"
           >
             Ver documento
-          </a>
+          </button>
           {nota.boleto_r2_key && (
-            <a
-              href={urlBoleto(nota.id)}
-              target="_blank"
-              rel="noreferrer"
+            <button
+              type="button"
+              onClick={() => abrirArquivo(caminhoBoleto(nota.id))}
               className="rounded-full border border-gray-200 bg-white px-5 py-2 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-50"
             >
               Ver boleto
-            </a>
+            </button>
           )}
         </div>
         {nota.boleto_r2_key && (
@@ -464,6 +581,41 @@ export default function DetalheNota() {
             </p>
             <p className="mt-1 text-xs text-gray-400">
               O boleto é um dado interno — o gestor não tem acesso a ele.
+            </p>
+          </div>
+        )}
+        {nota.snapshot_hash && (
+          <div className="mt-4 rounded-2xl bg-gray-50 p-4">
+            <p className="text-xs font-medium uppercase tracking-wide text-gray-400">
+              Snapshot original (prova de auditoria)
+            </p>
+            <p className="mt-2 break-all font-mono text-xs text-gray-700">
+              SHA-256: {nota.snapshot_hash}
+            </p>
+            <div className="mt-3 flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={copiarHash}
+                className="rounded-full border border-gray-200 bg-white px-4 py-1.5 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-100"
+              >
+                Copiar hash
+              </button>
+              <button
+                type="button"
+                onClick={baixarSnapshot}
+                className="rounded-full border border-gray-200 bg-white px-4 py-1.5 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-100"
+              >
+                ⬇ Baixar original
+              </button>
+              {nota.snapshot_criado_em && (
+                <span className="text-xs text-gray-400">
+                  gravado em {dataHoraBr(nota.snapshot_criado_em)}
+                </span>
+              )}
+            </div>
+            <p className="mt-2 text-xs text-gray-400">
+              Cópia imutável do arquivo exatamente como chegou — ninguém apaga
+              nem sobrescreve.
             </p>
           </div>
         )}

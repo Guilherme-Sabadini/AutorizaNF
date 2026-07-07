@@ -10,6 +10,9 @@
         <nCT>777</nCT>
         <dhEmi>2026-06-20T08:30:00-04:00</dhEmi>
       </ide>
+      <compl>
+        <xObs>Coleta agendada. Placa do cavalo: XYZ9B87.</xObs>
+      </compl>
       <emit>
         <CNPJ>22333444000155</CNPJ>
         <xNome>Transportes Mato Grosso LTDA</xNome>
@@ -22,6 +25,11 @@
         <vTPrest>890.10</vTPrest>
         <vRec>890.10</vRec>
       </vPrest>
+      <infCTeNorm>
+        <infCarga>
+          <proPred>PECAS AUTOMOTIVAS</proPred>
+        </infCarga>
+      </infCTeNorm>
     </infCte>
   </CTe>
 </cteProc>

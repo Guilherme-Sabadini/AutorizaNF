@@ -29,8 +29,33 @@ export interface DadosDocumentoAmplo {
 }
 
 export type ResultadoParsePdf =
-  | { ok: true; dados: DadosDocumentoAmplo; avisos: string[] }
+  | {
+      ok: true;
+      dados: DadosDocumentoAmplo;
+      avisos: string[];
+      /**
+       * Texto extraído do PDF (Etapa A) — usado pra busca de placa e como
+       * contexto do resumo de IA. Nunca vai pro cliente nem pro banco.
+       */
+      texto?: string;
+    }
   | { ok: false; erro: string };
+
+/**
+ * Só o texto do PDF (Etapa A) — usado em background pra buscar placa e montar
+ * o resumo de IA de NFS-e (cujo cadastro não re-parseia o arquivo). Devolve
+ * null se o PDF não tiver camada de texto (escaneado) ou não puder ser lido.
+ */
+export async function extrairTextoPdf(bytes: ArrayBuffer): Promise<string | null> {
+  try {
+    const pdf = await getDocumentProxy(new Uint8Array(bytes));
+    const extraido = await extractText(pdf, { mergePages: true });
+    const texto = extraido.text;
+    return texto && texto.trim().length >= 20 ? texto : null;
+  } catch {
+    return null;
+  }
+}
 
 // ---- Helpers de texto ----
 
@@ -322,11 +347,11 @@ export async function analisarPdfFiscal(
   const ehNfse = /NFS-?e|DANFSe|NOTA FISCAL DE SERVI/i.test(texto);
   if (ehNfse) {
     const viaTexto = parseDanfse(texto);
-    if (viaTexto.ok) return viaTexto;
+    if (viaTexto.ok) return { ...viaTexto, texto };
     if (apiKeyAnthropic) {
       const viaIa = await extrairNfseComIa(bytes, apiKeyAnthropic);
       const resultadoIa = viaIa ? resultadoDaIa(viaIa) : null;
-      if (resultadoIa) return resultadoIa;
+      if (resultadoIa?.ok) return { ...resultadoIa, texto };
     }
     return viaTexto; // devolve o erro da leitura por texto → cai no form manual
   }
@@ -335,7 +360,10 @@ export async function analisarPdfFiscal(
   // formato pra qualquer empresa/estado, então esse caminho é confiável por
   // regra fixa, sem IA.
   const pareceDanfe = /CHAVE DE ACESSO/i.test(texto) && /DANFE|NF-?e|CT-?e/i.test(texto);
-  if (pareceDanfe) return parseDanfeNfe(texto);
+  if (pareceDanfe) {
+    const resultado = parseDanfeNfe(texto);
+    return resultado.ok ? { ...resultado, texto } : resultado;
+  }
 
   return {
     ok: false,

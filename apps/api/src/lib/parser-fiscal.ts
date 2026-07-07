@@ -48,6 +48,17 @@ export interface DadosDocumentoFiscal {
   valor: number;
   natureza_operacao: string | null;
   data_emissao: string | null;
+  /**
+   * Descrições dos itens (Etapa A): NF-e = det/prod/xProd (+ infAdProd,
+   * quando houver); CT-e = produto predominante da carga. Usadas no resumo
+   * de IA e na busca de placa — melhor esforço, lista vazia se não houver.
+   */
+  itens_descricoes: string[];
+  /**
+   * Informações complementares (Etapa A): NF-e = infAdic/infCpl (+ infAdFisco);
+   * CT-e = compl/xObs. É onde placa costuma aparecer. null se não houver.
+   */
+  info_complementar: string | null;
 }
 
 export type ResultadoParse =
@@ -104,6 +115,12 @@ function objeto(no: unknown): Record<string, unknown> | null {
   return n && typeof n === 'object' && !Array.isArray(n)
     ? (n as Record<string, unknown>)
     : null;
+}
+
+/** Nó que pode ser único ou repetido (ex.: det da NF-e) sempre como array. */
+function lista(no: unknown): unknown[] {
+  if (no === undefined || no === null) return [];
+  return Array.isArray(no) ? no : [no];
 }
 
 /** "1234.56" -> 123456 centavos (Math.round(parseFloat(v) * 100)). */
@@ -202,6 +219,36 @@ export function parseDocumentoFiscal(xmlTexto: string): ResultadoParse {
   // UF: 2 primeiros dígitos da chave (IBGE); fallback emit/enderEmit/UF; senão null
   const ufEmitente = ufDaChave(chave) ?? texto(objeto(emit?.['enderEmit'])?.['UF']);
 
+  // Itens e informações complementares (Etapa A) — tudo melhor esforço:
+  // ausência vira lista vazia/null, nunca erro.
+  const itensDescricoes: string[] = [];
+  let infoComplementar: string | null = null;
+  if (infNFe) {
+    // NF-e: um <det> por item; a descrição é prod/xProd e o infAdProd (texto
+    // livre por item) costuma trazer placa/observações — vai junto.
+    for (const det of lista(inf['det'])) {
+      const detObj = objeto(det);
+      if (!detObj) continue;
+      const xProd = texto(objeto(detObj['prod'])?.['xProd']);
+      const infAdProd = texto(detObj['infAdProd']);
+      const descricao = [xProd, infAdProd].filter(Boolean).join(' — ');
+      if (descricao) itensDescricoes.push(descricao);
+    }
+    const infAdic = objeto(inf['infAdic']);
+    const partes = [texto(infAdic?.['infCpl']), texto(infAdic?.['infAdFisco'])].filter(
+      (p): p is string => p !== null
+    );
+    infoComplementar = partes.length > 0 ? partes.join('\n') : null;
+  } else {
+    // CT-e: não tem itens; o análogo é o produto predominante da carga, e as
+    // observações livres ficam em compl/xObs.
+    const proPred = texto(
+      objeto(objeto(inf['infCTeNorm'])?.['infCarga'])?.['proPred']
+    );
+    if (proPred) itensDescricoes.push(proPred);
+    infoComplementar = texto(objeto(inf['compl'])?.['xObs']);
+  }
+
   const dados: DadosDocumentoFiscal = {
     tipo,
     chave_acesso: chave,
@@ -213,6 +260,8 @@ export function parseDocumentoFiscal(xmlTexto: string): ResultadoParse {
     valor,
     natureza_operacao: texto(ide?.['natOp']),
     data_emissao: texto(ide?.['dhEmi']),
+    itens_descricoes: itensDescricoes,
+    info_complementar: infoComplementar,
   };
 
   return { ok: true, dados, avisos };

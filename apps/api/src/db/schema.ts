@@ -84,6 +84,20 @@ export const notas = sqliteTable(
     recorrencia: text('recorrencia'),
     // Categoria da conta: energia | aluguel | seguro | gnre | outros (null = nota comum)
     categoria: text('categoria'),
+    // Snapshot imutável (Etapa A): SHA-256 dos bytes originais (hex) + cópia
+    // write-once no R2 em snapshots/{ano}/{nota_id}/original.{ext}. Nulos em
+    // notas de antes da migration 0005.
+    snapshotHash: text('snapshot_hash'),
+    snapshotR2Key: text('snapshot_r2_key'),
+    snapshotCriadoEm: text('snapshot_criado_em'),
+    // Frase curta gerada por IA em background (Etapa A); null = usar fallback
+    resumoIa: text('resumo_ia'),
+    // Placa canônica (maiúscula, sem hífen): ABC1234 ou ABC1D23
+    placa: text('placa'),
+    // De onde a placa veio: 'regex' | 'ia' | 'manual' (null = sem placa)
+    placaOrigem: text('placa_origem', { enum: ['regex', 'ia', 'manual'] }),
+    // 1 = nota sem placa roteada pra gestor de manutenção (aviso, não bloqueio)
+    placaAusente: integer('placa_ausente').notNull().default(0),
     criadaEm: text('criada_em')
       .notNull()
       .default(sql`(datetime('now'))`),
@@ -96,6 +110,7 @@ export const notas = sqliteTable(
     index('idx_notas_chave').on(tabela.chaveAcesso),
     index('idx_notas_boleto_venc').on(tabela.boletoVencimento),
     index('idx_notas_recorrente').on(tabela.recorrente),
+    index('idx_notas_emitente_cnpj').on(tabela.emitenteCnpj),
   ]
 );
 

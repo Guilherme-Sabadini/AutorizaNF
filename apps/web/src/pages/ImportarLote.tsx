@@ -36,6 +36,8 @@ interface ItemImport {
   dados: DadosAnalise | null
   gestorId: string
   mensagem: string | null
+  /** Placa achada por regex na análise (Etapa A) — null = não achou */
+  placa: string | null
 }
 
 function extensao(nome: string): string {
@@ -105,6 +107,7 @@ export default function ImportarLote() {
         dados: resultado.dados,
         gestorId: resultado.gestor_sugerido_id ?? '',
         status: resultado.duplicada ? 'duplicada' : 'pronta',
+        placa: resultado.placa,
         mensagem: resultado.duplicada
           ? 'Esta nota já foi cadastrada antes.'
           : resultado.avisos[0] ?? null,
@@ -129,17 +132,17 @@ export default function ImportarLote() {
       if (ext !== 'xml' && ext !== 'pdf') {
         novos.push({
           id, nomeArquivo: file.name, file, status: 'erro', dados: null,
-          gestorId: '', mensagem: 'Formato não aceito (só XML ou PDF).',
+          gestorId: '', mensagem: 'Formato não aceito (só XML ou PDF).', placa: null,
         })
       } else if (file.size > TAMANHO_MAX) {
         novos.push({
           id, nomeArquivo: file.name, file, status: 'erro', dados: null,
-          gestorId: '', mensagem: 'Arquivo maior que 10 MB.',
+          gestorId: '', mensagem: 'Arquivo maior que 10 MB.', placa: null,
         })
       } else {
         novos.push({
           id, nomeArquivo: file.name, file, status: 'analisando', dados: null,
-          gestorId: '', mensagem: null,
+          gestorId: '', mensagem: null, placa: null,
         })
       }
     }
@@ -290,10 +293,13 @@ export default function ImportarLote() {
             {itens.map((item) => {
               const info = STATUS_INFO[item.status]
               const editavel = item.status === 'pronta' || item.status === 'duplicada'
+              const destinatario = gestores.find((g) => g.id === item.gestorId)
+              const semPlaca =
+                editavel && !item.placa && destinatario?.tipo === 'manutencao'
               return (
                 <div key={item.id} className="flex flex-wrap items-center gap-3 p-4 sm:flex-nowrap">
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       {item.dados && (
                         <span className="shrink-0 rounded-full bg-blue-100 px-2 py-0.5 text-xs font-medium text-blue-700">
                           {TIPO_LABEL[item.dados.tipo]}
@@ -302,6 +308,16 @@ export default function ImportarLote() {
                       <p className="truncate text-sm font-medium text-gray-900">
                         {item.dados?.emitente_nome ?? item.nomeArquivo}
                       </p>
+                      {item.placa && (
+                        <span className="shrink-0 rounded-full bg-gray-100 px-2 py-0.5 font-mono text-xs font-medium text-gray-700">
+                          🚚 {item.placa}
+                        </span>
+                      )}
+                      {semPlaca && (
+                        <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800">
+                          ⚠ sem placa
+                        </span>
+                      )}
                     </div>
                     <p className="mt-0.5 truncate text-xs text-gray-500">
                       {item.dados ? (

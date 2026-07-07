@@ -3,7 +3,9 @@
 // Sempre com parâmetros vinculados (bind) — nunca interpolar valores em SQL.
 import { Hono } from 'hono';
 import { parseDocumentoFiscal, type DadosDocumentoFiscal } from '../lib/parser-fiscal';
-import { analisarPdfFiscal, type DadosDocumentoAmplo } from '../lib/parser-pdf';
+import { analisarPdfFiscal, extrairTextoPdf, type DadosDocumentoAmplo } from '../lib/parser-pdf';
+import { extrairPlacaDeTextos, normalizarPlaca } from '../lib/placa';
+import { gerarResumoNota } from '../lib/ia-resumo';
 import { gerarToken, hashToken, VALIDADE_TOKEN_MS } from '../lib/tokens';
 import { montarLinkWhatsApp, montarLinkWhatsAppLote } from '../lib/notificacao';
 
@@ -68,6 +70,14 @@ type LinhaNota = {
   recorrente: number;
   recorrencia: string | null;
   categoria: string | null;
+  // Etapa A: snapshot imutável + resumo de IA + placa
+  snapshot_hash: string | null;
+  snapshot_r2_key: string | null;
+  snapshot_criado_em: string | null;
+  resumo_ia: string | null;
+  placa: string | null;
+  placa_origem: string | null;
+  placa_ausente: number;
   criada_em: string;
   atualizada_em: string;
 };
@@ -89,6 +99,8 @@ function paraResumo(nota: LinhaNota) {
     gestor_id: nota.gestor_id,
     gestor_nome: nota.gestor_nome,
     boleto_vencimento: nota.boleto_vencimento,
+    placa: nota.placa,
+    placa_ausente: nota.placa_ausente === 1,
   };
 }
 
@@ -166,6 +178,11 @@ async function montarNotaDetalhe(db: D1Database, id: string) {
     recorrente: nota.recorrente === 1,
     recorrencia: nota.recorrencia,
     categoria: nota.categoria,
+    snapshot_hash: nota.snapshot_hash,
+    snapshot_r2_key: nota.snapshot_r2_key,
+    snapshot_criado_em: nota.snapshot_criado_em,
+    resumo_ia: nota.resumo_ia,
+    placa_origem: nota.placa_origem,
     atualizada_em: nota.atualizada_em,
     eventos: eventos.map((evento) => ({
       id: evento.id,
@@ -241,6 +258,135 @@ async function memorizarFornecedor(
     .run();
 }
 
+// ---- Enriquecimento em background (Etapa A: resumo de IA + placa) ----
+
+/** SHA-256 dos bytes em hex minúsculo — sempre calculado NO SERVIDOR. */
+async function sha256Hex(bytes: ArrayBuffer): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * Mediana do valor das notas já DECIDIDAS deste fornecedor (autorizada,
+ * recusada ou enviada ao financeiro). Só vale com 3+ notas — abaixo disso o
+ * resumo de IA não compara com o padrão.
+ */
+async function medianaDoFornecedor(
+  db: D1Database,
+  cnpj: string | null,
+  excluirNotaId: string
+): Promise<{ mediana: number | null; quantidade: number }> {
+  const limpo = soDigitosCnpj(cnpj);
+  if (!limpo) return { mediana: null, quantidade: 0 };
+  const { results } = await db
+    .prepare(
+      `SELECT valor FROM notas
+       WHERE emitente_cnpj = ? AND id != ? AND valor IS NOT NULL
+         AND status IN ('autorizada', 'recusada', 'enviada_financeiro')
+       ORDER BY valor ASC`
+    )
+    .bind(limpo, excluirNotaId)
+    .all<{ valor: number }>();
+  const quantidade = results.length;
+  if (quantidade < 3) return { mediana: null, quantidade };
+  const meio = Math.floor(quantidade / 2);
+  const mediana =
+    quantidade % 2 === 1
+      ? results[meio].valor
+      : Math.round((results[meio - 1].valor + results[meio].valor) / 2);
+  return { mediana, quantidade };
+}
+
+// Contexto que o cadastro entrega pro enriquecimento (roda DEPOIS da resposta)
+type ContextoEnriquecimento = {
+  tipo: 'nfe' | 'cte' | 'nfse';
+  emitenteNome: string;
+  emitenteCnpj: string | null;
+  valor: number;
+  naturezaOperacao: string | null;
+  dataEmissao: string | null;
+  gestorEhManutencao: boolean;
+  /** true = o cadastro já achou a placa por regex (não procurar de novo) */
+  placaJaEncontrada: boolean;
+  itensDescricoes: string[];
+  infoComplementar: string | null;
+  /** Texto do documento já extraído no cadastro (PDF de NF-e/CT-e) */
+  textoDocumento: string | null;
+  /** Bytes do PDF pra extrair texto em background (NFS-e, que não re-parseia) */
+  bytesPdf: ArrayBuffer | null;
+};
+
+/**
+ * Roda em background via ctx.waitUntil DEPOIS da resposta do cadastro:
+ * 1) NFS-e: extrai o texto do PDF e tenta a placa por regex;
+ * 2) gera o resumo de IA (com mediana histórica quando há 3+ notas decididas)
+ *    e, se a regex não achou placa, pede à IA que procure na MESMA chamada;
+ * 3) grava resumo_ia e placa com UPDATEs condicionais (IS NULL) pra nunca
+ *    sobrescrever uma edição manual feita nesse meio-tempo.
+ * Falha aqui NUNCA afeta a nota — só loga.
+ */
+async function enriquecerNotaEmBackground(
+  env: Bindings,
+  notaId: string,
+  ctx: ContextoEnriquecimento
+): Promise<void> {
+  try {
+    let textoDocumento = ctx.textoDocumento;
+    if (!textoDocumento && ctx.bytesPdf) {
+      textoDocumento = await extrairTextoPdf(ctx.bytesPdf);
+    }
+
+    // Placa por regex sobre o que o cadastro ainda não tinha (texto de NFS-e)
+    let placa: string | null = null;
+    let placaOrigem: 'regex' | 'ia' | null = null;
+    if (!ctx.placaJaEncontrada) {
+      placa = extrairPlacaDeTextos([...ctx.itensDescricoes, ctx.infoComplementar, textoDocumento]);
+      if (placa) placaOrigem = 'regex';
+    }
+
+    const { mediana, quantidade } = await medianaDoFornecedor(env.DB, ctx.emitenteCnpj, notaId);
+
+    if (env.ANTHROPIC_API_KEY) {
+      const resultado = await gerarResumoNota(
+        {
+          tipo: ctx.tipo,
+          emitente_nome: ctx.emitenteNome,
+          valor: ctx.valor,
+          natureza_operacao: ctx.naturezaOperacao,
+          data_emissao: ctx.dataEmissao,
+          itens_descricoes: ctx.itensDescricoes,
+          info_complementar: ctx.infoComplementar,
+          texto_documento: textoDocumento,
+          mediana_centavos: mediana,
+          notas_no_historico: quantidade,
+          buscar_placa: !ctx.placaJaEncontrada && placa === null,
+        },
+        env.ANTHROPIC_API_KEY
+      );
+      if (resultado?.resumo) {
+        await env.DB.prepare(`UPDATE notas SET resumo_ia = ? WHERE id = ? AND resumo_ia IS NULL`)
+          .bind(resultado.resumo, notaId)
+          .run();
+      }
+      if (!placa && resultado?.placa) {
+        placa = resultado.placa;
+        placaOrigem = 'ia';
+      }
+    }
+
+    if (placa && placaOrigem) {
+      await env.DB.prepare(
+        `UPDATE notas SET placa = ?, placa_origem = ?, placa_ausente = 0, atualizada_em = ?
+         WHERE id = ? AND placa IS NULL`
+      )
+        .bind(placa, placaOrigem, new Date().toISOString(), notaId)
+        .run();
+    }
+  } catch (erro) {
+    console.error('Enriquecimento em background falhou (ignorado):', erro);
+  }
+}
+
 // ---- Rotas ----
 
 // POST /api/notas/analisar — parse do XML (NF-e/CT-e) ou leitura automática
@@ -266,6 +412,9 @@ notasRouter.post('/analisar', async (c) => {
 
   let dados: DadosDocumentoFiscal | DadosDocumentoAmplo;
   let avisos: string[];
+  // Placa achada por regex (Etapa A3) — só um adiantamento pro admin ver na
+  // revisão; quem manda é o re-parse do cadastro (o cliente não é confiável).
+  let placa: string | null = null;
 
   if (ehXml(arquivo)) {
     const resultado = parseDocumentoFiscal(await arquivo.text());
@@ -274,6 +423,10 @@ notasRouter.post('/analisar', async (c) => {
     }
     dados = resultado.dados;
     avisos = [...resultado.avisos];
+    placa = extrairPlacaDeTextos([
+      ...resultado.dados.itens_descricoes,
+      resultado.dados.info_complementar,
+    ]);
   } else if (ehPdf(arquivo)) {
     const resultado = await analisarPdfFiscal(await arquivo.arrayBuffer(), c.env.ANTHROPIC_API_KEY);
     if (!resultado.ok) {
@@ -281,6 +434,7 @@ notasRouter.post('/analisar', async (c) => {
     }
     dados = resultado.dados;
     avisos = [...resultado.avisos];
+    placa = extrairPlacaDeTextos([resultado.texto]);
   } else {
     return c.json(
       { ok: false, erro: 'Para análise automática, envie o XML ou o PDF da nota.' },
@@ -321,6 +475,7 @@ notasRouter.post('/analisar', async (c) => {
     duplicada,
     gestor_sugerido_id: gestorSugeridoId,
     origem_sugestao: origemSugestao,
+    placa,
   });
 });
 
@@ -388,12 +543,14 @@ notasRouter.post('/', async (c) => {
     return c.json({ ok: false, erro: 'Informe o gestor responsável (gestor_id).' }, 400);
   }
   const gestorId = gestorIdBruto.trim();
-  const gestor = await c.env.DB.prepare('SELECT id FROM gestores WHERE id = ?')
+  const gestor = await c.env.DB.prepare('SELECT id, tipo FROM gestores WHERE id = ?')
     .bind(gestorId)
-    .first();
+    .first<{ id: string; tipo: string }>();
   if (!gestor) {
     return c.json({ ok: false, erro: 'Gestor não encontrado.' }, 400);
   }
+  // Nota de manutenção (Norte/Sul) sem placa ganha o aviso "falta a placa"
+  const gestorEhManutencao = gestor.tipo === 'manutencao';
 
   // --- metadados do boleto (opcionais) ---
   let boletoVencimento: string | null = null;
@@ -460,6 +617,9 @@ notasRouter.post('/', async (c) => {
     if (typeof cat === 'string' && CATEGORIAS.includes(cat)) categoria = cat;
   }
 
+  // --- bytes originais: lidos UMA vez e reusados em parse, hash, R2 e IA ---
+  const bytesArquivo = await arquivo.arrayBuffer();
+
   // --- monta os campos da nota conforme o tipo ---
   let tipo: 'nfe' | 'cte' | 'nfse';
   let chaveAcesso: string | null = null;
@@ -471,6 +631,10 @@ notasRouter.post('/', async (c) => {
   let valor: number;
   let naturezaOperacao: string | null = null;
   let dataEmissao: string | null = null;
+  // Matéria-prima da placa e do resumo de IA (Etapa A), conforme a origem
+  let itensDescricoes: string[] = [];
+  let infoComplementar: string | null = null;
+  let textoDocumento: string | null = null;
 
   if (tipoInformado === 'nfe' || tipoInformado === 'cte') {
     // NF-e/CT-e: o servidor RE-PARSEIA o arquivo (XML ou PDF/DANFE) e usa os
@@ -479,13 +643,15 @@ notasRouter.post('/', async (c) => {
     // (o PDF é melhor esforço; o XML nunca precisa desse ajuste).
     let dados: DadosDocumentoFiscal | DadosDocumentoAmplo;
     if (ehXml(arquivo)) {
-      const resultado = parseDocumentoFiscal(await arquivo.text());
+      const resultado = parseDocumentoFiscal(new TextDecoder().decode(bytesArquivo));
       if (!resultado.ok) {
         return c.json({ ok: false, erro: resultado.erro }, 400);
       }
       dados = resultado.dados;
+      itensDescricoes = resultado.dados.itens_descricoes;
+      infoComplementar = resultado.dados.info_complementar;
     } else if (ehPdf(arquivo)) {
-      const resultado = await analisarPdfFiscal(await arquivo.arrayBuffer(), c.env.ANTHROPIC_API_KEY);
+      const resultado = await analisarPdfFiscal(bytesArquivo, c.env.ANTHROPIC_API_KEY);
       if (!resultado.ok) {
         return c.json({ ok: false, erro: resultado.erro }, 400);
       }
@@ -496,6 +662,7 @@ notasRouter.post('/', async (c) => {
         );
       }
       dados = resultado.dados;
+      textoDocumento = resultado.texto ?? null;
     } else {
       return c.json({ ok: false, erro: 'Para NF-e/CT-e, envie o XML ou o PDF (DANFE) do documento.' }, 400);
     }
@@ -555,7 +722,19 @@ notasRouter.post('/', async (c) => {
     numero = textoOuNull(dadosJson.numero);
     serie = textoOuNull(dadosJson.serie);
     dataEmissao = textoOuNull(dadosJson.data_emissao);
+
+    // NFS-e em XML (raro): o próprio texto serve pra busca de placa/resumo.
+    // NFS-e em PDF: o texto é extraído em background (o cadastro não re-parseia).
+    if (ehXml(arquivo)) {
+      textoDocumento = new TextDecoder().decode(bytesArquivo);
+    }
   }
+
+  // --- placa por regex (Etapa A3): itens + infCpl do XML, ou texto do PDF ---
+  const placa = extrairPlacaDeTextos([...itensDescricoes, infoComplementar, textoDocumento]);
+  const placaOrigem = placa ? 'regex' : null;
+  // Provisório quando ainda falta texto/IA (NFS-e): o background limpa se achar
+  const placaAusente = placa === null && gestorEhManutencao ? 1 : 0;
 
   // --- grava arquivos no R2 ---
   const id = crypto.randomUUID();
@@ -564,9 +743,21 @@ notasRouter.post('/', async (c) => {
   const extensaoArquivo = ehXml(arquivo) ? 'xml' : 'pdf';
   const contentTypeArquivo = extensaoArquivo === 'xml' ? 'application/xml' : 'application/pdf';
   const arquivoKey = `notas/${id}/documento.${extensaoArquivo}`;
-  await c.env.STORAGE.put(arquivoKey, await arquivo.arrayBuffer(), {
+  await c.env.STORAGE.put(arquivoKey, bytesArquivo, {
     httpMetadata: { contentType: contentTypeArquivo },
   });
+
+  // --- snapshot imutável (Etapa A1): SHA-256 no servidor + cópia write-once ---
+  // Chave por ano/nota; se já existir (impossível com UUID novo, mas é a regra
+  // do prefixo), NÃO regrava. Nenhuma rota apaga ou sobrescreve snapshots/*.
+  const snapshotHash = await sha256Hex(bytesArquivo);
+  const snapshotKey = `snapshots/${agora.slice(0, 4)}/${id}/original.${extensaoArquivo}`;
+  const snapshotExistente = await c.env.STORAGE.head(snapshotKey);
+  if (!snapshotExistente) {
+    await c.env.STORAGE.put(snapshotKey, bytesArquivo, {
+      httpMetadata: { contentType: contentTypeArquivo },
+    });
+  }
 
   let boletoKey: string | null = null;
   if (boleto) {
@@ -583,8 +774,9 @@ notasRouter.post('/', async (c) => {
          id, tipo, chave_acesso, numero, serie, emitente_nome, emitente_cnpj, uf_emitente,
          valor, natureza_operacao, data_emissao, arquivo_r2_key, boleto_r2_key,
          boleto_vencimento, boleto_valor, gestor_id, recorrente, recorrencia, categoria,
+         snapshot_hash, snapshot_r2_key, snapshot_criado_em, placa, placa_origem, placa_ausente,
          status, criada_em, atualizada_em
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'recebida', ?, ?)`
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'recebida', ?, ?)`
     )
       .bind(
         id,
@@ -606,6 +798,12 @@ notasRouter.post('/', async (c) => {
         recorrente,
         recorrencia,
         categoria,
+        snapshotHash,
+        snapshotKey,
+        agora,
+        placa,
+        placaOrigem,
+        placaAusente,
         agora,
         agora
       )
@@ -613,9 +811,12 @@ notasRouter.post('/', async (c) => {
   } catch (erro) {
     // Corrida rara: outra requisição cadastrou a mesma chave entre o SELECT e o INSERT.
     // Limpa os arquivos órfãos do R2 e responde como duplicada.
+    // O snapshot também sai: write-once vale pra snapshot de nota que EXISTE —
+    // aqui a nota nunca chegou a ser criada (e a duplicata tem o snapshot dela).
     const mensagem = erro instanceof Error ? erro.message : String(erro);
     if (mensagem.includes('UNIQUE')) {
       await c.env.STORAGE.delete(arquivoKey);
+      await c.env.STORAGE.delete(snapshotKey);
       if (boletoKey) await c.env.STORAGE.delete(boletoKey);
       return c.json({ ok: false, erro: 'Esta nota já foi cadastrada' }, 409);
     }
@@ -643,6 +844,30 @@ notasRouter.post('/', async (c) => {
     await memorizarFornecedor(c.env.DB, emitenteCnpj, emitenteNome, gestorId);
   } catch (erro) {
     console.error('Falha ao memorizar fornecedor (ignorada):', erro);
+  }
+
+  // Resumo de IA + placa (Etapa A): em background, DEPOIS da resposta — a
+  // importação em lote não espera a IA. Enquanto não existe, o frontend usa
+  // o fallback "{Emitente} — R$ {valor}".
+  const enriquecimento = enriquecerNotaEmBackground(c.env, id, {
+    tipo,
+    emitenteNome,
+    emitenteCnpj,
+    valor,
+    naturezaOperacao,
+    dataEmissao,
+    gestorEhManutencao,
+    placaJaEncontrada: placa !== null,
+    itensDescricoes,
+    infoComplementar,
+    textoDocumento,
+    bytesPdf: tipo === 'nfse' && ehPdf(arquivo) ? bytesArquivo : null,
+  });
+  try {
+    c.executionCtx.waitUntil(enriquecimento);
+  } catch {
+    // Ambiente sem waitUntil (teste local fora do Workers): roda solto mesmo
+    void enriquecimento;
   }
 
   const nota = await montarNotaDetalhe(c.env.DB, id);
@@ -683,7 +908,8 @@ notasRouter.get('/', async (c) => {
   const { results } = await c.env.DB.prepare(
     `SELECT n.id, n.tipo, n.numero, n.serie, n.emitente_nome, n.emitente_cnpj,
             n.uf_emitente, n.valor, n.status, n.data_emissao, n.criada_em,
-            n.gestor_id, g.nome AS gestor_nome, n.boleto_vencimento
+            n.gestor_id, g.nome AS gestor_nome, n.boleto_vencimento,
+            n.placa, n.placa_ausente
      FROM notas n
      LEFT JOIN gestores g ON g.id = n.gestor_id
      ${where}
@@ -895,6 +1121,69 @@ notasRouter.get('/:id', async (c) => {
     return c.json({ ok: false, erro: 'Nota não encontrada' }, 404);
   }
   return c.json({ ok: true, nota });
+});
+
+// PUT /api/notas/:id/placa — o admin corrige/preenche/remove a placa.
+// { placa: "ABC1D23" } grava; { placa: null } (ou "") remove. Tudo auditado.
+notasRouter.put('/:id/placa', async (c) => {
+  const id = c.req.param('id');
+
+  let corpo: { placa?: unknown };
+  try {
+    corpo = await c.req.json();
+  } catch {
+    return c.json({ ok: false, erro: 'Envie os dados em JSON.' }, 400);
+  }
+
+  const bruto = corpo.placa;
+  let placa: string | null = null;
+  if (bruto !== null && bruto !== undefined && bruto !== '') {
+    if (typeof bruto !== 'string') {
+      return c.json({ ok: false, erro: 'Placa inválida — envie um texto.' }, 400);
+    }
+    placa = normalizarPlaca(bruto);
+    if (!placa) {
+      return c.json(
+        { ok: false, erro: 'Placa inválida — use o formato ABC1234 ou ABC1D23.' },
+        400
+      );
+    }
+  }
+
+  const nota = await c.env.DB.prepare(
+    `SELECT n.placa, g.tipo AS gestor_tipo
+     FROM notas n
+     LEFT JOIN gestores g ON g.id = n.gestor_id
+     WHERE n.id = ?`
+  )
+    .bind(id)
+    .first<{ placa: string | null; gestor_tipo: string | null }>();
+  if (!nota) {
+    return c.json({ ok: false, erro: 'Nota não encontrada' }, 404);
+  }
+
+  const agora = new Date().toISOString();
+  // Removeu a placa de nota de manutenção → volta o aviso "falta a placa"
+  const placaAusente = placa === null && nota.gestor_tipo === 'manutencao' ? 1 : 0;
+
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `UPDATE notas SET placa = ?, placa_origem = ?, placa_ausente = ?, atualizada_em = ? WHERE id = ?`
+    ).bind(placa, placa ? 'manual' : null, placaAusente, agora, id),
+    c.env.DB.prepare(
+      `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+       VALUES (?, ?, 'placa_editada', ?, ?, ?, ?)`
+    ).bind(
+      crypto.randomUUID(),
+      id,
+      JSON.stringify({ antes: nota.placa, depois: placa, origem: 'admin' }),
+      c.req.header('cf-connecting-ip') ?? null,
+      c.req.header('user-agent') ?? null,
+      agora
+    ),
+  ]);
+
+  return c.json({ ok: true, nota: await montarNotaDetalhe(c.env.DB, id) });
 });
 
 // POST /api/notas/:id/enviar-whatsapp — gera o magic link (invalidando os
@@ -1137,11 +1426,12 @@ notasRouter.post('/enviar-lote', async (c) => {
   return c.json({ ok: true, enviados, ignorados });
 });
 
-// Serve um objeto do R2 inline (documento ou boleto da nota)
+// Serve um objeto do R2 (documento, boleto ou snapshot da nota)
 async function responderArquivoR2(
   env: Bindings,
   notaId: string,
-  coluna: 'arquivo_r2_key' | 'boleto_r2_key'
+  coluna: 'arquivo_r2_key' | 'boleto_r2_key' | 'snapshot_r2_key',
+  disposicao: 'inline' | 'attachment' = 'inline'
 ): Promise<Response | null> {
   // "coluna" vem de um union literal fixo do código, nunca do usuário
   const linha = await env.DB.prepare(`SELECT ${coluna} AS chave FROM notas WHERE id = ?`)
@@ -1161,7 +1451,7 @@ async function responderArquivoR2(
     status: 200,
     headers: {
       'Content-Type': contentType,
-      'Content-Disposition': `inline; filename="${nomeArquivo}"`,
+      'Content-Disposition': `${disposicao}; filename="${nomeArquivo}"`,
     },
   });
 }
@@ -1176,6 +1466,18 @@ notasRouter.get('/:id/arquivo', async (c) => {
 notasRouter.get('/:id/boleto', async (c) => {
   const resposta = await responderArquivoR2(c.env, c.req.param('id'), 'boleto_r2_key');
   return resposta ?? c.json({ ok: false, erro: 'Boleto não encontrado' }, 404);
+});
+
+// GET /api/notas/:id/snapshot — baixa o SNAPSHOT original (prova de auditoria,
+// Etapa A1). Só leitura — não existe rota de deleção/sobrescrita de snapshots.
+notasRouter.get('/:id/snapshot', async (c) => {
+  const resposta = await responderArquivoR2(
+    c.env,
+    c.req.param('id'),
+    'snapshot_r2_key',
+    'attachment'
+  );
+  return resposta ?? c.json({ ok: false, erro: 'Snapshot não encontrado' }, 404);
 });
 
 export default notasRouter;

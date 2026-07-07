@@ -77,11 +77,25 @@ const xmlNfe = `<?xml version="1.0" encoding="UTF-8"?>
           <UF>SC</UF>
         </enderEmit>
       </emit>
+      <det nItem="1">
+        <prod>
+          <xProd>Pneu 295/80 R22.5 liso</xProd>
+        </prod>
+        <infAdProd>Aplicado no veiculo placa ABC-1234</infAdProd>
+      </det>
+      <det nItem="2">
+        <prod>
+          <xProd>Alinhamento e balanceamento</xProd>
+        </prod>
+      </det>
       <total>
         <ICMSTot>
           <vNF>1234.56</vNF>
         </ICMSTot>
       </total>
+      <infAdic>
+        <infCpl>Pagamento em 28 dias. Veiculo BRA2E19 atendido no patio.</infCpl>
+      </infAdic>
     </infNFe>
   </NFe>
 </nfeProc>
@@ -99,6 +113,9 @@ const xmlCte = `<?xml version="1.0" encoding="UTF-8"?>
         <nCT>777</nCT>
         <dhEmi>2026-06-20T08:30:00-04:00</dhEmi>
       </ide>
+      <compl>
+        <xObs>Coleta agendada. Placa do cavalo: XYZ9B87.</xObs>
+      </compl>
       <emit>
         <CNPJ>22333444000155</CNPJ>
         <xNome>Transportes Mato Grosso LTDA</xNome>
@@ -111,6 +128,11 @@ const xmlCte = `<?xml version="1.0" encoding="UTF-8"?>
         <vTPrest>890.10</vTPrest>
         <vRec>890.10</vRec>
       </vPrest>
+      <infCTeNorm>
+        <infCarga>
+          <proPred>PECAS AUTOMOTIVAS</proPred>
+        </infCarga>
+      </infCTeNorm>
     </infCte>
   </CTe>
 </cteProc>

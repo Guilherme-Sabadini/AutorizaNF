@@ -1,0 +1,50 @@
+// Extração e normalização de placas de veículo brasileiras (Etapa A3).
+// Autocontido — não depende de nada do projeto.
+//
+// Formatos aceitos: antigo AAA-9999 / AAA9999 e Mercosul AAA9A99, sempre
+// case-insensitive. Formato CANÔNICO de armazenamento: maiúsculas, sem hífen,
+// 7 caracteres. A extração é MELHOR ESFORÇO (o admin pode editar depois) —
+// e sugestão vinda de IA só entra se bater com o formato canônico.
+
+/** Placa já no formato canônico: ABC1234 (antigo) ou ABC1D23 (Mercosul). */
+const REGEX_CANONICO = /^[A-Z]{3}(?:\d{4}|\d[A-Z]\d{2})$/;
+
+// Para achar placa dentro de texto corrido: antigo com ou sem hífen
+// ("ABC-1234", "ABC1234"); Mercosul sempre colado (ABC1D23). Espaço como
+// separador NÃO é aceito de propósito — "JUN 2026" numa data por extenso
+// viraria placa. Bordas evitam capturar pedaço de código maior (ex.: chave
+// de acesso, número de peça).
+const REGEX_NO_TEXTO = /(?<![A-Za-z0-9])([A-Za-z]{3})-?(\d{4})(?![A-Za-z0-9])|(?<![A-Za-z0-9])([A-Za-z]{3})(\d)([A-Za-z])(\d{2})(?![A-Za-z0-9])/g;
+
+/**
+ * Normaliza uma placa vinda de qualquer fonte (IA, digitação, regex) pro
+ * formato canônico. Devolve null se não for uma placa válida.
+ */
+export function normalizarPlaca(bruto: string | null | undefined): string | null {
+  if (typeof bruto !== 'string') return null;
+  const limpa = bruto.toUpperCase().replace(/[\s-]/g, '');
+  return REGEX_CANONICO.test(limpa) ? limpa : null;
+}
+
+/**
+ * Procura a primeira placa num texto livre (descrição de itens, infCpl,
+ * texto extraído de PDF). Devolve a placa canônica ou null.
+ */
+export function extrairPlacaDeTexto(texto: string | null | undefined): string | null {
+  if (!texto) return null;
+  for (const m of texto.matchAll(REGEX_NO_TEXTO)) {
+    const candidata = m[1] !== undefined ? `${m[1]}${m[2]}` : `${m[3]}${m[4]}${m[5]}${m[6]}`;
+    const canonica = normalizarPlaca(candidata);
+    if (canonica) return canonica;
+  }
+  return null;
+}
+
+/** Mesma busca, sobre vários textos (na ordem) — devolve a primeira que achar. */
+export function extrairPlacaDeTextos(textos: Array<string | null | undefined>): string | null {
+  for (const texto of textos) {
+    const placa = extrairPlacaDeTexto(texto);
+    if (placa) return placa;
+  }
+  return null;
+}

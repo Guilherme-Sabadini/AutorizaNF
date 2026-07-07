@@ -4,6 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseDocumentoFiscal, validarDvChave, ufDaChave } from '../src/lib/parser-fiscal.ts';
+import { normalizarPlaca, extrairPlacaDeTexto, extrairPlacaDeTextos } from '../src/lib/placa.ts';
 
 const pastaFixtures = join(import.meta.dirname, '..', 'fixtures');
 
@@ -56,6 +57,29 @@ if (rNfe.ok) {
     String(d.data_emissao)
   );
   verificar('NF-e: ufDaChave devolve SC', ufDaChave(d.chave_acesso) === 'SC');
+
+  // Etapa A: itens, infCpl e placa
+  verificar('NF-e: 2 itens extraídos', d.itens_descricoes.length === 2, String(d.itens_descricoes.length));
+  verificar(
+    'NF-e: item 1 traz xProd + infAdProd',
+    d.itens_descricoes[0] === 'Pneu 295/80 R22.5 liso — Aplicado no veiculo placa ABC-1234',
+    d.itens_descricoes[0]
+  );
+  verificar(
+    'NF-e: item 2 só xProd',
+    d.itens_descricoes[1] === 'Alinhamento e balanceamento',
+    d.itens_descricoes[1]
+  );
+  verificar(
+    'NF-e: infCpl extraído',
+    d.info_complementar !== null && d.info_complementar.includes('BRA2E19'),
+    String(d.info_complementar)
+  );
+  verificar(
+    'NF-e: placa dos itens (formato antigo com hífen)',
+    extrairPlacaDeTextos([...d.itens_descricoes, d.info_complementar]) === 'ABC1234',
+    String(extrairPlacaDeTextos([...d.itens_descricoes, d.info_complementar]))
+  );
 }
 
 // ---------- Caso 2: CT-e válido ----------
@@ -78,7 +102,55 @@ if (rCte.ok) {
   verificar('CT-e: UF do emitente MT', d.uf_emitente === 'MT', String(d.uf_emitente));
   verificar('CT-e: número 777', d.numero === '777', String(d.numero));
   verificar('CT-e: ufDaChave devolve MT', ufDaChave(d.chave_acesso) === 'MT');
+
+  // Etapa A: produto predominante, xObs e placa Mercosul
+  verificar(
+    'CT-e: produto predominante vira item',
+    d.itens_descricoes.length === 1 && d.itens_descricoes[0] === 'PECAS AUTOMOTIVAS',
+    d.itens_descricoes.join('; ')
+  );
+  verificar(
+    'CT-e: xObs extraído',
+    d.info_complementar !== null && d.info_complementar.includes('XYZ9B87'),
+    String(d.info_complementar)
+  );
+  verificar(
+    'CT-e: placa Mercosul do xObs',
+    extrairPlacaDeTexto(d.info_complementar) === 'XYZ9B87',
+    String(extrairPlacaDeTexto(d.info_complementar))
+  );
 }
+
+// ---------- Caso extra: lib de placa (Etapa A3) ----------
+console.log('\n--- Placa (lib/placa) ---');
+verificar("normalizarPlaca('abc-1234') = ABC1234", normalizarPlaca('abc-1234') === 'ABC1234');
+verificar("normalizarPlaca('ABC1D23') = ABC1D23", normalizarPlaca('ABC1D23') === 'ABC1D23');
+verificar("normalizarPlaca('ABC 1234') = ABC1234", normalizarPlaca('ABC 1234') === 'ABC1234');
+verificar("normalizarPlaca('AB1234') = null (curta)", normalizarPlaca('AB1234') === null);
+verificar("normalizarPlaca('ABCD1234') = null (longa)", normalizarPlaca('ABCD1234') === null);
+verificar("normalizarPlaca(null) = null", normalizarPlaca(null) === null);
+verificar(
+  'extrairPlacaDeTexto: acha no meio do texto',
+  extrairPlacaDeTexto('manutencao preventiva PLACA: BRA2E19 realizada') === 'BRA2E19'
+);
+verificar(
+  'extrairPlacaDeTexto: formato antigo sem hífen',
+  extrairPlacaDeTexto('veiculo abc1234 liberado') === 'ABC1234'
+);
+verificar(
+  'extrairPlacaDeTexto: NÃO aceita espaço como separador (data por extenso)',
+  extrairPlacaDeTexto('vencimento JUN 2026 parcela unica') === null
+);
+verificar(
+  'extrairPlacaDeTexto: não pesca dentro da chave de acesso',
+  extrairPlacaDeTexto('chave 42260611222333000181550010000123451123456788') === null
+);
+verificar(
+  'extrairPlacaDeTexto: não pesca dentro de código maior',
+  extrairPlacaDeTexto('codigo XABC1234Z da peca') === null
+);
+verificar('extrairPlacaDeTexto: texto sem placa', extrairPlacaDeTexto('troca de oleo e filtros') === null);
+verificar('extrairPlacaDeTexto: null', extrairPlacaDeTexto(null) === null);
 
 // ---------- Caso 3: entradas inválidas ----------
 console.log('\n--- Casos negativos ---');
