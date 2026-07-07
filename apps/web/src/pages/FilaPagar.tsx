@@ -2,15 +2,12 @@
 // repassadas ao financeiro, ordenadas por vencimento do boleto (sem
 // vencimento no fim), com semáforo de urgência. Marcar como enviada pede
 // confirmação (dois cliques) e dá pra desfazer logo em seguida.
-import { useCallback, useEffect, useState } from 'react'
+// Dados via React Query: voltar pra esta tela é instantâneo (cache).
+import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
-import {
-  desfazerEnviadaFinanceiro,
-  listarFilaPagar,
-  marcarEnviadaFinanceiro,
-  type ItemFilaPagar,
-} from '../lib/api'
+import type { ItemFilaPagar } from '../lib/api'
+import { useDesfazerFinanceiro, useFilaPagar, useMarcarFinanceiro } from '../hooks/queries'
 import { dataBr, dinheiro, TIPO_LABEL } from '../lib/formato'
 import {
   descricaoVencimento,
@@ -38,72 +35,39 @@ function LinhasSkeleton() {
 export default function FilaPagar() {
   const navigate = useNavigate()
 
-  const [notas, setNotas] = useState<ItemFilaPagar[]>([])
-  const [totalCentavos, setTotalCentavos] = useState<number | null>(null)
-  const [carregando, setCarregando] = useState(true)
-  const [erro, setErro] = useState<string | null>(null)
+  const { data, isLoading, isError, error } = useFilaPagar()
+  const notas = data?.notas ?? []
+  const totalCentavos = data?.total_centavos ?? null
+
+  const marcar = useMarcarFinanceiro()
+  const desfazer = useDesfazerFinanceiro()
 
   // id da nota aguardando o 2º clique de confirmação
   const [confirmandoId, setConfirmandoId] = useState<string | null>(null)
-  const [processandoId, setProcessandoId] = useState<string | null>(null)
-  const [erroAcao, setErroAcao] = useState<string | null>(null)
+  const processandoId =
+    (marcar.isPending ? marcar.variables : undefined) ??
+    (desfazer.isPending ? desfazer.variables : undefined)
 
-  const carregar = useCallback(async () => {
-    try {
-      const dados = await listarFilaPagar()
-      setNotas(dados.notas)
-      setTotalCentavos(dados.total_centavos)
-      setErro(null)
-    } catch (e) {
-      setErro((e as Error).message)
-    } finally {
-      setCarregando(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    void carregar()
-  }, [carregar])
-
-  async function desfazer(nota: ItemFilaPagar) {
-    setProcessandoId(nota.id)
-    setErroAcao(null)
-    try {
-      await desfazerEnviadaFinanceiro(nota.id)
-      await carregar()
-      toast.success('Pronto, a nota voltou pra fila.')
-    } catch (e) {
-      const msg = (e as Error).message
-      setErroAcao(msg)
-      toast.error(msg)
-    } finally {
-      setProcessandoId(null)
-    }
+  function desfazerEnvio(nota: ItemFilaPagar) {
+    desfazer.mutate(nota.id, {
+      onSuccess: () => toast.success('Pronto, a nota voltou pra fila.'),
+    })
   }
 
-  async function marcarEnviada(nota: ItemFilaPagar) {
-    setProcessandoId(nota.id)
-    setErroAcao(null)
-    try {
-      await marcarEnviadaFinanceiro(nota.id)
-      await carregar()
-      // Toast com desfazer embutido — feedback + escape rápido de clique errado
-      toast.success(
-        `${nota.emitente_nome ?? 'Nota'} enviada ao financeiro.`,
-        { action: { label: 'Desfazer', onClick: () => void desfazer(nota) } },
-      )
-    } catch (e) {
-      const msg = (e as Error).message
-      setErroAcao(msg)
-      toast.error(msg)
-    } finally {
-      setProcessandoId(null)
-      setConfirmandoId(null)
-    }
+  function marcarEnviada(nota: ItemFilaPagar) {
+    marcar.mutate(nota.id, {
+      onSuccess: () => {
+        setConfirmandoId(null)
+        // Toast com desfazer embutido — feedback + escape rápido de clique errado
+        toast.success(`${nota.emitente_nome ?? 'Nota'} enviada ao financeiro.`, {
+          action: { label: 'Desfazer', onClick: () => desfazerEnvio(nota) },
+        })
+      },
+    })
   }
 
   return (
-    <div className="space-y-6">
+    <div className="animate-fade-in space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-gray-900">
@@ -118,7 +82,7 @@ export default function FilaPagar() {
           <p className="text-xs uppercase tracking-wide text-gray-400">
             Total na fila
           </p>
-          {carregando ? (
+          {isLoading ? (
             <div className="mt-1 h-7 w-28 animate-pulse rounded-lg bg-gray-100" />
           ) : (
             <p className="text-2xl font-semibold tracking-tight text-gray-900">
@@ -128,9 +92,9 @@ export default function FilaPagar() {
         </div>
       </div>
 
-      {(erro || erroAcao) && (
+      {isError && (
         <div className="rounded-3xl border border-red-100 bg-red-50 p-5 text-sm text-red-700">
-          {erro ?? erroAcao}
+          {(error as Error).message}
         </div>
       )}
 
@@ -149,7 +113,7 @@ export default function FilaPagar() {
               </tr>
             </thead>
             <tbody>
-              {carregando ? (
+              {isLoading ? (
                 <LinhasSkeleton />
               ) : notas.length === 0 ? (
                 <tr className="border-t border-gray-100">

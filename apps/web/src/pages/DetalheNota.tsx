@@ -1,20 +1,21 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import {
   abrirArquivoProtegido,
   ApiError,
-  atualizarPlacaNota,
   baixarArquivoProtegido,
   caminhoArquivo,
   caminhoBoleto,
   caminhoSnapshot,
-  desfazerEnviadaFinanceiro,
-  enviarWhatsApp,
-  marcarEnviadaFinanceiro,
-  obterNota,
-  type NotaDetalhe,
 } from '../lib/api'
+import {
+  useAtualizarPlaca,
+  useDesfazerFinanceiro,
+  useEnviarWhatsApp,
+  useMarcarFinanceiro,
+  useNota,
+} from '../hooks/queries'
 import {
   cnpj,
   dataBr,
@@ -82,36 +83,36 @@ function SkeletonDetalhe() {
 
 export default function DetalheNota() {
   const { id } = useParams<{ id: string }>()
-  const [nota, setNota] = useState<NotaDetalhe | null>(null)
-  const [carregando, setCarregando] = useState(true)
-  const [naoEncontrada, setNaoEncontrada] = useState(false)
-  const [erro, setErro] = useState<string | null>(null)
+  const { data: nota, isLoading, isError, error } = useNota(id)
 
-  const [enviando, setEnviando] = useState(false)
-  const [erroEnvio, setErroEnvio] = useState<string | null>(null)
+  // Mutações (o cache da nota é atualizado nas hooks; erro vira toast global)
+  const enviarWa = useEnviarWhatsApp()
+  const marcar = useMarcarFinanceiro()
+  const desfazer = useDesfazerFinanceiro()
+  const atualizarPlaca = useAtualizarPlaca()
+
   const [magicUrl, setMagicUrl] = useState<string | null>(null)
   const [linkCopiado, setLinkCopiado] = useState(false)
+  const [confirmandoFinanceiro, setConfirmandoFinanceiro] = useState(false)
 
-  async function aoEnviarWhatsApp() {
+  // Placa (Etapa A3): edição inline pelo admin
+  const [editandoPlaca, setEditandoPlaca] = useState(false)
+  const [placaEdicao, setPlacaEdicao] = useState('')
+
+  const processandoFinanceiro = marcar.isPending || desfazer.isPending
+
+  function aoEnviarWhatsApp() {
     if (!nota) return
-    setEnviando(true)
-    setErroEnvio(null)
     setMagicUrl(null)
     setLinkCopiado(false)
-    try {
-      const resposta = await enviarWhatsApp(nota.id)
-      // Abre o WhatsApp com a mensagem pronta; o admin só aperta enviar
-      window.open(resposta.wa_url, '_blank', 'noopener')
-      setMagicUrl(resposta.magic_url)
-      setNota(resposta.nota)
-      toast.success('Link gerado — o WhatsApp abriu com a mensagem pronta.')
-    } catch (e) {
-      const msg = (e as Error).message
-      setErroEnvio(msg)
-      toast.error(msg)
-    } finally {
-      setEnviando(false)
-    }
+    enviarWa.mutate(nota.id, {
+      onSuccess: (resposta) => {
+        // Abre o WhatsApp com a mensagem pronta; o admin só aperta enviar
+        window.open(resposta.wa_url, '_blank', 'noopener')
+        setMagicUrl(resposta.magic_url)
+        toast.success('Link gerado — o WhatsApp abriu com a mensagem pronta.')
+      },
+    })
   }
 
   async function copiarLink() {
@@ -126,28 +127,17 @@ export default function DetalheNota() {
     }
   }
 
-  const [confirmandoFinanceiro, setConfirmandoFinanceiro] = useState(false)
-  const [processandoFinanceiro, setProcessandoFinanceiro] = useState(false)
-  const [erroFinanceiro, setErroFinanceiro] = useState<string | null>(null)
-
-  // Placa (Etapa A3): edição inline pelo admin
-  const [editandoPlaca, setEditandoPlaca] = useState(false)
-  const [placaEdicao, setPlacaEdicao] = useState('')
-  const [salvandoPlaca, setSalvandoPlaca] = useState(false)
-
-  async function salvarPlaca() {
+  function salvarPlaca() {
     if (!nota) return
-    setSalvandoPlaca(true)
-    try {
-      const atualizada = await atualizarPlacaNota(nota.id, placaEdicao.trim() || null)
-      setNota(atualizada)
-      setEditandoPlaca(false)
-      toast.success(placaEdicao.trim() ? 'Placa salva.' : 'Placa removida.')
-    } catch (e) {
-      toast.error((e as Error).message)
-    } finally {
-      setSalvandoPlaca(false)
-    }
+    atualizarPlaca.mutate(
+      { id: nota.id, placa: placaEdicao.trim() || null },
+      {
+        onSuccess: () => {
+          setEditandoPlaca(false)
+          toast.success(placaEdicao.trim() ? 'Placa salva.' : 'Placa removida.')
+        },
+      },
+    )
   }
 
   // Abre documento/boleto buscando com a sessão (link puro não manda o header
@@ -178,62 +168,28 @@ export default function DetalheNota() {
     )
   }
 
-  async function acaoFinanceiro(acao: 'enviar' | 'desfazer') {
+  function acaoFinanceiro(acao: 'enviar' | 'desfazer') {
     if (!nota) return
-    setProcessandoFinanceiro(true)
-    setErroFinanceiro(null)
-    try {
-      const atualizada =
-        acao === 'enviar'
-          ? await marcarEnviadaFinanceiro(nota.id)
-          : await desfazerEnviadaFinanceiro(nota.id)
-      setNota(atualizada)
-      toast.success(
-        acao === 'enviar'
-          ? 'Nota enviada ao financeiro.'
-          : 'Envio ao financeiro desfeito.',
-      )
-    } catch (e) {
-      const msg = (e as Error).message
-      setErroFinanceiro(msg)
-      toast.error(msg)
-    } finally {
-      setProcessandoFinanceiro(false)
-      setConfirmandoFinanceiro(false)
+    if (acao === 'enviar') {
+      marcar.mutate(nota.id, {
+        onSuccess: () => {
+          setConfirmandoFinanceiro(false)
+          toast.success('Nota enviada ao financeiro.')
+        },
+      })
+    } else {
+      desfazer.mutate(nota.id, {
+        onSuccess: () => toast.success('Envio ao financeiro desfeito.'),
+      })
     }
   }
 
-  useEffect(() => {
-    if (!id) return
-    let ativo = true
-    setCarregando(true)
-    setNaoEncontrada(false)
-    setErro(null)
-    obterNota(id)
-      .then((dados) => {
-        if (ativo) setNota(dados)
-      })
-      .catch((e: Error) => {
-        if (!ativo) return
-        if (e instanceof ApiError && e.status === 404) {
-          setNaoEncontrada(true)
-        } else {
-          setErro(e.message)
-        }
-      })
-      .finally(() => {
-        if (ativo) setCarregando(false)
-      })
-    return () => {
-      ativo = false
-    }
-  }, [id])
+  if (isLoading) return <SkeletonDetalhe />
 
-  if (carregando) return <SkeletonDetalhe />
-
+  const naoEncontrada = error instanceof ApiError && error.status === 404
   if (naoEncontrada) {
     return (
-      <div className="mx-auto max-w-md rounded-3xl bg-white p-10 text-center shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
+      <div className="mx-auto max-w-md animate-fade-in rounded-3xl bg-white p-10 text-center shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
         <h1 className="text-lg font-semibold text-gray-900">
           Nota não encontrada
         </h1>
@@ -250,16 +206,16 @@ export default function DetalheNota() {
     )
   }
 
-  if (erro || !nota) {
+  if (isError || !nota) {
     return (
       <div className="rounded-3xl border border-red-100 bg-red-50 p-6 text-sm text-red-700">
-        {erro ?? 'Não foi possível carregar a nota.'}
+        {error ? (error as Error).message : 'Não foi possível carregar a nota.'}
       </div>
     )
   }
 
   return (
-    <div className="space-y-6">
+    <div className="animate-fade-in space-y-6">
       <Link
         to="/"
         className="inline-flex items-center gap-1 text-sm text-gray-500 transition-colors hover:text-gray-800"
@@ -343,20 +299,14 @@ export default function DetalheNota() {
             </p>
           )}
 
-          {erroEnvio && (
-            <div className="mt-4 rounded-2xl border border-red-100 bg-red-50 p-4 text-sm text-red-700">
-              {erroEnvio}
-            </div>
-          )}
-
           <div className="mt-4 flex flex-wrap items-center gap-3">
             <button
               type="button"
               onClick={aoEnviarWhatsApp}
-              disabled={enviando}
+              disabled={enviarWa.isPending}
               className="btn-success px-5"
             >
-              {enviando
+              {enviarWa.isPending
                 ? 'Gerando link…'
                 : nota.link
                   ? '📲 Reenviar por WhatsApp'
@@ -410,12 +360,6 @@ export default function DetalheNota() {
               Já repassada ao financeiro. Se foi engano, dá pra desfazer — a
               nota volta pra fila a pagar.
             </p>
-          )}
-
-          {erroFinanceiro && (
-            <div className="mt-4 rounded-2xl border border-red-100 bg-red-50 p-4 text-sm text-red-700">
-              {erroFinanceiro}
-            </div>
           )}
 
           <div className="mt-4 flex flex-wrap items-center gap-3">
@@ -493,15 +437,15 @@ export default function DetalheNota() {
                   <button
                     type="button"
                     onClick={salvarPlaca}
-                    disabled={salvandoPlaca}
+                    disabled={atualizarPlaca.isPending}
                     className="rounded-full bg-gray-900 px-3 py-1 text-xs font-medium text-white transition-colors hover:bg-gray-700 disabled:opacity-50"
                   >
-                    {salvandoPlaca ? 'Salvando…' : 'Salvar'}
+                    {atualizarPlaca.isPending ? 'Salvando…' : 'Salvar'}
                   </button>
                   <button
                     type="button"
                     onClick={() => setEditandoPlaca(false)}
-                    disabled={salvandoPlaca}
+                    disabled={atualizarPlaca.isPending}
                     className="text-xs text-gray-500 hover:underline"
                   >
                     Cancelar

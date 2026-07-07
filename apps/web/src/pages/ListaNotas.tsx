@@ -2,16 +2,11 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
 import {
-  enviarLote,
-  listarGestores,
-  listarNotas,
-  type Contadores,
-  type Gestor,
-  type NotaResumo,
   type ResultadoEnvioLote,
   type StatusNota,
   type TipoNota,
 } from '../lib/api'
+import { useEnviarLote, useGestores, useNotas } from '../hooks/queries'
 import {
   dataBr,
   dataHoraBr,
@@ -139,22 +134,14 @@ function ModalResultado({
 export default function ListaNotas() {
   const navigate = useNavigate()
 
-  const [notas, setNotas] = useState<NotaResumo[]>([])
-  const [contadores, setContadores] = useState<Contadores | null>(null)
-  const [gestores, setGestores] = useState<Gestor[]>([])
-  const [carregando, setCarregando] = useState(true)
-  const [erro, setErro] = useState<string | null>(null)
-
   const [status, setStatus] = useState('')
   const [tipo, setTipo] = useState('')
   const [gestorId, setGestorId] = useState('')
   const [busca, setBusca] = useState('')
   const [buscaDebounced, setBuscaDebounced] = useState('')
-  const [recarregar, setRecarregar] = useState(0)
 
   // seleção pra envio em lote
   const [selecionadas, setSelecionadas] = useState<Set<string>>(new Set())
-  const [enviandoLote, setEnviandoLote] = useState(false)
   const [resultado, setResultado] = useState<ResultadoEnvioLote | null>(null)
 
   useEffect(() => {
@@ -162,40 +149,26 @@ export default function ListaNotas() {
     return () => clearTimeout(timer)
   }, [busca])
 
-  useEffect(() => {
-    listarGestores()
-      .then(setGestores)
-      .catch(() => {
-        // filtro de gestor fica só com "Todos"; a lista continua funcionando
-      })
-  }, [])
-
-  useEffect(() => {
-    let ativo = true
-    setCarregando(true)
-    setErro(null)
-    listarNotas({
+  const filtros = useMemo(
+    () => ({
       status: status || undefined,
       tipo: tipo || undefined,
       gestor_id: gestorId || undefined,
       busca: buscaDebounced || undefined,
-    })
-      .then((dados) => {
-        if (!ativo) return
-        setNotas(dados.notas)
-        setContadores(dados.contadores)
-        setSelecionadas(new Set()) // limpa seleção a cada recarga
-      })
-      .catch((e: Error) => {
-        if (ativo) setErro(e.message)
-      })
-      .finally(() => {
-        if (ativo) setCarregando(false)
-      })
-    return () => {
-      ativo = false
-    }
-  }, [status, tipo, gestorId, buscaDebounced, recarregar])
+    }),
+    [status, tipo, gestorId, buscaDebounced],
+  )
+
+  // A cada mudança de filtro, zera a seleção (as linhas mudam)
+  useEffect(() => {
+    setSelecionadas(new Set())
+  }, [filtros])
+
+  const { data, isLoading, isError, error } = useNotas(filtros)
+  const notas = data?.notas ?? []
+  const contadores = data?.contadores ?? null
+  const { data: gestores = [] } = useGestores()
+  const enviarLoteMut = useEnviarLote()
 
   const temFiltro = useMemo(
     () => Boolean(status || tipo || gestorId || buscaDebounced),
@@ -206,7 +179,8 @@ export default function ListaNotas() {
     () => notas.filter((n) => ENVIAVEIS.has(n.status)).map((n) => n.id),
     [notas],
   )
-  const todasSelecionadas = idsEnviaveis.length > 0 && idsEnviaveis.every((id) => selecionadas.has(id))
+  const todasSelecionadas =
+    idsEnviaveis.length > 0 && idsEnviaveis.every((id) => selecionadas.has(id))
 
   function alternar(id: string) {
     setSelecionadas((atual) => {
@@ -223,27 +197,23 @@ export default function ListaNotas() {
     )
   }
 
-  async function enviarSelecionadas() {
+  function enviarSelecionadas() {
     if (selecionadas.size === 0) return
-    setEnviandoLote(true)
-    try {
-      const r = await enviarLote([...selecionadas])
-      setResultado(r)
-      const total = r.enviados.reduce((s, e) => s + e.quantidade, 0)
-      if (total > 0) toast.success(`${total} nota(s) enviada(s) ao gestor.`)
-      setRecarregar((n) => n + 1) // recarrega (statuses mudaram) e limpa seleção
-    } catch (e) {
-      toast.error((e as Error).message)
-    } finally {
-      setEnviandoLote(false)
-    }
+    enviarLoteMut.mutate([...selecionadas], {
+      onSuccess: (r) => {
+        setResultado(r)
+        const total = r.enviados.reduce((s, e) => s + e.quantidade, 0)
+        if (total > 0) toast.success(`${total} nota(s) enviada(s) ao gestor.`)
+        setSelecionadas(new Set())
+      },
+    })
   }
 
   const selectClasses =
     'h-10 rounded-full border border-gray-200 bg-white px-4 text-sm text-gray-700 shadow-sm outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100'
 
   return (
-    <div className="space-y-6">
+    <div className="animate-fade-in space-y-6">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight text-gray-900">Notas</h1>
         <p className="mt-1 text-sm text-gray-500">
@@ -255,19 +225,19 @@ export default function ListaNotas() {
         <CardContador
           titulo="Aguardando gestor"
           valor={contadores?.aguardando_gestor ?? null}
-          carregando={carregando && contadores === null}
+          carregando={isLoading && contadores === null}
           cor="text-blue-700"
         />
         <CardContador
           titulo="Autorizadas"
           valor={contadores?.autorizadas ?? null}
-          carregando={carregando && contadores === null}
+          carregando={isLoading && contadores === null}
           cor="text-green-700"
         />
         <CardContador
           titulo="Fila a pagar"
           valor={contadores?.a_pagar ?? null}
-          carregando={carregando && contadores === null}
+          carregando={isLoading && contadores === null}
           cor="text-gray-900"
         />
       </div>
@@ -343,18 +313,18 @@ export default function ListaNotas() {
             <button
               type="button"
               onClick={enviarSelecionadas}
-              disabled={enviandoLote}
+              disabled={enviarLoteMut.isPending}
               className="btn-primary px-5"
             >
-              {enviandoLote ? 'Enviando…' : '📤 Enviar ao gestor'}
+              {enviarLoteMut.isPending ? 'Enviando…' : '📤 Enviar ao gestor'}
             </button>
           </div>
         </div>
       )}
 
-      {erro && (
+      {isError && (
         <div className="rounded-3xl border border-red-100 bg-red-50 p-5 text-sm text-red-700">
-          {erro}
+          {(error as Error).message}
         </div>
       )}
 
@@ -385,7 +355,7 @@ export default function ListaNotas() {
               </tr>
             </thead>
             <tbody>
-              {carregando ? (
+              {isLoading ? (
                 <LinhasSkeleton />
               ) : notas.length === 0 ? (
                 <tr className="border-t border-gray-100">
