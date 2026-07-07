@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseDocumentoFiscal, validarDvChave, ufDaChave } from '../src/lib/parser-fiscal.ts';
 import { normalizarPlaca, extrairPlacaDeTexto, extrairPlacaDeTextos } from '../src/lib/placa.ts';
+import { ufPorCep } from '../src/lib/cep.ts';
 
 const pastaFixtures = join(import.meta.dirname, '..', 'fixtures');
 
@@ -171,6 +172,28 @@ verificar(
 );
 verificar('extrairPlacaDeTexto: texto sem placa', extrairPlacaDeTexto('troca de oleo e filtros') === null);
 verificar('extrairPlacaDeTexto: null', extrairPlacaDeTexto(null) === null);
+verificar(
+  'extrairPlacaDeTexto: Mercosul COM hífen (caso real RLP-7i69)',
+  extrairPlacaDeTexto('servico de guincho placa RLP-7i69 ate a oficina') === 'RLP7I69',
+  String(extrairPlacaDeTexto('servico de guincho placa RLP-7i69 ate a oficina'))
+);
+verificar(
+  'extrairPlacaDeTexto: Mercosul colado continua ok',
+  extrairPlacaDeTexto('veiculo RLP7I69 liberado') === 'RLP7I69'
+);
+verificar("normalizarPlaca('RLP-7i69') = RLP7I69", normalizarPlaca('RLP-7i69') === 'RLP7I69');
+
+// ---------- Caso extra: CEP -> UF (faixas dos Correios) ----------
+console.log('\n--- CEP -> UF (lib/cep) ---');
+verificar("ufPorCep('89803-604') = SC (Chapecó)", ufPorCep('89803-604') === 'SC', String(ufPorCep('89803-604')));
+verificar("ufPorCep('89803604') = SC (sem hífen)", ufPorCep('89803604') === 'SC');
+verificar("ufPorCep('01310-100') = SP", ufPorCep('01310-100') === 'SP');
+verificar("ufPorCep('69900-000') = AC", ufPorCep('69900-000') === 'AC');
+verificar("ufPorCep('69300-000') = RR", ufPorCep('69300-000') === 'RR');
+verificar("ufPorCep('73700-000') = GO (faixa alta do DF é GO)", ufPorCep('73700-000') === 'GO');
+verificar("ufPorCep('70040-010') = DF", ufPorCep('70040-010') === 'DF');
+verificar("ufPorCep('123') = null (curto)", ufPorCep('123') === null);
+verificar('ufPorCep(null) = null', ufPorCep(null) === null);
 
 // ---------- Caso 3: entradas inválidas ----------
 console.log('\n--- Casos negativos ---');

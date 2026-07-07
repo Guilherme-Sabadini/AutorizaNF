@@ -347,7 +347,8 @@ function resultadoDaIa(dados: NonNullable<Awaited<ReturnType<typeof extrairNfseC
       serie: null,
       emitente_nome: dados.emitente_nome,
       emitente_cnpj: dados.emitente_cnpj,
-      uf_emitente: null,
+      // UF do prestador: a IA informa (validada) ou é derivada do CEP
+      uf_emitente: dados.uf_emitente,
       valor: Math.round(dados.valor * 100),
       natureza_operacao: null,
       data_emissao: dados.data_emissao,

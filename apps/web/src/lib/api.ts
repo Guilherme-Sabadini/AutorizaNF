@@ -198,6 +198,8 @@ export interface DadosNovaNota {
   serie?: string
   valor?: number
   data_emissao?: string
+  /** UF do prestador (NFS-e) — a análise sugere via IA/CEP, editável no form */
+  uf_emitente?: string
   recorrente?: boolean
   recorrencia?: Recorrencia
   categoria?: CategoriaConta
@@ -436,6 +438,7 @@ export interface CamposEditaveisNota {
   serie?: string | null
   data_emissao?: string | null
   natureza_operacao?: string | null
+  uf_emitente?: string | null
   gestor_id?: string
 }
 

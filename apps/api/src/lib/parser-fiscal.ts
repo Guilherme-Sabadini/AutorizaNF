@@ -80,6 +80,9 @@ export type ResultadoParse =
   | { ok: true; dados: DadosDocumentoFiscal; avisos: string[] }
   | { ok: false; erro: string };
 
+/** As 27 siglas válidas — pra validar UF vinda de IA ou digitação. */
+export const UFS_VALIDAS: ReadonlySet<string> = new Set(Object.values(UF_POR_CODIGO_IBGE));
+
 /** Sigla da UF a partir dos 2 primeiros dígitos da chave (tabela IBGE). */
 export function ufDaChave(chave: string): string | null {
   if (!/^\d{44}$/.test(chave)) return null;

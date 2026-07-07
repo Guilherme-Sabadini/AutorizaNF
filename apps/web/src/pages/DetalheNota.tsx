@@ -70,8 +70,15 @@ interface FormEdicao {
   serie: string
   data_emissao: string
   natureza_operacao: string
+  uf_emitente: string
   gestor_id: string
 }
+
+// As 27 UFs — usada no select de edição
+const UFS = [
+  'AC', 'AL', 'AM', 'AP', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MG', 'MS', 'MT',
+  'PA', 'PB', 'PE', 'PI', 'PR', 'RJ', 'RN', 'RO', 'RR', 'RS', 'SC', 'SE', 'SP', 'TO',
+]
 
 function Campo({
   rotulo,
@@ -185,6 +192,21 @@ function EditorDadosNota({
           />
         </label>
         <label>
+          <span className={rotulo}>UF do emitente</span>
+          <select
+            className="campo mt-1 w-full"
+            value={form.uf_emitente}
+            onChange={(e) => onAlterar('uf_emitente', e.target.value)}
+          >
+            <option value="">—</option>
+            {UFS.map((uf) => (
+              <option key={uf} value={uf}>
+                {uf}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
           <span className={rotulo}>Destinatário</span>
           <select
             className="campo mt-1 w-full"
@@ -221,7 +243,7 @@ function EditorDadosNota({
           Cancelar
         </button>
         <span className="text-xs text-gray-400">
-          A chave de acesso e a UF não mudam (vêm do documento).
+          A chave de acesso não muda (é a identidade do documento).
         </span>
       </div>
     </div>
@@ -266,6 +288,7 @@ export default function DetalheNota() {
       serie: nota.serie ?? '',
       data_emissao: nota.data_emissao ? nota.data_emissao.slice(0, 10) : '',
       natureza_operacao: nota.natureza_operacao ?? '',
+      uf_emitente: nota.uf_emitente ?? '',
       gestor_id: nota.gestor_id ?? '',
     })
   }
@@ -292,6 +315,7 @@ export default function DetalheNota() {
       numero: form.numero.trim() || null,
       serie: form.serie.trim() || null,
       natureza_operacao: form.natureza_operacao.trim() || null,
+      uf_emitente: form.uf_emitente || null,
     }
     if (form.gestor_id) campos.gestor_id = form.gestor_id
     // data_emissao só vai se o admin mexeu no campo (evita truncar a hora do dhEmi)

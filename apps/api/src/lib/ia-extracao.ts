@@ -6,6 +6,9 @@
 // (campos que a leitura por rótulo não bate, de emissor pra emissor). A chave
 // de acesso da NF-e/CT-e NUNCA passa por IA — ela vem por regra fixa
 // (posição + dígito verificador), que é estruturalmente confiável.
+import { UFS_VALIDAS } from './parser-fiscal';
+import { ufPorCep } from './cep';
+
 const MODELO_EXTRACAO = 'claude-haiku-4-5-20251001';
 
 type BlocoConteudo =
@@ -85,6 +88,8 @@ export interface DadosExtraidosIa {
   /** Valor total em REAIS (ex.: 1500.00) — o chamador converte pra centavos */
   valor: number | null;
   data_emissao: string | null; // AAAA-MM-DD
+  /** UF do PRESTADOR: da IA (validada) ou derivada do CEP pela faixa dos Correios */
+  uf_emitente: string | null;
 }
 
 const FERRAMENTA_NFSE = {
@@ -110,8 +115,17 @@ const FERRAMENTA_NFSE = {
         type: ['string', 'null'],
         description: 'Data de emissão no formato AAAA-MM-DD',
       },
+      uf_emitente: {
+        type: ['string', 'null'],
+        description:
+          'UF (sigla de 2 letras, ex.: SC) do MUNICÍPIO do prestador — costuma aparecer como "Município Cidade - UF" no bloco do prestador',
+      },
+      cep_emitente: {
+        type: ['string', 'null'],
+        description: 'CEP do endereço do PRESTADOR (8 dígitos, ex.: 89803-604)',
+      },
     },
-    required: ['emitente_nome', 'emitente_cnpj', 'numero', 'valor', 'data_emissao'],
+    required: ['emitente_nome', 'emitente_cnpj', 'numero', 'valor', 'data_emissao', 'uf_emitente', 'cep_emitente'],
   },
 };
 
@@ -122,6 +136,16 @@ const PROMPT_NFSE =
   'Extraia os dados do PRESTADOR de serviços (emitente da nota), que é a outra empresa.';
 
 function coagirDadosNfse(dados: Record<string, unknown>): DadosExtraidosIa {
+  // UF: o que a IA disse só vale se for uma das 27 siglas; senão tenta derivar
+  // do CEP do prestador pela faixa dos Correios (determinístico).
+  let uf: string | null = null;
+  if (typeof dados.uf_emitente === 'string' && UFS_VALIDAS.has(dados.uf_emitente.trim().toUpperCase())) {
+    uf = dados.uf_emitente.trim().toUpperCase();
+  }
+  if (!uf && typeof dados.cep_emitente === 'string') {
+    uf = ufPorCep(dados.cep_emitente);
+  }
+
   return {
     emitente_nome:
       typeof dados.emitente_nome === 'string' && dados.emitente_nome.trim() ? dados.emitente_nome.trim() : null,
@@ -135,6 +159,7 @@ function coagirDadosNfse(dados: Record<string, unknown>): DadosExtraidosIa {
       typeof dados.data_emissao === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dados.data_emissao)
         ? dados.data_emissao
         : null,
+    uf_emitente: uf,
   };
 }
 

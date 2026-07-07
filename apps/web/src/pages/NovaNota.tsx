@@ -94,6 +94,12 @@ const RECORRENCIAS: { valor: Recorrencia; label: string }[] = [
   { valor: 'anual', label: 'Anual' },
 ]
 
+// As 27 UFs — usada no select do formulário manual de NFS-e
+const UFS = [
+  'AC', 'AL', 'AM', 'AP', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MG', 'MS', 'MT',
+  'PA', 'PB', 'PE', 'PI', 'PR', 'RJ', 'RN', 'RO', 'RR', 'RS', 'SC', 'SE', 'SP', 'TO',
+]
+
 export default function NovaNota() {
   const navigate = useNavigate()
   const inputArquivoRef = useRef<HTMLInputElement>(null)
@@ -120,6 +126,7 @@ export default function NovaNota() {
   const [numero, setNumero] = useState('')
   const [valorTexto, setValorTexto] = useState('')
   const [dataEmissao, setDataEmissao] = useState('')
+  const [ufEmitente, setUfEmitente] = useState('')
   // nome do emitente editável no preview de NF-e/CT-e lido de PDF (o XML nunca precisa disso)
   const [emitenteNomePdf, setEmitenteNomePdf] = useState('')
 
@@ -162,6 +169,7 @@ export default function NovaNota() {
     setNumero('')
     setValorTexto('')
     setDataEmissao('')
+    setUfEmitente('')
     setEmitenteNomePdf('')
     setGestorId('')
     setBoleto(null)
@@ -212,6 +220,7 @@ export default function NovaNota() {
               : '',
           )
           setDataEmissao(resultado.dados.data_emissao ?? '')
+          setUfEmitente(resultado.dados.uf_emitente ?? '')
           setAvisosManual(resultado.avisos)
           setModo('manual')
           return
@@ -285,6 +294,7 @@ export default function NovaNota() {
       if (numero.trim()) dados.numero = numero.trim()
       dados.valor = valorCentavos
       if (dataEmissao) dados.data_emissao = dataEmissao
+      if (ufEmitente) dados.uf_emitente = ufEmitente
     }
 
     if (boletoVencimento) dados.boleto_vencimento = boletoVencimento
@@ -618,6 +628,21 @@ export default function NovaNota() {
                 onChange={(e) => setDataEmissao(e.target.value)}
                 className={inputClasses}
               />
+            </div>
+            <div>
+              <Rotulo>UF do prestador</Rotulo>
+              <select
+                value={ufEmitente}
+                onChange={(e) => setUfEmitente(e.target.value)}
+                className={inputClasses}
+              >
+                <option value="">Não sei</option>
+                {UFS.map((uf) => (
+                  <option key={uf} value={uf}>
+                    {uf}
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
         </div>

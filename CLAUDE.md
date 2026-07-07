@@ -472,6 +472,28 @@ aceita localhost:3000, localhost:5173 e *.autorizanf.pages.dev).
   - **Pendências:** teste REAL no iPhone e no Android (MediaRecorder/mp4 —
     nunca testado em aparelho de verdade); admin ainda não tem player pra
     OUVIR o áudio referenciado na auditoria (só a transcrição aparece).
+- [x] **UF da NFS-e (IA + CEP→UF) e placa Mercosul com hífen** *(07/07/2026,
+  no ar — feedback do Guilherme com nota real da Thermo Dalla/Chapecó)*:
+  - **Bug 1 — UF da NFS-e nunca era gravada:** a ferramenta da IA não pedia UF
+    e o cadastro de NFS-e nem tinha o campo. Corrigido de ponta a ponta: a IA
+    agora extrai `uf_emitente` E `cep_emitente` do prestador
+    (`lib/ia-extracao.ts`); UF só vale se for uma das 27 siglas
+    (`UFS_VALIDAS` exportado de `parser-fiscal.ts`); se a IA não afirmar a UF
+    mas houver CEP, deriva pela **faixa dos Correios** (`lib/cep.ts`,
+    `ufPorCep` — determinístico, ex.: 89803 → SC; o "verificador de CEP" que o
+    Guilherme pediu). A UF flui: análise → formulário manual da Nova nota
+    (select novo "UF do prestador") → cadastro (`uf_emitente` validado no
+    `POST /notas`) → e o lote repassa também. Bônus: NFS-e com UF agora ganha
+    sugestão de gestor por UF quando não há histórico do fornecedor.
+  - **Bug 2 — placa Mercosul com hífen passava batida** ("RLP-7i69" na
+    descrição do serviço): o regex só aceitava hífen no formato antigo.
+    Agora `lib/placa.ts` aceita `RLP-7I69` e `RLP7I69` (espaço continua
+    proibido — "JUN 2026" viraria placa).
+  - **UF editável no admin:** o form de edição do detalhe ganhou select de UF
+    (`PUT /api/notas/:id` aceita `uf_emitente` validado) — dá pra corrigir
+    notas antigas sem UF na mão.
+  - 69/69 testes (`testa-parser.ts` cobre RLP-7i69 e as faixas de CEP),
+    tsc/build limpos, deploy API + Pages.
 - [ ] **Depois:** repositório GitHub + CI/CD (ainda não criado — só git local).
 
 ---

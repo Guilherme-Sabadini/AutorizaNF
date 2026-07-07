@@ -9,12 +9,12 @@
 /** Placa já no formato canônico: ABC1234 (antigo) ou ABC1D23 (Mercosul). */
 const REGEX_CANONICO = /^[A-Z]{3}(?:\d{4}|\d[A-Z]\d{2})$/;
 
-// Para achar placa dentro de texto corrido: antigo com ou sem hífen
-// ("ABC-1234", "ABC1234"); Mercosul sempre colado (ABC1D23). Espaço como
-// separador NÃO é aceito de propósito — "JUN 2026" numa data por extenso
-// viraria placa. Bordas evitam capturar pedaço de código maior (ex.: chave
-// de acesso, número de peça).
-const REGEX_NO_TEXTO = /(?<![A-Za-z0-9])([A-Za-z]{3})-?(\d{4})(?![A-Za-z0-9])|(?<![A-Za-z0-9])([A-Za-z]{3})(\d)([A-Za-z])(\d{2})(?![A-Za-z0-9])/g;
+// Para achar placa dentro de texto corrido: antigo E Mercosul, com ou sem
+// hífen ("ABC-1234", "ABC1234", "RLP-7I69", "RLP7I69" — na prática o pessoal
+// escreve Mercosul com hífen também). Espaço como separador NÃO é aceito de
+// propósito — "JUN 2026" numa data por extenso viraria placa. Bordas evitam
+// capturar pedaço de código maior (ex.: chave de acesso, número de peça).
+const REGEX_NO_TEXTO = /(?<![A-Za-z0-9])([A-Za-z]{3})-?(\d{4})(?![A-Za-z0-9])|(?<![A-Za-z0-9])([A-Za-z]{3})-?(\d)([A-Za-z])(\d{2})(?![A-Za-z0-9])/g;
 
 /**
  * Normaliza uma placa vinda de qualquer fonte (IA, digitação, regex) pro

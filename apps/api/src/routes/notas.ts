@@ -2,7 +2,7 @@
 // listagem com filtros/contadores, detalhe com eventos e download dos arquivos.
 // Sempre com parâmetros vinculados (bind) — nunca interpolar valores em SQL.
 import { Hono } from 'hono';
-import { parseDocumentoFiscal, type DadosDocumentoFiscal, type ItemNota } from '../lib/parser-fiscal';
+import { parseDocumentoFiscal, UFS_VALIDAS, type DadosDocumentoFiscal, type ItemNota } from '../lib/parser-fiscal';
 import { analisarPdfFiscal, extrairTextoPdf, type DadosDocumentoAmplo } from '../lib/parser-pdf';
 import { extrairPlacaDeTextos, normalizarPlaca } from '../lib/placa';
 import { gerarResumoNota } from '../lib/ia-resumo';
@@ -451,7 +451,7 @@ notasRouter.post('/analisar', async (c) => {
         serie: null,
         emitente_nome: viaIa.emitente_nome,
         emitente_cnpj: viaIa.emitente_cnpj,
-        uf_emitente: null,
+        uf_emitente: viaIa.uf_emitente,
         valor: Math.round(viaIa.valor * 100),
         natureza_operacao: null,
         data_emissao: viaIa.data_emissao,
@@ -768,6 +768,16 @@ notasRouter.post('/', async (c) => {
     numero = textoOuNull(dadosJson.numero);
     serie = textoOuNull(dadosJson.serie);
     dataEmissao = textoOuNull(dadosJson.data_emissao);
+
+    // UF do prestador (a análise extrai por IA/CEP e o formulário repassa)
+    const ufBruta = textoOuNull(dadosJson.uf_emitente);
+    if (ufBruta) {
+      const uf = ufBruta.toUpperCase();
+      if (!UFS_VALIDAS.has(uf)) {
+        return c.json({ ok: false, erro: 'UF do emitente inválida — use a sigla (ex.: SC).' }, 400);
+      }
+      ufEmitente = uf;
+    }
 
     // NFS-e em XML (raro): o próprio texto serve pra busca de placa/resumo.
     // NFS-e em PDF: o texto é extraído em background (o cadastro não re-parseia).
@@ -1334,6 +1344,20 @@ notasRouter.put('/:id', async (c) => {
       nova = v;
     }
     if (nova !== nota.data_emissao) mudou('data_emissao', nova, nota.data_emissao);
+  }
+
+  // UF do emitente: editável porque a leitura de NFS-e (IA/CEP) é melhor
+  // esforço; em NF-e/CT-e ela vem da chave, mas corrigir não quebra nada.
+  if ('uf_emitente' in corpo) {
+    const v = corpo.uf_emitente;
+    let nova: string | null = null;
+    if (v !== null && v !== undefined && v !== '') {
+      if (typeof v !== 'string' || !UFS_VALIDAS.has(v.toUpperCase())) {
+        return c.json({ ok: false, erro: 'UF inválida — use a sigla (ex.: SC).' }, 400);
+      }
+      nova = v.toUpperCase();
+    }
+    if (nova !== nota.uf_emitente) mudou('uf_emitente', nova, nota.uf_emitente);
   }
 
   // Troca de destinatário: valida que existe e está ativo; guarda o tipo pra
