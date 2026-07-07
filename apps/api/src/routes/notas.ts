@@ -2,10 +2,11 @@
 // listagem com filtros/contadores, detalhe com eventos e download dos arquivos.
 // Sempre com parâmetros vinculados (bind) — nunca interpolar valores em SQL.
 import { Hono } from 'hono';
-import { parseDocumentoFiscal, type DadosDocumentoFiscal } from '../lib/parser-fiscal';
+import { parseDocumentoFiscal, type DadosDocumentoFiscal, type ItemNota } from '../lib/parser-fiscal';
 import { analisarPdfFiscal, extrairTextoPdf, type DadosDocumentoAmplo } from '../lib/parser-pdf';
 import { extrairPlacaDeTextos, normalizarPlaca } from '../lib/placa';
 import { gerarResumoNota } from '../lib/ia-resumo';
+import { extrairNfseTextoComIa } from '../lib/ia-extracao';
 import { gerarToken, hashToken, VALIDADE_TOKEN_MS } from '../lib/tokens';
 import { montarLinkWhatsApp, montarLinkWhatsAppLote } from '../lib/notificacao';
 
@@ -417,16 +418,46 @@ notasRouter.post('/analisar', async (c) => {
   let placa: string | null = null;
 
   if (ehXml(arquivo)) {
-    const resultado = parseDocumentoFiscal(await arquivo.text());
-    if (!resultado.ok) {
+    const textoXml = await arquivo.text();
+    const resultado = parseDocumentoFiscal(textoXml);
+    if (resultado.ok) {
+      dados = resultado.dados;
+      avisos = [...resultado.avisos];
+      placa = extrairPlacaDeTextos([
+        ...resultado.dados.itens_descricoes,
+        resultado.dados.info_complementar,
+      ]);
+    } else if (c.env.ANTHROPIC_API_KEY) {
+      // Não é NF-e/CT-e (estrutura infNFe/infCte não reconhecida) — tenta
+      // como NFS-e: cada prefeitura tem um schema de XML diferente, então em
+      // vez de tentar cobrir layouts por regra (não escala), a IA lê pelo
+      // significado. Se nem a IA achar um valor, cai no erro original
+      // (provavelmente não é XML fiscal nenhum) e o formulário manual assume.
+      const viaIa = await extrairNfseTextoComIa(textoXml, c.env.ANTHROPIC_API_KEY);
+      if (!viaIa || viaIa.valor === null) {
+        return c.json({ ok: false, erro: resultado.erro }, 400);
+      }
+      const avisosIa = ['Dados lidos automaticamente por IA (XML de NFS-e) — confira antes de salvar.'];
+      if (!viaIa.emitente_nome) avisosIa.push('Nome do prestador não identificado — confira manualmente');
+      if (!viaIa.numero) avisosIa.push('Número da nota não identificado — confira manualmente');
+      if (!viaIa.data_emissao) avisosIa.push('Data de emissão não identificada — confira manualmente');
+      dados = {
+        tipo: 'nfse',
+        chave_acesso: null,
+        numero: viaIa.numero,
+        serie: null,
+        emitente_nome: viaIa.emitente_nome,
+        emitente_cnpj: viaIa.emitente_cnpj,
+        uf_emitente: null,
+        valor: Math.round(viaIa.valor * 100),
+        natureza_operacao: null,
+        data_emissao: viaIa.data_emissao,
+      };
+      avisos = avisosIa;
+      placa = extrairPlacaDeTextos([textoXml]);
+    } else {
       return c.json({ ok: false, erro: resultado.erro }, 400);
     }
-    dados = resultado.dados;
-    avisos = [...resultado.avisos];
-    placa = extrairPlacaDeTextos([
-      ...resultado.dados.itens_descricoes,
-      resultado.dados.info_complementar,
-    ]);
   } else if (ehPdf(arquivo)) {
     const resultado = await analisarPdfFiscal(await arquivo.arrayBuffer(), c.env.ANTHROPIC_API_KEY);
     if (!resultado.ok) {
@@ -633,6 +664,9 @@ notasRouter.post('/', async (c) => {
   let dataEmissao: string | null = null;
   // Matéria-prima da placa e do resumo de IA (Etapa A), conforme a origem
   let itensDescricoes: string[] = [];
+  // Itens/serviços com valor (Etapa B) — só disponível quando o arquivo é
+  // XML (o parse do PDF é melhor esforço e não quebra por item)
+  let itens: ItemNota[] = [];
   let infoComplementar: string | null = null;
   let textoDocumento: string | null = null;
 
@@ -649,6 +683,7 @@ notasRouter.post('/', async (c) => {
       }
       dados = resultado.dados;
       itensDescricoes = resultado.dados.itens_descricoes;
+      itens = resultado.dados.itens;
       infoComplementar = resultado.dados.info_complementar;
     } else if (ehPdf(arquivo)) {
       const resultado = await analisarPdfFiscal(bytesArquivo, c.env.ANTHROPIC_API_KEY);
@@ -736,6 +771,9 @@ notasRouter.post('/', async (c) => {
   // Provisório quando ainda falta texto/IA (NFS-e): o background limpa se achar
   const placaAusente = placa === null && gestorEhManutencao ? 1 : 0;
 
+  // Itens/serviços com valor (Etapa B) — null quando não há (PDF, NFS-e manual)
+  const itensJson = itens.length > 0 ? JSON.stringify(itens) : null;
+
   // --- grava arquivos no R2 ---
   const id = crypto.randomUUID();
   const agora = new Date().toISOString();
@@ -775,8 +813,8 @@ notasRouter.post('/', async (c) => {
          valor, natureza_operacao, data_emissao, arquivo_r2_key, boleto_r2_key,
          boleto_vencimento, boleto_valor, gestor_id, recorrente, recorrencia, categoria,
          snapshot_hash, snapshot_r2_key, snapshot_criado_em, placa, placa_origem, placa_ausente,
-         status, criada_em, atualizada_em
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'recebida', ?, ?)`
+         itens_json, status, criada_em, atualizada_em
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'recebida', ?, ?)`
     )
       .bind(
         id,
@@ -804,6 +842,7 @@ notasRouter.post('/', async (c) => {
         placa,
         placaOrigem,
         placaAusente,
+        itensJson,
         agora,
         agora
       )

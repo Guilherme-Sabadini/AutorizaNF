@@ -1,20 +1,16 @@
-// Extração de dados de NFS-e via IA (Claude) — usada quando o PDF não tem
-// chave de acesso nacional (ou seja, não é DANFE de NF-e/CT-e). Cada
-// prefeitura tem um layout de NFS-e diferente, então ler por regras fixas de
-// texto (rótulo -> valor) não escala pra todos os modelos existentes no
-// Brasil. A IA lê o documento pelo SIGNIFICADO (reconhece a seção do
-// prestador, o valor total etc.) em vez de procurar um texto exato — muito
-// mais robusto a variações de layout.
+// Extração de dados fiscais via IA (Claude) — usada quando o documento não
+// tem estrutura fixa suficiente pra ler por regra (rótulo de texto -> valor).
+// Reaproveitada por três casos, todos com o mesmo problema de fundo (layout
+// que varia e regra fixa não escala): NFS-e em PDF fora do padrão nacional,
+// NFS-e em XML (cada prefeitura tem um schema diferente) e DANFE de NF-e/CT-e
+// (campos que a leitura por rótulo não bate, de emissor pra emissor). A chave
+// de acesso da NF-e/CT-e NUNCA passa por IA — ela vem por regra fixa
+// (posição + dígito verificador), que é estruturalmente confiável.
 const MODELO_EXTRACAO = 'claude-haiku-4-5-20251001';
 
-export interface DadosExtraidosIa {
-  emitente_nome: string | null;
-  emitente_cnpj: string | null;
-  numero: string | null;
-  /** Valor total em REAIS (ex.: 1500.00) — o chamador converte pra centavos */
-  valor: number | null;
-  data_emissao: string | null; // AAAA-MM-DD
-}
+type BlocoConteudo =
+  | { type: 'document'; source: { type: 'base64'; media_type: 'application/pdf'; data: string } }
+  | { type: 'text'; text: string };
 
 function arrayBufferParaBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
@@ -27,14 +23,16 @@ function arrayBufferParaBase64(buffer: ArrayBuffer): string {
 }
 
 /**
- * Pede pra IA extrair os dados do PDF de uma NFS-e. Devolve null (nunca
- * lança) se a chamada falhar por qualquer motivo — quem chama tem um
- * fallback por busca de texto.
+ * Chama a IA com um schema de ferramenta forçado (tool_choice) — a resposta
+ * vem sempre no formato do schema, sem texto solto pra interpretar. Nunca
+ * lança: devolve null em qualquer falha (rede, HTTP, resposta sem tool_use).
+ * Quem chama valida/normaliza os campos do jeito que espera.
  */
-export async function extrairNfseComIa(
-  pdfBytes: ArrayBuffer,
-  apiKey: string
-): Promise<DadosExtraidosIa | null> {
+async function chamarIaComFerramenta(
+  apiKey: string,
+  conteudo: BlocoConteudo[],
+  ferramenta: { name: string; description: string; input_schema: Record<string, unknown> }
+): Promise<Record<string, unknown> | null> {
   let resposta: Response;
   try {
     resposta = await fetch('https://api.anthropic.com/v1/messages', {
@@ -47,56 +45,9 @@ export async function extrairNfseComIa(
       body: JSON.stringify({
         model: MODELO_EXTRACAO,
         max_tokens: 1024,
-        messages: [
-          {
-            role: 'user',
-            content: [
-              {
-                type: 'document',
-                source: { type: 'base64', media_type: 'application/pdf', data: arrayBufferParaBase64(pdfBytes) },
-              },
-              {
-                type: 'text',
-                text:
-                  'Este PDF é uma Nota Fiscal de Serviços Eletrônica (NFS-e) brasileira, de alguma ' +
-                  'prefeitura municipal — o layout varia por cidade. A empresa que RECEBE o serviço ' +
-                  '(tomadora) é sempre a Barbieri Transportes S/A — não extraia os dados dela. ' +
-                  'Extraia os dados do PRESTADOR de serviços (emitente da nota), que é a outra empresa.',
-              },
-            ],
-          },
-        ],
-        tools: [
-          {
-            name: 'registrar_dados_nfse',
-            description: 'Registra os dados extraídos da NFS-e',
-            input_schema: {
-              type: 'object',
-              properties: {
-                emitente_nome: {
-                  type: ['string', 'null'],
-                  description: 'Razão social do PRESTADOR de serviços (nunca da Barbieri Transportes)',
-                },
-                emitente_cnpj: {
-                  type: ['string', 'null'],
-                  description: 'CNPJ do prestador, só os 14 dígitos, sem pontuação',
-                },
-                numero: { type: ['string', 'null'], description: 'Número da nota fiscal' },
-                valor: {
-                  type: ['number', 'null'],
-                  description:
-                    'Valor total da nota em reais, ex.: 1500.00 (ponto decimal, sem separador de milhar)',
-                },
-                data_emissao: {
-                  type: ['string', 'null'],
-                  description: 'Data de emissão no formato AAAA-MM-DD',
-                },
-              },
-              required: ['emitente_nome', 'emitente_cnpj', 'numero', 'valor', 'data_emissao'],
-            },
-          },
-        ],
-        tool_choice: { type: 'tool', name: 'registrar_dados_nfse' },
+        messages: [{ role: 'user', content: conteudo }],
+        tools: [ferramenta],
+        tool_choice: { type: 'tool', name: ferramenta.name },
       }),
     });
   } catch (erro) {
@@ -120,18 +71,184 @@ export async function extrairNfseComIa(
   if (!usoDeFerramenta || typeof usoDeFerramenta.input !== 'object' || usoDeFerramenta.input === null) {
     return null;
   }
+  return usoDeFerramenta.input as Record<string, unknown>;
+}
 
-  const dados = usoDeFerramenta.input as Record<string, unknown>;
+// ---------- NFS-e (PDF fora do padrão nacional, ou XML municipal) ----------
+
+export interface DadosExtraidosIa {
+  emitente_nome: string | null;
+  emitente_cnpj: string | null;
+  numero: string | null;
+  /** Valor total em REAIS (ex.: 1500.00) — o chamador converte pra centavos */
+  valor: number | null;
+  data_emissao: string | null; // AAAA-MM-DD
+}
+
+const FERRAMENTA_NFSE = {
+  name: 'registrar_dados_nfse',
+  description: 'Registra os dados extraídos da NFS-e',
+  input_schema: {
+    type: 'object',
+    properties: {
+      emitente_nome: {
+        type: ['string', 'null'],
+        description: 'Razão social do PRESTADOR de serviços (nunca da Barbieri Transportes)',
+      },
+      emitente_cnpj: {
+        type: ['string', 'null'],
+        description: 'CNPJ do prestador, só os 14 dígitos, sem pontuação',
+      },
+      numero: { type: ['string', 'null'], description: 'Número da nota fiscal' },
+      valor: {
+        type: ['number', 'null'],
+        description: 'Valor total da nota em reais, ex.: 1500.00 (ponto decimal, sem separador de milhar)',
+      },
+      data_emissao: {
+        type: ['string', 'null'],
+        description: 'Data de emissão no formato AAAA-MM-DD',
+      },
+    },
+    required: ['emitente_nome', 'emitente_cnpj', 'numero', 'valor', 'data_emissao'],
+  },
+};
+
+const PROMPT_NFSE =
+  'Este documento é uma Nota Fiscal de Serviços Eletrônica (NFS-e) brasileira, de alguma ' +
+  'prefeitura municipal — o layout varia por cidade. A empresa que RECEBE o serviço ' +
+  '(tomadora) é sempre a Barbieri Transportes S/A — não extraia os dados dela. ' +
+  'Extraia os dados do PRESTADOR de serviços (emitente da nota), que é a outra empresa.';
+
+function coagirDadosNfse(dados: Record<string, unknown>): DadosExtraidosIa {
   return {
-    emitente_nome: typeof dados.emitente_nome === 'string' && dados.emitente_nome.trim() ? dados.emitente_nome.trim() : null,
+    emitente_nome:
+      typeof dados.emitente_nome === 'string' && dados.emitente_nome.trim() ? dados.emitente_nome.trim() : null,
     emitente_cnpj:
       typeof dados.emitente_cnpj === 'string' && dados.emitente_cnpj.replace(/\D/g, '').length === 14
         ? dados.emitente_cnpj.replace(/\D/g, '')
         : null,
     numero: typeof dados.numero === 'string' && dados.numero.trim() ? dados.numero.trim() : null,
     valor: typeof dados.valor === 'number' && Number.isFinite(dados.valor) && dados.valor > 0 ? dados.valor : null,
-    data_emissao: typeof dados.data_emissao === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dados.data_emissao)
-      ? dados.data_emissao
-      : null,
+    data_emissao:
+      typeof dados.data_emissao === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dados.data_emissao)
+        ? dados.data_emissao
+        : null,
+  };
+}
+
+/**
+ * Pede pra IA extrair os dados do PDF de uma NFS-e. Devolve null (nunca
+ * lança) se a chamada falhar por qualquer motivo — quem chama tem um
+ * fallback por busca de texto.
+ */
+export async function extrairNfseComIa(pdfBytes: ArrayBuffer, apiKey: string): Promise<DadosExtraidosIa | null> {
+  const dados = await chamarIaComFerramenta(
+    apiKey,
+    [
+      {
+        type: 'document',
+        source: { type: 'base64', media_type: 'application/pdf', data: arrayBufferParaBase64(pdfBytes) },
+      },
+      { type: 'text', text: PROMPT_NFSE },
+    ],
+    FERRAMENTA_NFSE
+  );
+  return dados ? coagirDadosNfse(dados) : null;
+}
+
+/**
+ * Mesma extração, mas a partir do TEXTO de um XML de NFS-e municipal (sem
+ * schema nacional fixo — layout varia por prefeitura, então ler por regra de
+ * tag não escala). Trunca o XML pra caber num prompt razoável.
+ */
+export async function extrairNfseTextoComIa(xmlTexto: string, apiKey: string): Promise<DadosExtraidosIa | null> {
+  const dados = await chamarIaComFerramenta(
+    apiKey,
+    [
+      {
+        type: 'text',
+        text: `${PROMPT_NFSE}\n\nConteúdo do XML:\n${xmlTexto.slice(0, 20_000)}`,
+      },
+    ],
+    FERRAMENTA_NFSE
+  );
+  return dados ? coagirDadosNfse(dados) : null;
+}
+
+// ---------- DANFE (representação impressa de NF-e/CT-e) ----------
+
+export interface DadosExtraidosDanfe {
+  /** Valor total em REAIS (ex.: 1500.00) — o chamador converte pra centavos */
+  valor: number | null;
+  data_emissao: string | null; // AAAA-MM-DD
+  natureza_operacao: string | null;
+  emitente_nome: string | null;
+}
+
+const FERRAMENTA_DANFE = {
+  name: 'registrar_dados_danfe',
+  description: 'Registra os dados extraídos do DANFE (NF-e/CT-e)',
+  input_schema: {
+    type: 'object',
+    properties: {
+      valor: {
+        type: ['number', 'null'],
+        description: 'Valor total da nota (NF-e) ou do frete (CT-e) em reais, ex.: 1234.56',
+      },
+      data_emissao: {
+        type: ['string', 'null'],
+        description: 'Data de emissão no formato AAAA-MM-DD',
+      },
+      natureza_operacao: {
+        type: ['string', 'null'],
+        description: 'Natureza da operação (ex.: "Venda de mercadoria", "Prestação de serviço de transporte")',
+      },
+      emitente_nome: {
+        type: ['string', 'null'],
+        description: 'Razão social do emitente (quem vendeu a mercadoria ou prestou o serviço)',
+      },
+    },
+    required: ['valor', 'data_emissao', 'natureza_operacao', 'emitente_nome'],
+  },
+};
+
+/**
+ * Extrai do DANFE (PDF) os campos que a leitura por rótulo de texto não
+ * consegue achar de forma confiável entre emissores diferentes: valor, data
+ * de emissão, natureza da operação e nome do emitente. A chave de acesso (e
+ * tudo que se deriva dela: UF, CNPJ, série, número) continua vindo só por
+ * regra fixa — nunca por IA.
+ */
+export async function extrairDanfeComIa(
+  pdfBytes: ArrayBuffer,
+  apiKey: string
+): Promise<DadosExtraidosDanfe | null> {
+  const dados = await chamarIaComFerramenta(
+    apiKey,
+    [
+      {
+        type: 'document',
+        source: { type: 'base64', media_type: 'application/pdf', data: arrayBufferParaBase64(pdfBytes) },
+      },
+      {
+        type: 'text',
+        text: 'Este PDF é um DANFE (representação impressa de NF-e ou CT-e) brasileiro.',
+      },
+    ],
+    FERRAMENTA_DANFE
+  );
+  if (!dados) return null;
+  return {
+    valor: typeof dados.valor === 'number' && Number.isFinite(dados.valor) && dados.valor > 0 ? dados.valor : null,
+    data_emissao:
+      typeof dados.data_emissao === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dados.data_emissao)
+        ? dados.data_emissao
+        : null,
+    natureza_operacao:
+      typeof dados.natureza_operacao === 'string' && dados.natureza_operacao.trim()
+        ? dados.natureza_operacao.trim()
+        : null,
+    emitente_nome:
+      typeof dados.emitente_nome === 'string' && dados.emitente_nome.trim() ? dados.emitente_nome.trim() : null,
   };
 }

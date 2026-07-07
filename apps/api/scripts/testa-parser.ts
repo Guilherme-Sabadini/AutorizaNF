@@ -80,6 +80,19 @@ if (rNfe.ok) {
     extrairPlacaDeTextos([...d.itens_descricoes, d.info_complementar]) === 'ABC1234',
     String(extrairPlacaDeTextos([...d.itens_descricoes, d.info_complementar]))
   );
+
+  // Etapa B: itens com valor (pra mostrar na tela de aprovação do gestor)
+  verificar('NF-e: 2 itens com valor', d.itens.length === 2, String(d.itens.length));
+  verificar(
+    'NF-e: item 1 com valor 90000 centavos',
+    d.itens[0].valor === 90000,
+    String(d.itens[0].valor)
+  );
+  verificar(
+    'NF-e: item 2 com valor 33456 centavos',
+    d.itens[1].valor === 33456,
+    String(d.itens[1].valor)
+  );
 }
 
 // ---------- Caso 2: CT-e válido ----------
@@ -118,6 +131,13 @@ if (rCte.ok) {
     'CT-e: placa Mercosul do xObs',
     extrairPlacaDeTexto(d.info_complementar) === 'XYZ9B87',
     String(extrairPlacaDeTexto(d.info_complementar))
+  );
+
+  // Etapa B: CT-e não quebra valor por item — o item único usa o valor total
+  verificar(
+    'CT-e: item único com valor = valor total (89010 centavos)',
+    d.itens.length === 1 && d.itens[0].valor === 89010,
+    d.itens.map((i) => `${i.descricao}:${i.valor}`).join('; ')
   );
 }
 

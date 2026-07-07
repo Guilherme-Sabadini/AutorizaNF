@@ -1,5 +1,5 @@
 # AutorizaNF — Estado do Projeto
-### Ponto de salvamento · 07/07/2026 (Etapas 1–5 + PIN/lote + Etapa A no ar)
+### Ponto de salvamento · 07/07/2026 (Etapas 1–5 + PIN/lote + Etapas A e B no ar)
 
 > Sistema interno da **Barbieri Transportes** para autorização de notas fiscais
 > por gestores regionais via magic link no WhatsApp. A especificação completa
@@ -278,6 +278,127 @@ aceita localhost:3000, localhost:5173 e *.autorizanf.pages.dev).
     em produção: migration aplicada (colunas conferidas), deploy OK, health/DB
     OK, 4 secrets presentes. Teste e2e pela UI (upload real → snapshot + resumo)
     fica pro Guilherme, que tem a senha admin.
+- [x] **Etapa B — Tela de aprovação 2.0** *(07/07/2026, no ar; combinada em
+  conversa, sem registro prévio na especificação original)*: reforma da
+  página pública do gestor (`apps/web/src/pages/PaginaGestor.tsx`, rota
+  `/a/:token`), pensada pra reduzir erro de toque no celular:
+  - **Uma nota por tela** em vez de lista empilhada: a fila continua vindo
+    inteira do backend, mas só a primeira é renderizada; a nota que veio do
+    link do WhatsApp é reordenada pra aparecer primeiro (chip "aberta pelo
+    link"). Indicador **"Nota X de Y"** acima do card (`totalFila` guardado
+    no carregamento, não decresce).
+  - **Teclado numérico próprio pro PIN** (`TecladoNumerico`, grid 3×4,
+    botões ≥64px, mostrador de bolinhas) — substitui o `<input>` nativo, não
+    abre o teclado do celular. Aceita teclado físico também (`onKeyDown`) pra
+    testar no desktop.
+  - **Botões Autorizar (direita) / Recusar (esquerda)** aumentados pra
+    ≥64px de altura.
+  - **Feedback em tela cheia + avanço automático:** ao responder, mostra um
+    card cheio ✅/❌ (`CartaoResultado`) por ~1,4s e só depois remove a nota
+    da fila e mostra a próxima (`setTimeout` com cleanup em `useEffect`).
+  - **Faixa "⚠ Falta a placa" editável:** quando `placa_ausente`, o gestor
+    pode digitar a placa ali mesmo. Nova rota pública
+    `POST /api/publico/:token/placa` (`apps/api/src/routes/publico.ts`) —
+    exige PIN a cada chamada (igual à `/responder`, sem sessão), só aceita
+    enquanto a nota está `enviada_gestor`, normaliza com `normalizarPlaca()`
+    (`lib/placa.ts`) e audita o evento `placa_editada` com
+    `origem: 'gestor'` (mesmo padrão da rota admin, que audita
+    `origem: 'admin'`). A rota `/fila` passou a expor `placa`/`placa_ausente`
+    pra cada item.
+  - Nenhuma migration nova — as colunas já existiam desde a 0005 (Etapa A).
+  - Validado: `tsc --noEmit` e `npm run build` limpos nos dois apps; deploy
+    feito em produção (API + Pages). **Teste manual pela UI (fluxo completo
+    com PIN, avanço automático, edição de placa) ainda pendente** — fica
+    pro Guilherme.
+- [x] **Placa + itens/serviços na tela do gestor** *(08/07/2026, no ar,
+  migration 0006, pedido do usuário junto com a Etapa B)*:
+  - **Migration `0006_itens_nota.sql`:** adiciona `notas.itens_json` (JSON
+    `[{descricao, valor}]`, valor em centavos ou `null`). É texto simples,
+    **não** é a tabela relacional `nota_itens` que tinha ficado cogitada pra
+    Etapa C4 — se um dia precisar filtrar/relatar por item, aí sim vale
+    migrar pra uma tabela de verdade.
+  - **Parser (`lib/parser-fiscal.ts`):** novo tipo `ItemNota` e campo
+    `itens: ItemNota[]` em `DadosDocumentoFiscal`. NF-e: cada `det/prod`
+    vira um item com `vProd` convertido pra centavos. CT-e: não quebra valor
+    por item — o `proPred` vira um item único com o valor TOTAL do
+    documento. PDF (DANFE) e NFS-e manual não têm itemização (`itens: []`),
+    igual ao padrão já usado pra `itens_descricoes`.
+  - **Cadastro (`POST /api/notas`):** persiste `itens_json` só quando o
+    arquivo é XML; `null` caso contrário.
+  - **Rota pública `/api/publico/:token/fila`:** passou a devolver `itens`
+    já ordenados do MAIS CARO pro mais barato (itens sem valor ficam por
+    último, na ordem em que vieram) via `itensOrdenados()`.
+  - **`PaginaGestor.tsx`:** a placa agora aparece sempre que existir (não só
+    quando falta, como na Etapa B); os itens/serviços aparecem no rodapé do
+    card do gestor, em fonte pequena, mostrando os 3 mais caros com um botão
+    "Ver mais (+N)" pra expandir o resto quando tiver muita coisa.
+  - Validado: 57/57 testes do parser (`node --experimental-strip-types
+    scripts/testa-parser.ts`, fixtures `gera-fixtures.mjs` atualizadas com
+    `vProd`), `tsc --noEmit`/`npm run build` limpos, migration aplicada em
+    produção, deploy feito (API + Pages). Teste manual pela UI ainda
+    pendente (mesma pendência da Etapa B).
+- [x] **Leitura por IA reforçada em DANFE e XML de NFS-e** *(08/07/2026, no
+  ar — pedido do usuário: a leitura de PDF errava bastante e XML de NFS-e não
+  era lido de jeito nenhum)*:
+  - **`lib/ia-extracao.ts` refeito** com um helper genérico
+    (`chamarIaComFerramenta`) que chama a Anthropic com `tool_choice`
+    forçado — reaproveitado pelos 3 casos abaixo em vez de repetir a chamada
+    HTTP três vezes.
+  - **`extrairNfseTextoComIa` (NOVO):** lê o TEXTO de um XML de NFS-e
+    municipal (cada prefeitura tem um schema diferente — ler por regra de
+    tag fixa não escala). Antes disso, XML de NFS-e simplesmente não era
+    lido — caía tudo pro formulário manual.
+  - **`extrairDanfeComIa` (NOVO):** lê valor, data de emissão, natureza da
+    operação e nome do emitente de um DANFE (NF-e/CT-e em PDF). A chave de
+    acesso (e tudo que se deriva dela: UF, CNPJ, série, número) **nunca**
+    passa por IA — continua vindo só da regra fixa (posição no texto +
+    dígito verificador), que é estruturalmente confiável entre emissores.
+  - **`parser-pdf.ts`:** `parseDanfeNfe` virou assíncrona; tenta achar
+    valor/data/natureza/nome por rótulo de texto primeiro (rápido e grátis
+    quando bate) e só chama `extrairDanfeComIa` pra completar o que faltou —
+    mesmo padrão de "regra primeiro, IA de reforço" que a DANFSe já usava.
+  - **`notas.ts` (`POST /api/notas/analisar`):** quando o XML enviado não bate
+    a estrutura de NF-e/CT-e (`infNFe`/`infCte` não reconhecidos), tenta ler
+    como NFS-e via `extrairNfseTextoComIa` antes de desistir pro formulário
+    manual.
+  - Validado: 57/57 testes do parser, `tsc --noEmit` limpo, deploy feito (só
+    API — nenhuma migration nesta rodada). **Teste manual com PDFs/XML reais
+    ainda pendente** — fica pro Guilherme.
+- [x] **Resumo de IA na tela do gestor** *(07/07/2026, no ar)*: a frase curta
+  gerada pela IA (Etapa A2) agora aparece **no topo do card do gestor**, em
+  destaque (faixa azul-clara), antes do emitente — era o único item da Etapa B
+  que tinha ficado de fora. A rota pública `/api/publico/:token/fila`
+  (`publico.ts`) passou a devolver `resumo_ia` por nota; `PaginaGestor.tsx` só
+  mostra quando existe (senão o emitente/valor já são grandes). Sem migration.
+- [x] **PDF lido por IA (invertido pra IA-primária)** *(07/07/2026, no ar —
+  decisão do Guilherme: "XML automático, PDF na IA, mantendo a chave")*: em
+  `parser-pdf.ts`, a leitura de PDF deixou de ser "regex primeiro, IA de
+  reforço" e passou a ser **IA primeiro, regex de emergência** (só se a IA
+  estiver indisponível/falhar):
+  - **DANFE:** a **chave de acesso** continua 100% por regra (44 dígitos +
+    dígito verificador → tipo/CNPJ/UF/série/número); valor/data/natureza/nome
+    agora vêm da IA lendo o PDF inteiro. Resolve os dois modos de falha
+    antigos: PDF que vinha vazio (rótulo não batia) e — pior — com valor
+    ERRADO (rótulo batia no lugar errado e a IA nunca corrigia).
+  - **NFS-e:** IA primeiro; `parseDanfse` (padrão nacional) de emergência.
+  - **Custo:** um DANFE agora gera **2 chamadas de IA por upload** (uma no
+    `/analisar`, outra no re-parse do `POST /notas`); NFS-e continua com 1 (o
+    salvar usa os campos do formulário). Haiku, barato. Dá pra cortar o 2º
+    call mandando o valor/data revisados do preview pro cadastro (front+back)
+    — pendente, decisão do Guilherme (trade-off: servidor passaria a confiar
+    no valor vindo do navegador, que o admin revisa na tela).
+  - **PDF escaneado** (sem camada de texto) ainda é recusado antes da IA —
+    melhoria futura possível (o Claude lê imagem em PDF).
+- [x] **Fix crítico: ArrayBuffer detached na leitura de PDF** *(07/07/2026, no
+  ar)*: o `unpdf`/pdf.js **detacha** o ArrayBuffer que recebe; como a IA virou
+  o caminho principal, logo após extrair o texto o mesmo buffer era convertido
+  em base64 pra IA → `TypeError: Cannot perform Construct on a detached
+  ArrayBuffer` → 500 em TODO upload de PDF. Corrigido dando uma **cópia**
+  (`bytes.slice(0)`) pro pdf.js em `analisarPdfFiscal` e `extrairTextoPdf`,
+  preservando o buffer original pro resto do fluxo (IA, SHA-256, R2). O mesmo
+  bug derrubaria o cadastro de PDF (hash/R2 usam o mesmo buffer). **Validado em
+  produção** ponta a ponta (upload lote → cadastro → enviar ao gestor → fila),
+  logs limpos via `wrangler tail`.
 - [ ] **Depois:** repositório GitHub + CI/CD (ainda não criado — só git local).
 
 ---

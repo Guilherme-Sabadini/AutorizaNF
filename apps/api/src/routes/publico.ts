@@ -7,6 +7,7 @@
 import { Hono } from 'hono';
 import { hashToken } from '../lib/tokens';
 import { compararEmTempoConstante } from '../lib/senha';
+import { normalizarPlaca } from '../lib/placa';
 
 type Bindings = {
   DB: D1Database;
@@ -113,7 +114,34 @@ type LinhaFila = {
   valor: number | null;
   natureza_operacao: string | null;
   data_emissao: string | null;
+  placa: string | null;
+  placa_ausente: number;
+  itens_json: string | null;
+  resumo_ia: string | null;
 };
+
+/** Itens/serviços da nota, do mais caro pro mais barato (os sem valor ficam
+ *  por último, na ordem em que vieram). JSON quebrado ou ausente vira []. */
+function itensOrdenados(itensJson: string | null): { descricao: string; valor: number | null }[] {
+  if (!itensJson) return [];
+  let itens: unknown;
+  try {
+    itens = JSON.parse(itensJson);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(itens)) return [];
+  return itens
+    .filter(
+      (item): item is { descricao: string; valor: number | null } =>
+        !!item && typeof item.descricao === 'string'
+    )
+    .map((item) => ({
+      descricao: item.descricao,
+      valor: typeof item.valor === 'number' ? item.valor : null,
+    }))
+    .sort((a, b) => (b.valor ?? -1) - (a.valor ?? -1));
+}
 
 function itemFila(n: LinhaFila) {
   return {
@@ -128,6 +156,13 @@ function itemFila(n: LinhaFila) {
     natureza_operacao: n.natureza_operacao,
     data_emissao: n.data_emissao,
     tem_pdf: n.tipo === 'nfse',
+    placa: n.placa,
+    placa_ausente: n.placa_ausente === 1,
+    itens: itensOrdenados(n.itens_json),
+    // Frase da IA pro gestor bater o olho e decidir (Etapa A2); pode ser null
+    // se o resumo em background ainda não rodou ou falhou — aí o card mostra
+    // só emitente/valor, que já são grandes.
+    resumo_ia: n.resumo_ia,
   };
 }
 
@@ -198,7 +233,8 @@ publicoRouter.post('/:token/fila', async (c) => {
 
   const { results } = await c.env.DB.prepare(
     `SELECT id, tipo, numero, serie, emitente_nome, emitente_cnpj, uf_emitente,
-            valor, natureza_operacao, data_emissao
+            valor, natureza_operacao, data_emissao, placa, placa_ausente, itens_json,
+            resumo_ia
      FROM notas
      WHERE gestor_id = ? AND status = 'enviada_gestor'
      ORDER BY criada_em ASC`
@@ -291,6 +327,76 @@ publicoRouter.post('/:token/responder', async (c) => {
   );
 
   return c.json({ ok: true, resultado: novoStatus, respondida_em: agora, nota_id: notaId });
+});
+
+// POST /api/publico/:token/placa — { pin?, nota_id, placa } — o gestor
+// preenche a placa quando a nota veio sem ela (Etapa B). Só vale enquanto a
+// nota ainda está pendente (status='enviada_gestor') — evita editar placa de
+// nota já respondida via replay do link. Auditado igual à rota admin
+// (PUT /api/notas/:id/placa), só trocando a origem pra 'gestor'.
+publicoRouter.post('/:token/placa', async (c) => {
+  const linha = await resolverToken(c.env, c.req.param('token'));
+  if (!linha) return c.json({ ok: false, erro: 'Este link não é válido.' }, 404);
+
+  const situacao = situacaoDoToken(linha.token_status);
+  if (situacao !== 'ativa') {
+    return c.json({ ok: false, erro: 'Este link não está mais ativo.', situacao }, 409);
+  }
+
+  let corpo: { pin?: unknown; nota_id?: unknown; placa?: unknown };
+  try {
+    corpo = await c.req.json();
+  } catch {
+    return c.json({ ok: false, erro: 'Envie os dados em JSON.' }, 400);
+  }
+
+  if (!(await pinConfere(c.env, linha.pin_hash, corpo.pin))) {
+    return c.json({ ok: false, erro: 'PIN incorreto.' }, 401);
+  }
+
+  const notaId = corpo.nota_id;
+  if (typeof notaId !== 'string' || notaId === '') {
+    return c.json({ ok: false, erro: 'Nota não informada.' }, 400);
+  }
+
+  if (typeof corpo.placa !== 'string' || corpo.placa.trim() === '') {
+    return c.json({ ok: false, erro: 'Informe a placa.' }, 400);
+  }
+  const placa = normalizarPlaca(corpo.placa);
+  if (!placa) {
+    return c.json({ ok: false, erro: 'Placa inválida — use o formato ABC1234 ou ABC1D23.' }, 400);
+  }
+
+  const nota = await c.env.DB.prepare('SELECT id, gestor_id, status, placa FROM notas WHERE id = ?')
+    .bind(notaId)
+    .first<{ id: string; gestor_id: string | null; status: string; placa: string | null }>();
+  if (!nota || nota.gestor_id !== linha.gestor_id) {
+    return c.json({ ok: false, erro: 'Esta nota não faz parte da sua fila.' }, 404);
+  }
+  if (nota.status !== 'enviada_gestor') {
+    return c.json({ ok: false, erro: 'Esta nota já foi respondida.', situacao: 'respondida' }, 409);
+  }
+
+  const agora = new Date().toISOString();
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `UPDATE notas SET placa = ?, placa_origem = 'manual', placa_ausente = 0, atualizada_em = ?
+       WHERE id = ? AND status = 'enviada_gestor'`
+    ).bind(placa, agora, notaId),
+    c.env.DB.prepare(
+      `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+       VALUES (?, ?, 'placa_editada', ?, ?, ?, ?)`
+    ).bind(
+      crypto.randomUUID(),
+      notaId,
+      JSON.stringify({ antes: nota.placa, depois: placa, origem: 'gestor' }),
+      c.req.header('cf-connecting-ip') ?? null,
+      c.req.header('user-agent') ?? null,
+      agora
+    ),
+  ]);
+
+  return c.json({ ok: true, nota_id: notaId, placa });
 });
 
 // GET /api/publico/:token/arquivo?nota=<id> — documento (PDF da NFS-e) de uma

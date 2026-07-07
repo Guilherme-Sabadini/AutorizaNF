@@ -35,6 +35,13 @@ const UF_POR_CODIGO_IBGE: Record<string, string> = {
   '53': 'DF',
 };
 
+/** Um item/serviço da nota, com valor pra ordenar os principais (Etapa B). */
+export interface ItemNota {
+  descricao: string;
+  /** Em CENTAVOS; null quando o XML não trouxe (melhor esforço). */
+  valor: number | null;
+}
+
 // Dados extraídos do XML — nomes idênticos ao contrato da API
 export interface DadosDocumentoFiscal {
   tipo: 'nfe' | 'cte';
@@ -54,6 +61,14 @@ export interface DadosDocumentoFiscal {
    * de IA e na busca de placa — melhor esforço, lista vazia se não houver.
    */
   itens_descricoes: string[];
+  /**
+   * Itens/serviços com valor (Etapa B — tela de aprovação): mesmas descrições
+   * de `itens_descricoes`, cada uma com o valor do item em centavos (NF-e:
+   * det/prod/vProd; CT-e: não quebra por item, usa o valor total do
+   * documento). `valor: null` quando o XML não trouxe. Lista vazia se não
+   * houver itens.
+   */
+  itens: ItemNota[];
   /**
    * Informações complementares (Etapa A): NF-e = infAdic/infCpl (+ infAdFisco);
    * CT-e = compl/xObs. É onde placa costuma aparecer. null se não houver.
@@ -222,17 +237,23 @@ export function parseDocumentoFiscal(xmlTexto: string): ResultadoParse {
   // Itens e informações complementares (Etapa A) — tudo melhor esforço:
   // ausência vira lista vazia/null, nunca erro.
   const itensDescricoes: string[] = [];
+  const itens: ItemNota[] = [];
   let infoComplementar: string | null = null;
   if (infNFe) {
     // NF-e: um <det> por item; a descrição é prod/xProd e o infAdProd (texto
-    // livre por item) costuma trazer placa/observações — vai junto.
+    // livre por item) costuma trazer placa/observações — vai junto. O valor
+    // do item (prod/vProd) só entra em `itens` (Etapa B), não na descrição.
     for (const det of lista(inf['det'])) {
       const detObj = objeto(det);
       if (!detObj) continue;
-      const xProd = texto(objeto(detObj['prod'])?.['xProd']);
+      const prod = objeto(detObj['prod']);
+      const xProd = texto(prod?.['xProd']);
       const infAdProd = texto(detObj['infAdProd']);
       const descricao = [xProd, infAdProd].filter(Boolean).join(' — ');
-      if (descricao) itensDescricoes.push(descricao);
+      if (descricao) {
+        itensDescricoes.push(descricao);
+        itens.push({ descricao, valor: valorParaCentavos(texto(prod?.['vProd'])) });
+      }
     }
     const infAdic = objeto(inf['infAdic']);
     const partes = [texto(infAdic?.['infCpl']), texto(infAdic?.['infAdFisco'])].filter(
@@ -241,11 +262,15 @@ export function parseDocumentoFiscal(xmlTexto: string): ResultadoParse {
     infoComplementar = partes.length > 0 ? partes.join('\n') : null;
   } else {
     // CT-e: não tem itens; o análogo é o produto predominante da carga, e as
-    // observações livres ficam em compl/xObs.
+    // observações livres ficam em compl/xObs. Não quebra valor por item — o
+    // item único usa o valor total do serviço (já calculado acima).
     const proPred = texto(
       objeto(objeto(inf['infCTeNorm'])?.['infCarga'])?.['proPred']
     );
-    if (proPred) itensDescricoes.push(proPred);
+    if (proPred) {
+      itensDescricoes.push(proPred);
+      itens.push({ descricao: proPred, valor });
+    }
     infoComplementar = texto(objeto(inf['compl'])?.['xObs']);
   }
 
@@ -261,6 +286,7 @@ export function parseDocumentoFiscal(xmlTexto: string): ResultadoParse {
     natureza_operacao: texto(ide?.['natOp']),
     data_emissao: texto(ide?.['dhEmi']),
     itens_descricoes: itensDescricoes,
+    itens,
     info_complementar: infoComplementar,
   };
 

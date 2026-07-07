@@ -605,6 +605,20 @@ export interface NotaFila {
   natureza_operacao: string | null
   data_emissao: string | null
   tem_pdf: boolean
+  /** Placa canônica (ABC1234/ABC1D23) — null se ainda não identificada */
+  placa: string | null
+  /** true = nota de gestor de manutenção sem placa (aviso, não bloqueio) */
+  placa_ausente: boolean
+  /** Itens/serviços da nota, já ordenados do mais caro pro mais barato */
+  itens: ItemNota[]
+  /** Frase curta da IA pro gestor decidir — null enquanto não gerou/falhou */
+  resumo_ia: string | null
+}
+
+export interface ItemNota {
+  descricao: string
+  /** Em centavos; null quando o documento não trouxe o valor do item */
+  valor: number | null
 }
 
 export interface RespostaFila {
@@ -634,6 +648,21 @@ export async function responderNotaPublica(
 ): Promise<{ resultado: 'autorizada' | 'recusada'; nota_id: string }> {
   return requisitar<{ ok: true; resultado: 'autorizada' | 'recusada'; nota_id: string }>(
     `/api/publico/${token}/responder`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(dados),
+    },
+  )
+}
+
+/** Preenche/corrige a placa de uma nota da fila (Etapa B, gestor sem sessão). */
+export async function editarPlacaPublica(
+  token: string,
+  dados: { nota_id: string; placa: string; pin?: string },
+): Promise<{ nota_id: string; placa: string }> {
+  return requisitar<{ ok: true; nota_id: string; placa: string }>(
+    `/api/publico/${token}/placa`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

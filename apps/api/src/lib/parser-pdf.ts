@@ -5,7 +5,7 @@
 // nunca tratada como definitiva do jeito que o XML é.
 import { extractText, getDocumentProxy } from 'unpdf';
 import { ufDaChave, validarDvChave } from './parser-fiscal';
-import { extrairNfseComIa } from './ia-extracao';
+import { extrairNfseComIa, extrairDanfeComIa } from './ia-extracao';
 
 // CNPJ raiz da Barbieri Transportes (8 primeiros dígitos, sem filial/DV).
 // Nas NFS-e recebidas, a Barbieri é sempre a TOMADORA do serviço — então
@@ -48,7 +48,9 @@ export type ResultadoParsePdf =
  */
 export async function extrairTextoPdf(bytes: ArrayBuffer): Promise<string | null> {
   try {
-    const pdf = await getDocumentProxy(new Uint8Array(bytes));
+    // Cópia pro pdf.js (ver comentário em analisarPdfFiscal): ele detacha o
+    // buffer recebido, e quem chama pode precisar de `bytes` intacto depois.
+    const pdf = await getDocumentProxy(new Uint8Array(bytes.slice(0)));
     const extraido = await extractText(pdf, { mergePages: true });
     const texto = extraido.text;
     return texto && texto.trim().length >= 20 ? texto : null;
@@ -107,7 +109,11 @@ const PARADAS_NATUREZA =
 
 // ---- DANFE de NF-e/CT-e (a chave de acesso já entrega a maior parte) ----
 
-function parseDanfeNfe(texto: string): ResultadoParsePdf {
+async function parseDanfeNfe(
+  texto: string,
+  bytes: ArrayBuffer,
+  apiKeyAnthropic?: string
+): Promise<ResultadoParsePdf> {
   const mChave = texto.match(/CHAVE DE ACESSO/i);
   if (!mChave || mChave.index === undefined) {
     return { ok: false, erro: 'Não foi possível localizar a chave de acesso no PDF.' };
@@ -138,40 +144,68 @@ function parseDanfeNfe(texto: string): ResultadoParsePdf {
   const ufEmitente = ufDaChave(chave);
   if (!ufEmitente) avisos.push('UF do emitente não identificada pela chave — escolha o gestor manualmente');
 
-  const valorTexto =
-    primeiroGrupo(/VALOR TOTAL DA NOTA\s+([\d.,]+)/i, texto) ??
-    primeiroGrupo(/Valor Total:\s*([\d.,]+)/i, texto);
-  if (!valorTexto) {
+  // valor/data/natureza/nome: a IA lê o PDF pelo significado — é o caminho
+  // principal, porque DANFEs de emissores diferentes usam rótulos/posições
+  // bem variados e a busca por rótulo fixo erra (ou pega o valor errado) em
+  // muitos layouts. A regex por rótulo fica só como REDE DE SEGURANÇA, pro
+  // caso de a IA estar indisponível (sem ANTHROPIC_API_KEY) ou falhar.
+  // A chave de acesso e tudo que se deriva dela (tipo, CNPJ, UF, série,
+  // número) NUNCA passam por IA — vêm só de regra fixa, que é infalível.
+  let valor: number | null = null;
+  let dataEmissao: string | null = null;
+  let natureza: string | null = null;
+  let emitenteNome: string | null = null;
+  let veioDaIa = false;
+
+  if (apiKeyAnthropic) {
+    const viaIa = await extrairDanfeComIa(bytes, apiKeyAnthropic);
+    if (viaIa) {
+      veioDaIa = true;
+      if (viaIa.valor !== null) valor = Math.round(viaIa.valor * 100);
+      dataEmissao = viaIa.data_emissao;
+      natureza = viaIa.natureza_operacao;
+      emitenteNome = viaIa.emitente_nome;
+    }
+  }
+
+  // Rede de segurança por rótulo: completa só o que a IA não trouxe (ou tudo,
+  // quando não há IA disponível).
+  if (valor === null) {
+    const valorTexto =
+      primeiroGrupo(/VALOR TOTAL DA NOTA\s+([\d.,]+)/i, texto) ??
+      primeiroGrupo(/Valor Total:\s*([\d.,]+)/i, texto);
+    if (valorTexto) valor = paraCentavosBr(valorTexto);
+  }
+  if (!dataEmissao) {
+    const dataTexto =
+      primeiroGrupo(/DATA DA EMISSÃO\s+(\d{2}\/\d{2}\/\d{4})/i, texto) ??
+      primeiroGrupo(/Emissão:\s*(\d{2}\/\d{2}\/\d{4})/i, texto);
+    if (dataTexto) dataEmissao = dataBrParaIso(dataTexto);
+  }
+  if (!natureza) {
+    natureza = primeiroGrupo(
+      new RegExp(`NATUREZA DA OPERAÇÃO\\s+([A-ZÀ-Ü0-9 \\-/]{3,60}?)\\s+${PARADAS_NATUREZA}`, 'i'),
+      texto
+    );
+  }
+  if (!emitenteNome) {
+    // Nome perto do CNPJ que veio da chave (papel timbrado mostra os dois lados)
+    const cnpjFormatado = cnpjEmitente.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, '$1.$2.$3/$4-$5');
+    const idxCnpj = texto.indexOf(cnpjFormatado);
+    if (idxCnpj !== -1) {
+      const depois = texto.slice(idxCnpj, idxCnpj + 300);
+      const antes = texto.slice(Math.max(0, idxCnpj - 150), idxCnpj);
+      emitenteNome = primeiroNomeEmpresa(depois) ?? ultimoNomeEmpresa(antes);
+    }
+  }
+
+  if (veioDaIa) {
+    avisos.push('Dados lidos por IA a partir do PDF — confira antes de salvar.');
+  }
+  if (valor === null) {
     return { ok: false, erro: 'Não foi possível encontrar o valor total da nota no PDF.' };
   }
-  const valor = paraCentavosBr(valorTexto);
-  if (valor === null) {
-    return { ok: false, erro: 'O valor total encontrado no PDF não pôde ser lido.' };
-  }
-
-  const dataTexto =
-    primeiroGrupo(/DATA DA EMISSÃO\s+(\d{2}\/\d{2}\/\d{4})/i, texto) ??
-    primeiroGrupo(/Emissão:\s*(\d{2}\/\d{2}\/\d{4})/i, texto);
-  const dataEmissao = dataTexto ? dataBrParaIso(dataTexto) : null;
   if (!dataEmissao) avisos.push('Data de emissão não identificada — confira manualmente');
-
-  const natureza = primeiroGrupo(
-    new RegExp(`NATUREZA DA OPERAÇÃO\\s+([A-ZÀ-Ü0-9 \\-/]{3,60}?)\\s+${PARADAS_NATUREZA}`, 'i'),
-    texto
-  );
-
-  // Nome do emitente: busca uma linha com sufixo de razão social (LTDA, ME,
-  // EIRELI, S/A...) perto do CNPJ que veio da chave — melhor esforço. Alguns
-  // DANFEs mostram o nome LOGO DEPOIS do CNPJ do emitente (bloco de endereço
-  // no estilo "papel timbrado"), então procuramos os dois lados.
-  const cnpjFormatado = cnpjEmitente.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, '$1.$2.$3/$4-$5');
-  const idxCnpj = texto.indexOf(cnpjFormatado);
-  let emitenteNome: string | null = null;
-  if (idxCnpj !== -1) {
-    const depois = texto.slice(idxCnpj, idxCnpj + 300);
-    const antes = texto.slice(Math.max(0, idxCnpj - 150), idxCnpj);
-    emitenteNome = primeiroNomeEmpresa(depois) ?? ultimoNomeEmpresa(antes);
-  }
   if (!emitenteNome) {
     avisos.push('Não foi possível confirmar o nome do emitente automaticamente — confira antes de salvar');
   }
@@ -298,7 +332,7 @@ function parseDanfse(texto: string): ResultadoParsePdf {
 /** Converte o resultado da IA pro formato comum de resultado de parse. */
 function resultadoDaIa(dados: NonNullable<Awaited<ReturnType<typeof extrairNfseComIa>>>): ResultadoParsePdf | null {
   if (dados.valor === null) return null; // valor é essencial — sem ele não vale a pena usar
-  const avisos = ['Dados lidos automaticamente por IA (layout de NFS-e não reconhecido pelos padrões comuns) — confira antes de salvar.'];
+  const avisos = ['Dados lidos por IA a partir do PDF (NFS-e) — confira antes de salvar.'];
   if (!dados.emitente_nome) avisos.push('Nome do prestador não identificado — confira manualmente');
   if (!dados.numero) avisos.push('Número da nota não identificado — confira manualmente');
   if (!dados.data_emissao) avisos.push('Data de emissão não identificada — confira manualmente');
@@ -329,7 +363,10 @@ export async function analisarPdfFiscal(
 ): Promise<ResultadoParsePdf> {
   let texto: string;
   try {
-    const pdf = await getDocumentProxy(new Uint8Array(bytes));
+    // pdf.js DESTACA (detach) o ArrayBuffer que recebe — depois disso o mesmo
+    // buffer não pode mais ser lido (base64 pra IA, hash, R2). Passamos uma
+    // CÓPIA pro pdf.js e preservamos `bytes` intacto pro resto do fluxo.
+    const pdf = await getDocumentProxy(new Uint8Array(bytes.slice(0)));
     const extraido = await extractText(pdf, { mergePages: true });
     texto = extraido.text;
   } catch {
@@ -341,27 +378,28 @@ export async function analisarPdfFiscal(
   }
 
   // NFS-e primeiro (a DANFSe também contém "NFS-e"; se não checasse antes,
-  // poderia cair no ramo de NF-e por engano). O padrão NACIONAL (DANFSe v1.0)
-  // tem layout fixo e é lido por regra — rápido, grátis e preciso. A IA entra
-  // só como REFORÇO, pros layouts municipais antigos que a regra não cobre.
+  // poderia cair no ramo de NF-e por engano). A IA lê o PDF pelo significado —
+  // é o caminho PRINCIPAL, porque cada prefeitura tem um layout diferente e a
+  // regra fixa (parseDanfse, só o padrão nacional) erra na maioria dos
+  // municipais. A leitura por regra fica de REDE DE SEGURANÇA, pro caso de a
+  // IA estar indisponível ou falhar.
   const ehNfse = /NFS-?e|DANFSe|NOTA FISCAL DE SERVI/i.test(texto);
   if (ehNfse) {
-    const viaTexto = parseDanfse(texto);
-    if (viaTexto.ok) return { ...viaTexto, texto };
     if (apiKeyAnthropic) {
       const viaIa = await extrairNfseComIa(bytes, apiKeyAnthropic);
       const resultadoIa = viaIa ? resultadoDaIa(viaIa) : null;
       if (resultadoIa?.ok) return { ...resultadoIa, texto };
     }
-    return viaTexto; // devolve o erro da leitura por texto → cai no form manual
+    const viaTexto = parseDanfse(texto);
+    return viaTexto.ok ? { ...viaTexto, texto } : viaTexto; // erro → form manual
   }
 
-  // DANFE de NF-e/CT-e: a chave de acesso é padrão NACIONAL (SEFAZ) — mesmo
-  // formato pra qualquer empresa/estado, então esse caminho é confiável por
-  // regra fixa, sem IA.
+  // DANFE de NF-e/CT-e: a chave de acesso vem por regra fixa (padrão nacional
+  // SEFAZ, com dígito verificador) e o resto do documento pela IA — ver
+  // parseDanfeNfe.
   const pareceDanfe = /CHAVE DE ACESSO/i.test(texto) && /DANFE|NF-?e|CT-?e/i.test(texto);
   if (pareceDanfe) {
-    const resultado = parseDanfeNfe(texto);
+    const resultado = await parseDanfeNfe(texto, bytes, apiKeyAnthropic);
     return resultado.ok ? { ...resultado, texto } : resultado;
   }
 

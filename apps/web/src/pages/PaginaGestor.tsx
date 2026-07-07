@@ -7,6 +7,7 @@ import { useParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import {
   ApiError,
+  editarPlacaPublica,
   entrarFila,
   obterStatusLink,
   responderNotaPublica,
@@ -53,6 +54,20 @@ function CartaoMensagem({
   )
 }
 
+// Tela cheia de feedback (autorizada/recusada), mostrada por alguns segundos
+// antes de avançar sozinho pra próxima nota da fila.
+function CartaoResultado({ resultado }: { resultado: 'autorizada' | 'recusada' }) {
+  const autorizada = resultado === 'autorizada'
+  return (
+    <div className="animate-fade-in rounded-3xl bg-white p-10 text-center shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
+      <p className="text-6xl">{autorizada ? '✅' : '❌'}</p>
+      <h2 className="mt-4 text-xl font-semibold text-gray-900">
+        {autorizada ? 'Nota autorizada!' : 'Nota recusada.'}
+      </h2>
+    </div>
+  )
+}
+
 // Card de uma nota na fila, com os botões de responder (confirmação em 2 passos)
 function CartaoNota({
   nota,
@@ -60,16 +75,21 @@ function CartaoNota({
   pin,
   destacada,
   onRespondida,
+  onPlacaAtualizada,
 }: {
   nota: NotaFila
   token: string
   pin: string
   destacada: boolean
   onRespondida: (notaId: string, resultado: 'autorizada' | 'recusada') => void
+  onPlacaAtualizada: (notaId: string, novaPlaca: string) => void
 }) {
   const [etapa, setEtapa] = useState<'resumo' | 'confirmar' | 'recusar'>('resumo')
   const [motivo, setMotivo] = useState('')
   const [enviando, setEnviando] = useState(false)
+  const [placaEdicao, setPlacaEdicao] = useState('')
+  const [salvandoPlaca, setSalvandoPlaca] = useState(false)
+  const [mostrarTodosItens, setMostrarTodosItens] = useState(false)
 
   async function responder(decisao: 'autorizar' | 'recusar') {
     setEnviando(true)
@@ -84,6 +104,22 @@ function CartaoNota({
     } catch (e) {
       toast.error(e instanceof ApiError ? e.message : 'Não foi possível responder. Tente de novo.')
       setEnviando(false)
+    }
+  }
+
+  async function salvarPlaca() {
+    setSalvandoPlaca(true)
+    try {
+      const r = await editarPlacaPublica(token, {
+        nota_id: nota.nota_id,
+        placa: placaEdicao.trim(),
+        pin: pin || undefined,
+      })
+      onPlacaAtualizada(nota.nota_id, r.placa)
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : 'Não foi possível salvar a placa. Tente de novo.')
+    } finally {
+      setSalvandoPlaca(false)
     }
   }
 
@@ -103,6 +139,14 @@ function CartaoNota({
           <span className="text-xs font-medium text-blue-600">aberta pelo link</span>
         )}
       </div>
+      {/* Resumo da IA em destaque no topo — é a frase que o gestor lê pra
+          decidir (Etapa A2/B2). Quando ainda não existe, o emitente e o valor
+          abaixo (ambos grandes) já dão o essencial, então não mostramos nada. */}
+      {nota.resumo_ia && (
+        <p className="mt-3 rounded-2xl bg-blue-50 p-4 text-base leading-relaxed text-gray-800">
+          {nota.resumo_ia}
+        </p>
+      )}
       <h2 className="mt-3 text-lg font-semibold leading-snug text-gray-900">
         {nota.emitente_nome ?? '(emitente não informado)'}
       </h2>
@@ -133,6 +177,12 @@ function CartaoNota({
             <dd className="mt-0.5 text-gray-800">{nota.uf_emitente}</dd>
           </div>
         )}
+        {nota.placa && (
+          <div>
+            <dt className="text-xs text-gray-400">Placa</dt>
+            <dd className="mt-0.5 font-mono text-gray-800">{nota.placa}</dd>
+          </div>
+        )}
         {nota.natureza_operacao && (
           <div className="col-span-2">
             <dt className="text-xs text-gray-400">Natureza da operação</dt>
@@ -140,6 +190,59 @@ function CartaoNota({
           </div>
         )}
       </dl>
+
+      {nota.placa_ausente && (
+        <div className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 p-4">
+          <p className="text-sm font-medium text-amber-800">⚠ Falta a placa do veículo</p>
+          <div className="mt-2 flex gap-2">
+            <input
+              value={placaEdicao}
+              onChange={(e) => setPlacaEdicao(e.target.value.toUpperCase())}
+              placeholder="ABC1D23"
+              maxLength={8}
+              className="campo h-11 flex-1 font-mono uppercase"
+            />
+            <button
+              type="button"
+              disabled={salvandoPlaca || placaEdicao.trim() === ''}
+              onClick={salvarPlaca}
+              className="btn-primary px-4"
+            >
+              {salvandoPlaca ? 'Salvando…' : 'Salvar'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {nota.itens.length > 0 && (
+        <div className="mt-4">
+          <p className="text-xs uppercase tracking-wide text-gray-400">Itens / serviços</p>
+          <ul className="mt-2 space-y-1.5">
+            {(mostrarTodosItens ? nota.itens : nota.itens.slice(0, 3)).map((item, i) => (
+              <li
+                key={i}
+                className="flex items-baseline justify-between gap-3 text-xs text-gray-600"
+              >
+                <span className="truncate">{item.descricao}</span>
+                {item.valor !== null && (
+                  <span className="shrink-0 font-medium text-gray-700">
+                    {dinheiro(item.valor)}
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+          {nota.itens.length > 3 && (
+            <button
+              type="button"
+              onClick={() => setMostrarTodosItens((v) => !v)}
+              className="mt-2 text-xs font-medium text-blue-600 hover:underline"
+            >
+              {mostrarTodosItens ? 'Ver menos' : `Ver mais (+${nota.itens.length - 3})`}
+            </button>
+          )}
+        </div>
+      )}
 
       {nota.tem_pdf && (
         <a
@@ -157,17 +260,17 @@ function CartaoNota({
         <div className="mt-4 grid grid-cols-2 gap-3">
           <button
             type="button"
-            onClick={() => setEtapa('confirmar')}
-            className="rounded-full bg-green-600 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-green-700"
+            onClick={() => setEtapa('recusar')}
+            className="flex min-h-16 items-center justify-center rounded-full bg-red-600 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-red-700"
           >
-            ✅ Autorizar
+            ❌ Recusar
           </button>
           <button
             type="button"
-            onClick={() => setEtapa('recusar')}
-            className="rounded-full bg-red-600 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-red-700"
+            onClick={() => setEtapa('confirmar')}
+            className="flex min-h-16 items-center justify-center rounded-full bg-green-600 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-green-700"
           >
-            ❌ Recusar
+            ✅ Autorizar
           </button>
         </div>
       )}
@@ -182,7 +285,7 @@ function CartaoNota({
               type="button"
               onClick={() => responder('autorizar')}
               disabled={enviando}
-              className="rounded-full bg-green-600 py-3 text-sm font-semibold text-white transition-colors hover:bg-green-700 disabled:bg-gray-300"
+              className="flex min-h-16 items-center justify-center rounded-full bg-green-600 text-sm font-semibold text-white transition-colors hover:bg-green-700 disabled:bg-gray-300"
             >
               {enviando ? 'Enviando…' : 'Sim, autorizar'}
             </button>
@@ -213,7 +316,7 @@ function CartaoNota({
               type="button"
               onClick={() => responder('recusar')}
               disabled={!motivoOk || enviando}
-              className="rounded-full bg-red-600 py-3 text-sm font-semibold text-white transition-colors hover:bg-red-700 disabled:cursor-not-allowed disabled:bg-gray-300"
+              className="flex min-h-16 items-center justify-center rounded-full bg-red-600 text-sm font-semibold text-white transition-colors hover:bg-red-700 disabled:cursor-not-allowed disabled:bg-gray-300"
             >
               {enviando ? 'Enviando…' : 'Confirmar recusa'}
             </button>
@@ -235,6 +338,64 @@ function CartaoNota({
   )
 }
 
+// Teclado numérico próprio pro PIN (grid 3×4, botões ≥64px) — evita abrir o
+// teclado nativo do celular. O onKeyDown no container também aceita teclado
+// físico (útil pra testar no desktop e dá suporte básico de acessibilidade).
+function TecladoNumerico({
+  valor,
+  aoAlterar,
+  tamanhoMax = 6,
+}: {
+  valor: string
+  aoAlterar: (v: string) => void
+  tamanhoMax?: number
+}) {
+  function digitar(d: string) {
+    if (valor.length < tamanhoMax) aoAlterar(valor + d)
+  }
+  function apagar() {
+    aoAlterar(valor.slice(0, -1))
+  }
+  function aoTeclado(e: React.KeyboardEvent) {
+    if (/^[0-9]$/.test(e.key)) digitar(e.key)
+    else if (e.key === 'Backspace') apagar()
+  }
+
+  const teclas = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', '⌫']
+
+  return (
+    <div tabIndex={0} onKeyDown={aoTeclado} className="mt-5 outline-none">
+      <div className="mb-5 flex justify-center gap-3">
+        {Array.from({ length: tamanhoMax }).map((_, i) => (
+          <span
+            key={i}
+            className={`h-3.5 w-3.5 rounded-full border-2 ${
+              i < valor.length ? 'border-blue-600 bg-blue-600' : 'border-gray-300'
+            }`}
+          />
+        ))}
+      </div>
+      <div className="grid grid-cols-3 gap-3">
+        {teclas.map((t, i) =>
+          t === '' ? (
+            <div key={i} />
+          ) : (
+            <button
+              key={i}
+              type="button"
+              aria-label={t === '⌫' ? 'Apagar' : `Dígito ${t}`}
+              onClick={() => (t === '⌫' ? apagar() : digitar(t))}
+              className="min-h-16 rounded-2xl bg-gray-50 text-xl font-semibold text-gray-800 transition-colors hover:bg-gray-100"
+            >
+              {t}
+            </button>
+          ),
+        )}
+      </div>
+    </div>
+  )
+}
+
 export default function PaginaGestor() {
   const { token } = useParams<{ token: string }>()
 
@@ -248,6 +409,11 @@ export default function PaginaGestor() {
   const [pendentes, setPendentes] = useState<NotaFila[]>([])
   const [notaLinkId, setNotaLinkId] = useState<string | null>(null)
   const [respondidas, setRespondidas] = useState(0)
+  const [totalFila, setTotalFila] = useState(0)
+  const [resultado, setResultado] = useState<{
+    notaId: string
+    tipo: 'autorizada' | 'recusada'
+  } | null>(null)
 
   // Passo 1: valida o link
   useEffect(() => {
@@ -287,7 +453,16 @@ export default function PaginaGestor() {
         const fila = await entrarFila(token, pinDigitado)
         setGestorNome(fila.gestor_nome)
         setNotaLinkId(fila.nota_link_id)
-        setPendentes(fila.pendentes)
+        // A nota que veio do link (a mensagem que o gestor recebeu) abre
+        // primeiro; as demais mantêm a ordem que já vem do backend.
+        const ordenada = [...fila.pendentes]
+        const idxLink = ordenada.findIndex((n) => n.nota_id === fila.nota_link_id)
+        if (idxLink > 0) {
+          const [notaDoLink] = ordenada.splice(idxLink, 1)
+          ordenada.unshift(notaDoLink)
+        }
+        setPendentes(ordenada)
+        setTotalFila(ordenada.length)
         setFase('fila')
       } catch (e) {
         if (e instanceof ApiError && e.status === 401) {
@@ -302,10 +477,28 @@ export default function PaginaGestor() {
     [token],
   )
 
-  function aoResponder(notaId: string, resultado: 'autorizada' | 'recusada') {
-    setPendentes((atual) => atual.filter((n) => n.nota_id !== notaId))
-    setRespondidas((n) => n + 1)
-    toast.success(resultado === 'autorizada' ? 'Nota autorizada!' : 'Nota recusada.')
+  // O CartaoNota chama isso assim que a resposta é aceita pelo servidor — só
+  // troca o card pela tela cheia de resultado. A remoção de fato da fila
+  // (e o avanço pra próxima nota) acontece no useEffect abaixo, depois do
+  // tempo de exibição do feedback.
+  function aoResultadoImediato(notaId: string, tipo: 'autorizada' | 'recusada') {
+    setResultado({ notaId, tipo })
+  }
+
+  useEffect(() => {
+    if (!resultado) return
+    const timer = setTimeout(() => {
+      setPendentes((atual) => atual.filter((n) => n.nota_id !== resultado.notaId))
+      setRespondidas((n) => n + 1)
+      setResultado(null)
+    }, 1400)
+    return () => clearTimeout(timer)
+  }, [resultado])
+
+  function aoAtualizarPlaca(notaId: string, novaPlaca: string) {
+    setPendentes((atual) =>
+      atual.map((n) => (n.nota_id === notaId ? { ...n, placa: novaPlaca, placa_ausente: false } : n)),
+    )
   }
 
   // ---- Render por fase ----
@@ -369,15 +562,7 @@ export default function PaginaGestor() {
           <p className="mt-1 text-center text-sm text-gray-500">
             Digite seu PIN para ver as notas que precisam da sua autorização.
           </p>
-          <input
-            type="password"
-            inputMode="numeric"
-            autoFocus
-            value={pin}
-            onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
-            placeholder="••••"
-            className="mt-5 w-full rounded-2xl border border-gray-200 bg-gray-50 px-4 py-3 text-center text-2xl tracking-[0.4em] text-gray-900 outline-none focus:border-blue-400 focus:bg-white focus:ring-2 focus:ring-blue-100"
-          />
+          <TecladoNumerico valor={pin} aoAlterar={setPin} />
           {erroPin && <p className="mt-3 text-center text-sm text-red-600">{erroPin}</p>}
           <button
             type="submit"
@@ -404,31 +589,28 @@ export default function PaginaGestor() {
     )
   }
 
+  const notaAtual = pendentes[0]
+  const indiceAtual = totalFila - pendentes.length + 1
+
   return (
     <Moldura>
       <div className="space-y-4">
-        <p className="px-1 text-sm text-gray-500">
-          {gestorNome && (
-            <>
-              Olá, <span className="font-medium text-gray-800">{gestorNome}</span>!{' '}
-            </>
-          )}
-          Você tem{' '}
-          <span className="font-medium text-gray-800">
-            {pendentes.length} nota{pendentes.length > 1 ? 's' : ''}
-          </span>{' '}
-          pra revisar.
+        <p className="px-1 text-center text-xs font-medium uppercase tracking-wide text-gray-400">
+          Nota {indiceAtual} de {totalFila}
         </p>
-        {pendentes.map((nota) => (
+        {resultado ? (
+          <CartaoResultado resultado={resultado.tipo} />
+        ) : (
           <CartaoNota
-            key={nota.nota_id}
-            nota={nota}
+            key={notaAtual.nota_id}
+            nota={notaAtual}
             token={token!}
             pin={pin}
-            destacada={nota.nota_id === notaLinkId}
-            onRespondida={aoResponder}
+            destacada={notaAtual.nota_id === notaLinkId}
+            onRespondida={aoResultadoImediato}
+            onPlacaAtualizada={aoAtualizarPlaca}
           />
-        ))}
+        )}
       </div>
     </Moldura>
   )

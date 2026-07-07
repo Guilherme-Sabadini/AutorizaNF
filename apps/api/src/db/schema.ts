@@ -98,6 +98,9 @@ export const notas = sqliteTable(
     placaOrigem: text('placa_origem', { enum: ['regex', 'ia', 'manual'] }),
     // 1 = nota sem placa roteada pra gestor de manutenção (aviso, não bloqueio)
     placaAusente: integer('placa_ausente').notNull().default(0),
+    // JSON: [{descricao, valor}] dos itens/serviços da nota (Etapa B), valor
+    // em centavos ou null. Null = sem itens (NFS-e manual, PDF, etc.)
+    itensJson: text('itens_json'),
     criadaEm: text('criada_em')
       .notNull()
       .default(sql`(datetime('now'))`),

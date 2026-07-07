@@ -80,12 +80,14 @@ const xmlNfe = `<?xml version="1.0" encoding="UTF-8"?>
       <det nItem="1">
         <prod>
           <xProd>Pneu 295/80 R22.5 liso</xProd>
+          <vProd>900.00</vProd>
         </prod>
         <infAdProd>Aplicado no veiculo placa ABC-1234</infAdProd>
       </det>
       <det nItem="2">
         <prod>
           <xProd>Alinhamento e balanceamento</xProd>
+          <vProd>334.56</vProd>
         </prod>
       </det>
       <total>
