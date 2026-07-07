@@ -415,6 +415,37 @@ export async function atualizarPlacaNota(
   return dados.nota
 }
 
+/** Campos que o admin pode corrigir na nota (todos opcionais — só os enviados
+ *  mudam). `valor` em centavos. Só antes de a nota ser autorizada. */
+export interface CamposEditaveisNota {
+  emitente_nome?: string
+  emitente_cnpj?: string | null
+  valor?: number
+  numero?: string | null
+  serie?: string | null
+  data_emissao?: string | null
+  natureza_operacao?: string | null
+  gestor_id?: string
+}
+
+/** Corrige dados extraídos e/ou troca o destinatário (PUT parcial). Auditado. */
+export async function editarNota(
+  id: string,
+  campos: CamposEditaveisNota,
+): Promise<NotaDetalhe> {
+  const dados = await requisitar<{ ok: true; nota: NotaDetalhe }>(`/api/notas/${id}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(campos),
+  })
+  return dados.nota
+}
+
+/** Exclui a nota (registro + arquivos do R2). Só antes de autorizar. */
+export async function excluirNota(id: string): Promise<void> {
+  await requisitar(`/api/notas/${id}`, { method: 'DELETE' })
+}
+
 // ---------- Arquivos protegidos ----------
 // As rotas /api/notas/:id/{arquivo,boleto,snapshot} exigem a sessão no header
 // Authorization — um <a href> puro NÃO manda esse header (dava 401 desde que o

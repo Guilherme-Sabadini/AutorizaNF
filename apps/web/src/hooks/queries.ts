@@ -6,13 +6,16 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   atualizarPlacaNota,
   desfazerEnviadaFinanceiro,
+  editarNota,
   enviarLote,
   enviarWhatsApp,
+  excluirNota,
   listarFilaPagar,
   listarGestores,
   listarNotas,
   marcarEnviadaFinanceiro,
   obterNota,
+  type CamposEditaveisNota,
   type FiltrosNotas,
 } from '../lib/api'
 
@@ -115,6 +118,33 @@ export function useEnviarLote() {
   return useMutation({
     mutationFn: (notaIds: string[]) => enviarLote(notaIds),
     onSuccess: () => {
+      qc.invalidateQueries({ queryKey: chaves.notasTodas })
+      qc.invalidateQueries({ queryKey: chaves.filaPagar })
+    },
+  })
+}
+
+// Editar dados / trocar destinatário: atualiza a nota no cache e revalida as
+// listas (emitente, valor, gestor aparecem lá).
+export function useEditarNota() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, campos }: { id: string; campos: CamposEditaveisNota }) =>
+      editarNota(id, campos),
+    onSuccess: (nota) => {
+      qc.setQueryData(chaves.nota(nota.id), nota)
+      qc.invalidateQueries({ queryKey: chaves.notasTodas })
+    },
+  })
+}
+
+// Excluir: tira a nota do cache e revalida listas e fila a pagar.
+export function useExcluirNota() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (id: string) => excluirNota(id),
+    onSuccess: (_resultado, id) => {
+      qc.removeQueries({ queryKey: chaves.nota(id) })
       qc.invalidateQueries({ queryKey: chaves.notasTodas })
       qc.invalidateQueries({ queryKey: chaves.filaPagar })
     },

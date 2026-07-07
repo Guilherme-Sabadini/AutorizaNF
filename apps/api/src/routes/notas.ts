@@ -1225,6 +1225,230 @@ notasRouter.put('/:id/placa', async (c) => {
   return c.json({ ok: true, nota: await montarNotaDetalhe(c.env.DB, id) });
 });
 
+// PUT /api/notas/:id — o admin corrige os dados extraídos (a leitura de PDF/IA
+// é melhor esforço) e/ou troca o destinatário, ENQUANTO a nota não foi
+// autorizada. Atualização PARCIAL: só os campos enviados mudam. Auditado com
+// antes/depois de cada campo alterado. A chave de acesso não é editável (é a
+// identidade da nota / dedup).
+notasRouter.put('/:id', async (c) => {
+  const id = c.req.param('id');
+
+  let corpo: Record<string, unknown>;
+  try {
+    const lido = await c.req.json();
+    if (!lido || typeof lido !== 'object' || Array.isArray(lido)) throw new Error('não é objeto');
+    corpo = lido as Record<string, unknown>;
+  } catch {
+    return c.json({ ok: false, erro: 'Envie os dados em JSON.' }, 400);
+  }
+
+  const nota = await c.env.DB.prepare(
+    `SELECT n.*, g.tipo AS gestor_tipo
+     FROM notas n
+     LEFT JOIN gestores g ON g.id = n.gestor_id
+     WHERE n.id = ?`
+  )
+    .bind(id)
+    .first<LinhaNota & { gestor_tipo: string | null }>();
+  if (!nota) return c.json({ ok: false, erro: 'Nota não encontrada' }, 404);
+  if (nota.status === 'autorizada' || nota.status === 'enviada_financeiro') {
+    return c.json(
+      { ok: false, erro: 'Nota já autorizada não pode ser editada.' },
+      400
+    );
+  }
+
+  const sets: string[] = [];
+  const binds: unknown[] = [];
+  const antes: Record<string, unknown> = {};
+  const depois: Record<string, unknown> = {};
+  // "coluna" vem sempre de literais fixos do código abaixo, nunca do usuário
+  const mudou = (coluna: string, valorNovo: unknown, valorAntigo: unknown) => {
+    sets.push(`${coluna} = ?`);
+    binds.push(valorNovo);
+    antes[coluna] = valorAntigo;
+    depois[coluna] = valorNovo;
+  };
+
+  if ('emitente_nome' in corpo) {
+    const v = corpo.emitente_nome;
+    if (typeof v !== 'string' || v.trim() === '') {
+      return c.json({ ok: false, erro: 'Informe o nome do emitente.' }, 400);
+    }
+    if (v.trim() !== nota.emitente_nome) mudou('emitente_nome', v.trim(), nota.emitente_nome);
+  }
+
+  if ('emitente_cnpj' in corpo) {
+    const v = corpo.emitente_cnpj;
+    let novo: string | null = null;
+    if (v !== null && v !== undefined && v !== '') {
+      if (typeof v !== 'string') return c.json({ ok: false, erro: 'CNPJ inválido.' }, 400);
+      const d = v.replace(/\D/g, '');
+      if (d.length !== 14) {
+        return c.json({ ok: false, erro: 'CNPJ inválido — precisa de 14 dígitos.' }, 400);
+      }
+      novo = d;
+    }
+    if (novo !== nota.emitente_cnpj) mudou('emitente_cnpj', novo, nota.emitente_cnpj);
+  }
+
+  if ('valor' in corpo) {
+    const v = corpo.valor;
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 0) {
+      return c.json({ ok: false, erro: 'Valor inválido — envie em centavos (número inteiro).' }, 400);
+    }
+    if (v !== nota.valor) mudou('valor', v, nota.valor);
+  }
+
+  if ('numero' in corpo) {
+    const novo = textoOuNull(corpo.numero);
+    if (novo !== nota.numero) mudou('numero', novo, nota.numero);
+  }
+  if ('serie' in corpo) {
+    const novo = textoOuNull(corpo.serie);
+    if (novo !== nota.serie) mudou('serie', novo, nota.serie);
+  }
+  if ('natureza_operacao' in corpo) {
+    const novo = textoOuNull(corpo.natureza_operacao);
+    if (novo !== nota.natureza_operacao) mudou('natureza_operacao', novo, nota.natureza_operacao);
+  }
+
+  if ('data_emissao' in corpo) {
+    const v = corpo.data_emissao;
+    let nova: string | null = null;
+    if (v !== null && v !== undefined && v !== '') {
+      if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) {
+        return c.json({ ok: false, erro: 'Data de emissão inválida — use AAAA-MM-DD.' }, 400);
+      }
+      nova = v;
+    }
+    if (nova !== nota.data_emissao) mudou('data_emissao', nova, nota.data_emissao);
+  }
+
+  // Troca de destinatário: valida que existe e está ativo; guarda o tipo pra
+  // recalcular placa_ausente logo abaixo.
+  let gestorTipo = nota.gestor_tipo;
+  if ('gestor_id' in corpo) {
+    const v = corpo.gestor_id;
+    if (typeof v !== 'string' || v.trim() === '') {
+      return c.json({ ok: false, erro: 'Destinatário inválido.' }, 400);
+    }
+    const g = await c.env.DB.prepare('SELECT id, tipo FROM gestores WHERE id = ? AND ativo = 1')
+      .bind(v.trim())
+      .first<{ id: string; tipo: string }>();
+    if (!g) return c.json({ ok: false, erro: 'Destinatário não encontrado ou inativo.' }, 400);
+    gestorTipo = g.tipo;
+    if (v.trim() !== nota.gestor_id) mudou('gestor_id', v.trim(), nota.gestor_id);
+  }
+
+  // placa_ausente é derivado (placa vazia + gestor de manutenção). Recalcula
+  // sem auditar (é flag interno, não um campo que o admin editou "à mão").
+  const placaAusenteNovo = nota.placa === null && gestorTipo === 'manutencao' ? 1 : 0;
+  if (placaAusenteNovo !== nota.placa_ausente) {
+    sets.push('placa_ausente = ?');
+    binds.push(placaAusenteNovo);
+  }
+
+  if (sets.length === 0) {
+    // Nada mudou de fato — devolve a nota como está
+    return c.json({ ok: true, nota: await montarNotaDetalhe(c.env.DB, id) });
+  }
+
+  const agora = new Date().toISOString();
+  sets.push('atualizada_em = ?');
+  binds.push(agora);
+  binds.push(id);
+
+  const comandos = [
+    c.env.DB.prepare(`UPDATE notas SET ${sets.join(', ')} WHERE id = ?`).bind(...binds),
+  ];
+  // Só registra evento se um campo VISÍVEL mudou (não polui a trilha quando só
+  // o flag interno placa_ausente foi recalculado)
+  if (Object.keys(depois).length > 0) {
+    comandos.push(
+      c.env.DB.prepare(
+        `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+         VALUES (?, ?, 'nota_editada', ?, ?, ?, ?)`
+      ).bind(
+        crypto.randomUUID(),
+        id,
+        JSON.stringify({ antes, depois }),
+        c.req.header('cf-connecting-ip') ?? null,
+        c.req.header('user-agent') ?? null,
+        agora
+      )
+    );
+  }
+  await c.env.DB.batch(comandos);
+
+  return c.json({ ok: true, nota: await montarNotaDetalhe(c.env.DB, id) });
+});
+
+// DELETE /api/notas/:id — exclui uma nota cadastrada por engano (ex.: PDF
+// trocado). Só ANTES de autorizar/pagar. Remove o registro, a trilha de
+// eventos e os tokens, e apaga os arquivos do R2 (documento, boleto e o
+// snapshot — a nota deixou de existir, não há prova a preservar). Deixa um
+// breadcrumb de auditoria com nota_id NULL pra registrar que houve exclusão.
+notasRouter.delete('/:id', async (c) => {
+  const id = c.req.param('id');
+  const nota = await c.env.DB.prepare(
+    `SELECT id, status, emitente_nome, valor, arquivo_r2_key, boleto_r2_key, snapshot_r2_key
+     FROM notas WHERE id = ?`
+  )
+    .bind(id)
+    .first<{
+      id: string;
+      status: string;
+      emitente_nome: string | null;
+      valor: number | null;
+      arquivo_r2_key: string | null;
+      boleto_r2_key: string | null;
+      snapshot_r2_key: string | null;
+    }>();
+  if (!nota) return c.json({ ok: false, erro: 'Nota não encontrada' }, 404);
+  if (nota.status === 'autorizada' || nota.status === 'enviada_financeiro') {
+    return c.json({ ok: false, erro: 'Nota já autorizada não pode ser excluída.' }, 400);
+  }
+
+  const agora = new Date().toISOString();
+  // Ordem importa: o D1 confere as FKs no fim do lote, então apagamos os
+  // filhos (eventos, tokens) antes da nota. O breadcrumb tem nota_id NULL, então
+  // sobrevive ao DELETE de eventos_auditoria WHERE nota_id = id.
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+       VALUES (?, NULL, 'nota_excluida', ?, ?, ?, ?)`
+    ).bind(
+      crypto.randomUUID(),
+      JSON.stringify({
+        nota_id: id,
+        emitente: nota.emitente_nome,
+        valor: nota.valor,
+        status: nota.status,
+      }),
+      c.req.header('cf-connecting-ip') ?? null,
+      c.req.header('user-agent') ?? null,
+      agora
+    ),
+    c.env.DB.prepare('DELETE FROM eventos_auditoria WHERE nota_id = ?').bind(id),
+    c.env.DB.prepare('DELETE FROM tokens WHERE nota_id = ?').bind(id),
+    c.env.DB.prepare('DELETE FROM notas WHERE id = ?').bind(id),
+  ]);
+
+  // Arquivos do R2 (fora do lote do D1) — falha aqui não desfaz a exclusão
+  for (const chave of [nota.arquivo_r2_key, nota.boleto_r2_key, nota.snapshot_r2_key]) {
+    if (chave) {
+      try {
+        await c.env.STORAGE.delete(chave);
+      } catch (erro) {
+        console.error('Falha ao apagar objeto do R2 (ignorada):', chave, erro);
+      }
+    }
+  }
+
+  return c.json({ ok: true });
+});
+
 // POST /api/notas/:id/enviar-whatsapp — gera o magic link (invalidando os
 // anteriores), marca a nota como enviada_gestor e devolve a URL do wa.me
 // pronta pro admin só apertar enviar (seção 7 da especificação).

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import {
   abrirArquivoProtegido,
@@ -8,11 +8,15 @@ import {
   caminhoArquivo,
   caminhoBoleto,
   caminhoSnapshot,
+  type CamposEditaveisNota,
 } from '../lib/api'
 import {
   useAtualizarPlaca,
   useDesfazerFinanceiro,
+  useEditarNota,
   useEnviarWhatsApp,
+  useExcluirNota,
+  useGestores,
   useMarcarFinanceiro,
   useNota,
 } from '../hooks/queries'
@@ -37,10 +41,36 @@ const EVENTO_LABEL: Record<string, string> = {
   enviada_financeiro: 'Enviada ao financeiro',
   desfazer_financeiro: 'Envio ao financeiro desfeito',
   placa_editada: 'Placa editada',
+  nota_editada: 'Dados da nota editados',
+  nota_excluida: 'Nota excluída',
 }
 
 function labelEvento(tipo: string): string {
   return EVENTO_LABEL[tipo] ?? tipo
+}
+
+// "1.234,56" / "1234,56" / "1234.56" / "1234" -> centavos; null se inválido.
+// (O campo é pré-preenchido no formato BR "1234,56", então o caso ambíguo de
+// ponto-como-milhar praticamente não acontece na edição.)
+function reaisParaCentavos(texto: string): number | null {
+  let s = texto.trim().replace(/R\$/gi, '').replace(/\s/g, '')
+  if (s === '') return null
+  if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.') // BR: vírgula decimal
+  const n = Number(s)
+  if (!Number.isFinite(n) || n < 0) return null
+  return Math.round(n * 100)
+}
+
+// Campos do formulário de edição (tudo string pra casar com os inputs)
+interface FormEdicao {
+  emitente_nome: string
+  emitente_cnpj: string
+  valor: string
+  numero: string
+  serie: string
+  data_emissao: string
+  natureza_operacao: string
+  gestor_id: string
 }
 
 function Campo({
@@ -81,8 +111,126 @@ function SkeletonDetalhe() {
   )
 }
 
+// Formulário de correção dos dados da nota (admin, antes de autorizar)
+function EditorDadosNota({
+  form,
+  gestores,
+  salvando,
+  onAlterar,
+  onSalvar,
+  onCancelar,
+}: {
+  form: FormEdicao
+  gestores: { id: string; nome: string }[]
+  salvando: boolean
+  onAlterar: (campo: keyof FormEdicao, valor: string) => void
+  onSalvar: () => void
+  onCancelar: () => void
+}) {
+  const rotulo = 'text-xs text-gray-400'
+  return (
+    <div className="mt-4 space-y-4">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <label className="sm:col-span-2">
+          <span className={rotulo}>Nome do emitente</span>
+          <input
+            className="campo mt-1 w-full"
+            value={form.emitente_nome}
+            onChange={(e) => onAlterar('emitente_nome', e.target.value)}
+          />
+        </label>
+        <label>
+          <span className={rotulo}>CNPJ do emitente</span>
+          <input
+            className="campo mt-1 w-full"
+            value={form.emitente_cnpj}
+            onChange={(e) => onAlterar('emitente_cnpj', e.target.value)}
+            placeholder="só números (ou em branco)"
+            inputMode="numeric"
+          />
+        </label>
+        <label>
+          <span className={rotulo}>Valor (R$)</span>
+          <input
+            className="campo mt-1 w-full"
+            value={form.valor}
+            onChange={(e) => onAlterar('valor', e.target.value)}
+            placeholder="1234,56"
+            inputMode="decimal"
+          />
+        </label>
+        <label>
+          <span className={rotulo}>Número</span>
+          <input
+            className="campo mt-1 w-full"
+            value={form.numero}
+            onChange={(e) => onAlterar('numero', e.target.value)}
+          />
+        </label>
+        <label>
+          <span className={rotulo}>Série</span>
+          <input
+            className="campo mt-1 w-full"
+            value={form.serie}
+            onChange={(e) => onAlterar('serie', e.target.value)}
+          />
+        </label>
+        <label>
+          <span className={rotulo}>Data de emissão</span>
+          <input
+            type="date"
+            className="campo mt-1 w-full"
+            value={form.data_emissao}
+            onChange={(e) => onAlterar('data_emissao', e.target.value)}
+          />
+        </label>
+        <label>
+          <span className={rotulo}>Destinatário</span>
+          <select
+            className="campo mt-1 w-full"
+            value={form.gestor_id}
+            onChange={(e) => onAlterar('gestor_id', e.target.value)}
+          >
+            {gestores.length === 0 && <option value={form.gestor_id}>(carregando…)</option>}
+            {gestores.map((g) => (
+              <option key={g.id} value={g.id}>
+                {g.nome}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="sm:col-span-2">
+          <span className={rotulo}>Natureza da operação</span>
+          <input
+            className="campo mt-1 w-full"
+            value={form.natureza_operacao}
+            onChange={(e) => onAlterar('natureza_operacao', e.target.value)}
+          />
+        </label>
+      </div>
+      <div className="flex flex-wrap items-center gap-3">
+        <button type="button" onClick={onSalvar} disabled={salvando} className="btn-primary px-5">
+          {salvando ? 'Salvando…' : 'Salvar alterações'}
+        </button>
+        <button
+          type="button"
+          onClick={onCancelar}
+          disabled={salvando}
+          className="rounded-full px-4 py-2 text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100"
+        >
+          Cancelar
+        </button>
+        <span className="text-xs text-gray-400">
+          A chave de acesso e a UF não mudam (vêm do documento).
+        </span>
+      </div>
+    </div>
+  )
+}
+
 export default function DetalheNota() {
   const { id } = useParams<{ id: string }>()
+  const navigate = useNavigate()
   const { data: nota, isLoading, isError, error } = useNota(id)
 
   // Mutações (o cache da nota é atualizado nas hooks; erro vira toast global)
@@ -90,6 +238,9 @@ export default function DetalheNota() {
   const marcar = useMarcarFinanceiro()
   const desfazer = useDesfazerFinanceiro()
   const atualizarPlaca = useAtualizarPlaca()
+  const editar = useEditarNota()
+  const excluir = useExcluirNota()
+  const { data: gestores } = useGestores()
 
   const [magicUrl, setMagicUrl] = useState<string | null>(null)
   const [linkCopiado, setLinkCopiado] = useState(false)
@@ -99,7 +250,74 @@ export default function DetalheNota() {
   const [editandoPlaca, setEditandoPlaca] = useState(false)
   const [placaEdicao, setPlacaEdicao] = useState('')
 
+  // Edição dos dados da nota + exclusão (só antes de autorizar)
+  const [form, setForm] = useState<FormEdicao | null>(null)
+  const [confirmandoExcluir, setConfirmandoExcluir] = useState(false)
+
   const processandoFinanceiro = marcar.isPending || desfazer.isPending
+
+  function abrirEdicao() {
+    if (!nota) return
+    setForm({
+      emitente_nome: nota.emitente_nome ?? '',
+      emitente_cnpj: nota.emitente_cnpj ?? '',
+      valor: nota.valor != null ? (nota.valor / 100).toFixed(2).replace('.', ',') : '',
+      numero: nota.numero ?? '',
+      serie: nota.serie ?? '',
+      data_emissao: nota.data_emissao ? nota.data_emissao.slice(0, 10) : '',
+      natureza_operacao: nota.natureza_operacao ?? '',
+      gestor_id: nota.gestor_id ?? '',
+    })
+  }
+
+  function alterarForm(campo: keyof FormEdicao, valor: string) {
+    setForm((f) => (f ? { ...f, [campo]: valor } : f))
+  }
+
+  function salvarEdicao() {
+    if (!form || !nota) return
+    const emit = form.emitente_nome.trim()
+    if (!emit) return toast.error('Informe o nome do emitente.')
+    const centavos = reaisParaCentavos(form.valor)
+    if (centavos === null) return toast.error('Valor inválido — ex.: 1234,56')
+    const digitosCnpj = form.emitente_cnpj.replace(/\D/g, '')
+    if (digitosCnpj !== '' && digitosCnpj.length !== 14) {
+      return toast.error('CNPJ inválido — precisa de 14 dígitos (ou deixe em branco).')
+    }
+
+    const campos: CamposEditaveisNota = {
+      emitente_nome: emit,
+      emitente_cnpj: digitosCnpj || null,
+      valor: centavos,
+      numero: form.numero.trim() || null,
+      serie: form.serie.trim() || null,
+      natureza_operacao: form.natureza_operacao.trim() || null,
+    }
+    if (form.gestor_id) campos.gestor_id = form.gestor_id
+    // data_emissao só vai se o admin mexeu no campo (evita truncar a hora do dhEmi)
+    const dataInicial = nota.data_emissao ? nota.data_emissao.slice(0, 10) : ''
+    if (form.data_emissao !== dataInicial) campos.data_emissao = form.data_emissao || null
+
+    editar.mutate(
+      { id: nota.id, campos },
+      {
+        onSuccess: () => {
+          setForm(null)
+          toast.success('Dados atualizados.')
+        },
+      },
+    )
+  }
+
+  function confirmarExcluir() {
+    if (!nota) return
+    excluir.mutate(nota.id, {
+      onSuccess: () => {
+        toast.success('Nota excluída.')
+        navigate('/')
+      },
+    })
+  }
 
   function aoEnviarWhatsApp() {
     if (!nota) return
@@ -213,6 +431,11 @@ export default function DetalheNota() {
       </div>
     )
   }
+
+  // Editar dados / trocar destinatário / excluir: só enquanto a nota não foi
+  // autorizada nem repassada ao financeiro (o backend impõe a mesma regra).
+  const podeEditar = nota.status !== 'autorizada' && nota.status !== 'enviada_financeiro'
+  const editando = form !== null
 
   return (
     <div className="animate-fade-in space-y-6">
@@ -408,7 +631,28 @@ export default function DetalheNota() {
 
       {/* Dados da nota */}
       <div className="rounded-3xl bg-white p-6 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
-        <h2 className="text-sm font-semibold text-gray-900">Dados da nota</h2>
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="text-sm font-semibold text-gray-900">Dados da nota</h2>
+          {podeEditar && !editando && (
+            <button
+              type="button"
+              onClick={abrirEdicao}
+              className="rounded-full border border-gray-200 bg-white px-3 py-1 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-100"
+            >
+              ✏️ Editar
+            </button>
+          )}
+        </div>
+        {editando && form ? (
+          <EditorDadosNota
+            form={form}
+            gestores={gestores ?? []}
+            salvando={editar.isPending}
+            onAlterar={alterarForm}
+            onSalvar={salvarEdicao}
+            onCancelar={() => setForm(null)}
+          />
+        ) : (
         <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-4 sm:grid-cols-3">
           <Campo rotulo="Número / Série">
             {nota.numero ?? '—'}
@@ -491,6 +735,7 @@ export default function DetalheNota() {
           <Campo rotulo="Criada em">{dataHoraBr(nota.criada_em)}</Campo>
           <Campo rotulo="Atualizada em">{dataHoraBr(nota.atualizada_em)}</Campo>
         </dl>
+        )}
       </div>
 
       {/* Arquivos */}
@@ -591,6 +836,47 @@ export default function DetalheNota() {
           </ol>
         )}
       </div>
+
+      {/* Excluir nota (só antes de autorizar) */}
+      {podeEditar && (
+        <div className="rounded-3xl border border-red-100 bg-white p-6 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
+          <h2 className="text-sm font-semibold text-gray-900">Excluir nota</h2>
+          <p className="mt-2 text-sm text-gray-500">
+            Apaga esta nota e os arquivos dela (documento, boleto e snapshot). Use
+            se ela foi cadastrada por engano. Não dá pra desfazer.
+          </p>
+          <div className="mt-4 flex flex-wrap items-center gap-3">
+            {confirmandoExcluir ? (
+              <>
+                <button
+                  type="button"
+                  onClick={confirmarExcluir}
+                  disabled={excluir.isPending}
+                  className="btn-danger px-5"
+                >
+                  {excluir.isPending ? 'Excluindo…' : 'Confirmar exclusão'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmandoExcluir(false)}
+                  disabled={excluir.isPending}
+                  className="rounded-full px-4 py-2 text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100"
+                >
+                  Cancelar
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmandoExcluir(true)}
+                className="rounded-full border border-red-200 bg-white px-5 py-2 text-sm font-medium text-red-600 transition-colors hover:bg-red-50"
+              >
+                🗑️ Excluir nota
+              </button>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   )
 }

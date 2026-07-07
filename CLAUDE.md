@@ -399,6 +399,29 @@ aceita localhost:3000, localhost:5173 e *.autorizanf.pages.dev).
   bug derrubaria o cadastro de PDF (hash/R2 usam o mesmo buffer). **Validado em
   produção** ponta a ponta (upload lote → cadastro → enviar ao gestor → fila),
   logs limpos via `wrangler tail`.
+- [x] **Editar/excluir/reencaminhar nota no admin** *(07/07/2026, no ar —
+  pedido do Guilherme: poder corrigir/remover dado errado antes de mandar pro
+  gestor)*: no detalhe da nota (`DetalheNota.tsx`), **só enquanto a nota não
+  foi autorizada nem repassada ao financeiro** (o backend impõe a mesma regra):
+  - **Editar dados extraídos** (a leitura de PDF/IA é melhor esforço): botão
+    "✏️ Editar" no card "Dados da nota" abre um formulário com emitente,
+    CNPJ, valor (R$), número, série, data de emissão, natureza e
+    **destinatário** (troca de gestor). Rota `PUT /api/notas/:id` — parcial,
+    valida cada campo, recalcula `placa_ausente` pelo tipo do novo gestor,
+    audita `nota_editada` com antes/depois só dos campos que mudaram. A chave
+    de acesso/UF não são editáveis (vêm do documento). `data_emissao` só é
+    reenviada se o admin mexeu no campo (evita truncar a hora do dhEmi).
+  - **Placa** continua com edição própria inline (Etapa A), separada do form.
+  - **Excluir nota**: card no fim da página, confirmação em 2 passos. Rota
+    `DELETE /api/notas/:id` — apaga registro + eventos + tokens (nessa ordem,
+    por causa da FK do D1) e os arquivos do R2 (documento, boleto e snapshot);
+    deixa breadcrumb de auditoria `nota_excluida` com `nota_id` NULL. Bloqueada
+    depois de autorizada/paga.
+  - Frontend via React Query (`useEditarNota`/`useExcluirNota` em
+    `hooks/queries.ts`); o cache da nota/listas/fila é atualizado sozinho.
+  - Validado: `tsc --noEmit` + `npm run build` limpos, deploy feito (API +
+    Pages), API saudável. **Teste manual pela UI ainda pendente** (editar um
+    campo, trocar destinatário, excluir uma nota de teste).
 - [ ] **Depois:** repositório GitHub + CI/CD (ainda não criado — só git local).
 
 ---
