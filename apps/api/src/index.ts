@@ -3,10 +3,14 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import gestoresRouter from './routes/gestores';
 import fornecedoresRouter from './routes/fornecedores';
+import guiasRouter from './routes/guias';
+import avisosRouter from './routes/avisos';
+import configuracoesRouter from './routes/configuracoes';
 import notasRouter from './routes/notas';
 import publicoRouter from './routes/publico';
 import adminRouter from './routes/admin';
 import { exigirAutenticacao } from './middleware/autenticacao';
+import { limparRegistrosAntigos } from './lib/limpeza';
 
 // Bindings do ambiente Cloudflare (definidos no wrangler.toml + secrets)
 type Bindings = {
@@ -82,8 +86,17 @@ app.use('/api/fornecedores', exigirAutenticacao);
 app.use('/api/fornecedores/*', exigirAutenticacao);
 app.use('/api/notas', exigirAutenticacao);
 app.use('/api/notas/*', exigirAutenticacao);
+app.use('/api/guias', exigirAutenticacao);
+app.use('/api/guias/*', exigirAutenticacao);
+app.use('/api/avisos', exigirAutenticacao);
+app.use('/api/avisos/*', exigirAutenticacao);
+app.use('/api/configuracoes', exigirAutenticacao);
+app.use('/api/configuracoes/*', exigirAutenticacao);
 app.route('/api/gestores', gestoresRouter);
 app.route('/api/fornecedores', fornecedoresRouter);
+app.route('/api/guias', guiasRouter);
+app.route('/api/avisos', avisosRouter);
+app.route('/api/configuracoes', configuracoesRouter);
 app.route('/api/notas', notasRouter);
 
 // Rotas PÚBLICAS do magic link (Etapa 2) — só o token as protege
@@ -95,4 +108,19 @@ app.onError((erro, c) => {
   return c.json({ ok: false, erro: 'Erro interno do servidor.' }, 500);
 });
 
-export default app;
+// Além do fetch (Hono), o Worker atende o Cron Trigger diário do wrangler.toml
+// ([triggers]) — limpeza de sessões/tokens/contadores antigos (lib/limpeza.ts).
+export default {
+  fetch: app.fetch,
+  scheduled(
+    _evento: unknown,
+    env: Bindings,
+    ctx: { waitUntil(promessa: Promise<unknown>): void }
+  ) {
+    ctx.waitUntil(
+      limparRegistrosAntigos(env.DB).catch((erro) => {
+        console.error('Limpeza periódica falhou:', erro);
+      })
+    );
+  },
+};

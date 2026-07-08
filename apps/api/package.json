@@ -10,6 +10,7 @@
     "drizzle-orm": "^0.45.2",
     "fast-xml-parser": "^5.9.3",
     "hono": "^4.12.27",
+    "pdf-lib": "^1.17.1",
     "unpdf": "^1.6.2"
   },
   "devDependencies": {

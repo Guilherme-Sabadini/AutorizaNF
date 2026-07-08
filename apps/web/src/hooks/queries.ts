@@ -5,18 +5,29 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   atualizarPlacaNota,
+  contadorAvisos,
   desfazerEnviadaFinanceiro,
   editarNota,
   enviarLote,
   enviarWhatsApp,
   excluirNota,
+  gerarGuia,
+  ignorarAviso,
+  listarAvisos,
   listarFilaPagar,
   listarGestores,
   listarNotas,
+  listarSla,
+  marcarAvisosLidos,
   marcarEnviadaFinanceiro,
+  obterConfiguracoes,
   obterNota,
+  resolverAviso,
+  salvarConfiguracoes,
   type CamposEditaveisNota,
+  type Configuracoes,
   type FiltrosNotas,
+  type PeriodoSla,
 } from '../lib/api'
 
 // Chaves de cache centralizadas (evita string solta e erro de digitação)
@@ -26,6 +37,10 @@ export const chaves = {
   nota: (id: string) => ['nota', id] as const,
   filaPagar: ['fila-pagar'] as const,
   gestores: ['gestores'] as const,
+  sla: (dias: PeriodoSla) => ['sla', dias] as const,
+  avisos: (arquivados: boolean) => ['avisos', arquivados] as const,
+  avisosContador: ['avisos', 'contador'] as const,
+  configuracoes: ['configuracoes'] as const,
 }
 
 // ---- Leituras ----
@@ -51,6 +66,53 @@ export function useFilaPagar() {
 
 export function useGestores() {
   return useQuery({ queryKey: chaves.gestores, queryFn: listarGestores })
+}
+
+export function useSla(dias: PeriodoSla) {
+  return useQuery({ queryKey: chaves.sla(dias), queryFn: () => listarSla(dias) })
+}
+
+// Contador do sininho — revalida a cada 60s e ao voltar o foco pra janela.
+// staleTime 0 pra o refetchOnWindowFocus não ser bloqueado pelo staleTime
+// global de 5 min (main.tsx).
+export function useContadorAvisos() {
+  return useQuery({
+    queryKey: chaves.avisosContador,
+    queryFn: contadorAvisos,
+    refetchInterval: 60_000,
+    refetchOnWindowFocus: true,
+    staleTime: 0,
+  })
+}
+
+export function useAvisos(arquivados: boolean) {
+  return useQuery({
+    queryKey: chaves.avisos(arquivados),
+    queryFn: () => listarAvisos(arquivados),
+  })
+}
+
+// Ao abrir a central, zera o badge (marca os abertos como lidos)
+export function useMarcarAvisosLidos() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: () => marcarAvisosLidos(),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['avisos'] })
+    },
+  })
+}
+
+// Resolver/ignorar arquiva o aviso — revalida lista e contador
+export function useArquivarAviso() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, acao }: { id: string; acao: 'resolver' | 'ignorar' }) =>
+      acao === 'resolver' ? resolverAviso(id) : ignorarAviso(id),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['avisos'] })
+    },
+  })
 }
 
 // ---- Mutações (invalidam o que precisa; o erro vira toast no MutationCache) ----
@@ -116,10 +178,34 @@ export function useAtualizarPlaca() {
 export function useEnviarLote() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (notaIds: string[]) => enviarLote(notaIds),
+    mutationFn: ({
+      notaIds,
+      overrideGestorId,
+      pedirEstoque,
+    }: {
+      notaIds: string[]
+      overrideGestorId?: string
+      pedirEstoque?: boolean
+    }) => enviarLote(notaIds, overrideGestorId, pedirEstoque),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: chaves.notasTodas })
       qc.invalidateQueries({ queryKey: chaves.filaPagar })
+    },
+  })
+}
+
+// ---- Configurações gerais (Etapa 4) ----
+
+export function useConfiguracoes() {
+  return useQuery({ queryKey: chaves.configuracoes, queryFn: obterConfiguracoes })
+}
+
+export function useSalvarConfiguracoes() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (campos: Partial<Configuracoes>) => salvarConfiguracoes(campos),
+    onSuccess: (config) => {
+      qc.setQueryData(chaves.configuracoes, config)
     },
   })
 }
@@ -134,6 +220,22 @@ export function useEditarNota() {
     onSuccess: (nota) => {
       qc.setQueryData(chaves.nota(nota.id), nota)
       qc.invalidateQueries({ queryKey: chaves.notasTodas })
+    },
+  })
+}
+
+// Gerar guia de pagamento (Etapa 2): o detalhe de cada nota ganha o selo da
+// guia, então invalida as notas envolvidas além das listas.
+export function useGerarGuia() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (entrada: Parameters<typeof gerarGuia>[0]) => gerarGuia(entrada),
+    onSuccess: (_guia, entrada) => {
+      qc.invalidateQueries({ queryKey: chaves.notasTodas })
+      qc.invalidateQueries({ queryKey: chaves.filaPagar })
+      for (const id of entrada.nota_ids) {
+        qc.invalidateQueries({ queryKey: chaves.nota(id) })
+      }
     },
   })
 }

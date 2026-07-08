@@ -5,7 +5,7 @@
 // nunca tratada como definitiva do jeito que o XML é.
 import { extractText, getDocumentProxy } from 'unpdf';
 import { ufDaChave, validarDvChave } from './parser-fiscal';
-import { extrairNfseComIa, extrairDanfeComIa } from './ia-extracao';
+import { extrairNfseComIa, extrairDanfeComIa, extrairEscaneadoComIa } from './ia-extracao';
 
 // CNPJ raiz da Barbieri Transportes (8 primeiros dígitos, sem filial/DV).
 // Nas NFS-e recebidas, a Barbieri é sempre a TOMADORA do serviço — então
@@ -34,13 +34,20 @@ export type ResultadoParsePdf =
       dados: DadosDocumentoAmplo;
       avisos: string[];
       /**
+       * Como o PDF foi lido: 'texto' = tinha camada de texto (regra e/ou IA
+       * sobre o documento); 'ocr_ia' = escaneado, sem texto — a IA leu a
+       * IMAGEM. Vai pra auditoria/depuração.
+       */
+      origem: 'texto' | 'ocr_ia';
+      /**
        * Texto extraído do PDF (Etapa A) — usado pra busca de placa e como
        * contexto do resumo de IA. Nunca vai pro cliente nem pro banco.
+       * Ausente em PDF escaneado (origem 'ocr_ia').
        */
       texto?: string;
       /**
-       * Placa sugerida pela IA da NFS-e (já canônica) — reforço pra quando a
-       * regex sobre o texto não acha (grafia fora do padrão).
+       * Placa sugerida pela IA (já canônica) — reforço pra quando a regex
+       * sobre o texto não acha (grafia fora do padrão, ou PDF escaneado).
        */
       placa?: string | null;
     }
@@ -218,6 +225,7 @@ async function parseDanfeNfe(
   return {
     ok: true,
     avisos,
+    origem: 'texto',
     dados: {
       tipo,
       chave_acesso: chave,
@@ -319,6 +327,7 @@ function parseDanfse(texto: string): ResultadoParsePdf {
   return {
     ok: true,
     avisos,
+    origem: 'texto',
     dados: {
       tipo: 'nfse',
       chave_acesso: null,
@@ -345,6 +354,7 @@ function resultadoDaIa(dados: NonNullable<Awaited<ReturnType<typeof extrairNfseC
   return {
     ok: true,
     avisos,
+    origem: 'texto',
     dados: {
       tipo: 'nfse',
       chave_acesso: null,
@@ -359,6 +369,91 @@ function resultadoDaIa(dados: NonNullable<Awaited<ReturnType<typeof extrairNfseC
       data_emissao: dados.data_emissao,
     },
     placa: dados.placa,
+  };
+}
+
+// ---- PDF escaneado (sem camada de texto): a IA lê a IMAGEM ----
+
+async function analisarPdfEscaneado(
+  bytes: ArrayBuffer,
+  apiKeyAnthropic: string
+): Promise<ResultadoParsePdf> {
+  const viaIa = await extrairEscaneadoComIa(bytes, apiKeyAnthropic);
+  if (!viaIa) {
+    return {
+      ok: false,
+      erro: 'O PDF é uma imagem escaneada e a leitura por IA falhou — preencha os dados manualmente.',
+    };
+  }
+
+  // Se a IA enxergou uma chave de acesso E o dígito verificador confere, dá
+  // pra tratar como NF-e/CT-e: tipo/CNPJ/UF/série/número saem da CHAVE (regra
+  // fixa), como no DANFE com texto — a IA só transcreveu os 44 dígitos, e o
+  // DV pega transcrição errada. Sem chave válida, cai pro caminho de NFS-e.
+  if (viaIa.chave_acesso && validarDvChave(viaIa.chave_acesso)) {
+    const chave = viaIa.chave_acesso;
+    const modelo = chave.slice(20, 22);
+    if (modelo === '55' || modelo === '57') {
+      if (viaIa.valor === null) {
+        return {
+          ok: false,
+          erro: 'Não foi possível ler o valor da nota no PDF escaneado — preencha os dados manualmente.',
+        };
+      }
+      const avisos = [
+        'PDF escaneado lido por IA (inclusive a chave de acesso) — confira TODOS os dados antes de salvar.',
+      ];
+      const ufEmitente = ufDaChave(chave);
+      if (!ufEmitente) avisos.push('UF do emitente não identificada pela chave — escolha o gestor manualmente');
+      return {
+        ok: true,
+        avisos,
+        origem: 'ocr_ia',
+        placa: viaIa.placa,
+        dados: {
+          tipo: modelo === '55' ? 'nfe' : 'cte',
+          chave_acesso: chave,
+          numero: chave.slice(25, 34).replace(/^0+(?=\d)/, '') || null,
+          serie: chave.slice(22, 25).replace(/^0+(?=\d)/, '') || null,
+          emitente_nome: viaIa.emitente_nome,
+          emitente_cnpj: chave.slice(6, 20),
+          uf_emitente: ufEmitente,
+          valor: Math.round(viaIa.valor * 100),
+          natureza_operacao: viaIa.natureza_operacao,
+          data_emissao: viaIa.data_emissao,
+        },
+      };
+    }
+  }
+
+  // Sem chave legível/válida: trata como NFS-e (o valor é o mínimo essencial)
+  if (viaIa.valor === null) {
+    return {
+      ok: false,
+      erro: 'Não foi possível ler o valor da nota no PDF escaneado — preencha os dados manualmente.',
+    };
+  }
+  const avisos = ['PDF escaneado lido por IA (NFS-e) — confira TODOS os dados antes de salvar.'];
+  if (!viaIa.emitente_nome) avisos.push('Nome do prestador não identificado — confira manualmente');
+  if (!viaIa.numero) avisos.push('Número da nota não identificado — confira manualmente');
+  if (!viaIa.data_emissao) avisos.push('Data de emissão não identificada — confira manualmente');
+  return {
+    ok: true,
+    avisos,
+    origem: 'ocr_ia',
+    placa: viaIa.placa,
+    dados: {
+      tipo: 'nfse',
+      chave_acesso: null,
+      numero: viaIa.numero,
+      serie: null,
+      emitente_nome: viaIa.emitente_nome,
+      emitente_cnpj: viaIa.emitente_cnpj,
+      uf_emitente: viaIa.uf_emitente,
+      valor: Math.round(viaIa.valor * 100),
+      natureza_operacao: null,
+      data_emissao: viaIa.data_emissao,
+    },
   };
 }
 
@@ -381,6 +476,11 @@ export async function analisarPdfFiscal(
   }
 
   if (!texto || texto.trim().length < 20) {
+    // Sem camada de texto (escaneado): a IA lê a imagem — antes isso era
+    // recusado na hora, agora só recusa se a IA estiver indisponível/falhar.
+    if (apiKeyAnthropic) {
+      return analisarPdfEscaneado(bytes, apiKeyAnthropic);
+    }
     return { ok: false, erro: 'O PDF parece estar vazio ou é uma imagem escaneada (sem texto).' };
   }
 

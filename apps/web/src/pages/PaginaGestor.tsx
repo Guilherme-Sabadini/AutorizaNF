@@ -17,7 +17,14 @@ import {
 } from '../lib/api'
 import { cnpj, dataBr, dinheiro, TIPO_LABEL } from '../lib/formato'
 
-type Fase = 'carregando' | 'invalido' | 'expirado' | 'substituido' | 'pin' | 'fila'
+type Fase =
+  | 'carregando'
+  | 'invalido'
+  | 'erro_conexao'
+  | 'expirado'
+  | 'substituido'
+  | 'pin'
+  | 'fila'
 
 function Moldura({ children }: { children: React.ReactNode }) {
   return (
@@ -317,6 +324,11 @@ function CartaoNota({
   const [placaEdicao, setPlacaEdicao] = useState('')
   const [salvandoPlaca, setSalvandoPlaca] = useState(false)
   const [mostrarTodosItens, setMostrarTodosItens] = useState(false)
+  // Códigos de estoque (Etapa 5) — digitados por item (chave = índice
+  // original do item) ou um código único quando a nota não tem itens.
+  // Tudo opcional: dá pra aprovar preenchendo só alguns (ou nenhum).
+  const [codigos, setCodigos] = useState<Record<number, string>>({})
+  const [codigoGeral, setCodigoGeral] = useState('')
 
   async function responder(
     decisao: 'autorizar' | 'recusar',
@@ -324,6 +336,18 @@ function CartaoNota({
   ) {
     setEnviando(true)
     try {
+      // Códigos de estoque só viajam na AUTORIZAÇÃO de nota com a flag ligada
+      const codigosPreenchidos =
+        decisao === 'autorizar' && nota.pede_estoque
+          ? nota.itens
+              .filter((item) => (codigos[item.indice] ?? '').trim() !== '')
+              .map((item) => ({ indice: item.indice, codigo: codigos[item.indice].trim() }))
+          : []
+      const geral =
+        decisao === 'autorizar' && nota.pede_estoque && nota.itens.length === 0
+          ? codigoGeral.trim()
+          : ''
+
       const r = await responderNotaPublica(token, {
         nota_id: nota.nota_id,
         decisao,
@@ -331,6 +355,8 @@ function CartaoNota({
         motivo: extras?.motivo?.trim() || undefined,
         ressalva: extras?.ressalva?.trim() || undefined,
         audio_key: extras?.audio_key || undefined,
+        codigos: codigosPreenchidos.length > 0 ? codigosPreenchidos : undefined,
+        codigo_geral: geral !== '' ? geral : undefined,
       })
       onRespondida(nota.nota_id, r.resultado)
     } catch (e) {
@@ -467,7 +493,37 @@ function CartaoNota({
         </div>
       )}
 
-      {nota.itens.length > 0 && (
+      {/* Itens: com a flag de estoque (Etapa 5) cada item ganha o campo de
+          CÓDIGO (grande, mobile, opcional); sem a flag, a lista compacta */}
+      {nota.itens.length > 0 && nota.pede_estoque ? (
+        <div className="mt-4 rounded-2xl border border-blue-100 bg-blue-50/50 p-4">
+          <p className="text-sm font-semibold text-gray-800">📦 Códigos de estoque</p>
+          <p className="mt-0.5 text-xs text-gray-500">
+            Digite o código de cada item (opcional — pode aprovar preenchendo só alguns).
+          </p>
+          <ul className="mt-3 space-y-3">
+            {nota.itens.map((item) => (
+              <li key={item.indice}>
+                <div className="flex items-baseline justify-between gap-3 text-sm text-gray-700">
+                  <span className="min-w-0">{item.descricao}</span>
+                  {item.valor !== null && (
+                    <span className="shrink-0 font-medium">{dinheiro(item.valor)}</span>
+                  )}
+                </div>
+                <input
+                  value={codigos[item.indice] ?? ''}
+                  onChange={(e) =>
+                    setCodigos((atual) => ({ ...atual, [item.indice]: e.target.value }))
+                  }
+                  placeholder="Código (ex.: 4512 ou FILTRO-AR-889)"
+                  maxLength={40}
+                  className="campo mt-1.5 h-12 w-full font-mono"
+                />
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : nota.itens.length > 0 ? (
         <div className="mt-4">
           <p className="text-xs uppercase tracking-wide text-gray-400">Itens / serviços</p>
           <ul className="mt-2 space-y-1.5">
@@ -495,7 +551,21 @@ function CartaoNota({
             </button>
           )}
         </div>
-      )}
+      ) : nota.pede_estoque ? (
+        <div className="mt-4 rounded-2xl border border-blue-100 bg-blue-50/50 p-4">
+          <p className="text-sm font-semibold text-gray-800">📦 Código de estoque</p>
+          <p className="mt-0.5 text-xs text-gray-500">
+            Esta nota não tem itens separados — digite o código (opcional).
+          </p>
+          <input
+            value={codigoGeral}
+            onChange={(e) => setCodigoGeral(e.target.value)}
+            placeholder="Código (ex.: 4512 ou FILTRO-AR-889)"
+            maxLength={40}
+            className="campo mt-2 h-12 w-full font-mono"
+          />
+        </div>
+      ) : null}
 
       {nota.tem_pdf && (
         <a
@@ -821,35 +891,6 @@ export default function PaginaGestor() {
     tipo: 'autorizada' | 'recusada'
   } | null>(null)
 
-  // Passo 1: valida o link
-  useEffect(() => {
-    if (!token) {
-      setFase('invalido')
-      return
-    }
-    let ativo = true
-    obterStatusLink(token)
-      .then((status) => {
-        if (!ativo) return
-        setGestorNome(status.gestor_nome)
-        if (status.situacao === 'expirada') return setFase('expirado')
-        if (status.situacao === 'invalidada') return setFase('substituido')
-        if (status.precisa_pin) {
-          setFase('pin')
-        } else {
-          void abrirFila() // gestor sem PIN: entra direto
-        }
-      })
-      .catch((e: Error) => {
-        if (!ativo) return
-        setFase(e instanceof ApiError && e.status === 404 ? 'invalido' : 'invalido')
-      })
-    return () => {
-      ativo = false
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token])
-
   const abrirFila = useCallback(
     async (pinDigitado?: string) => {
       if (!token) return
@@ -882,6 +923,42 @@ export default function PaginaGestor() {
     },
     [token],
   )
+
+  // Passo 1: valida o link. Também é o "Tentar de novo" da tela de erro de
+  // conexão — refaz a chamada sem recarregar a página.
+  const validarLink = useCallback(() => {
+    if (!token) {
+      setFase('invalido')
+      return () => {}
+    }
+    let ativo = true
+    setFase('carregando')
+    obterStatusLink(token)
+      .then((status) => {
+        if (!ativo) return
+        setGestorNome(status.gestor_nome)
+        if (status.situacao === 'expirada') return setFase('expirado')
+        if (status.situacao === 'invalidada') return setFase('substituido')
+        if (status.precisa_pin) {
+          setFase('pin')
+        } else {
+          void abrirFila() // gestor sem PIN: entra direto
+        }
+      })
+      .catch((e: unknown) => {
+        if (!ativo) return
+        // 404/410 = o link realmente não existe. Qualquer outra coisa (sem
+        // internet, timeout, 5xx, 429) NÃO é culpa do link — mostra a tela de
+        // erro de conexão com o botão de tentar de novo.
+        const status = e instanceof ApiError ? e.status : 0
+        setFase(status === 404 || status === 410 ? 'invalido' : 'erro_conexao')
+      })
+    return () => {
+      ativo = false
+    }
+  }, [token, abrirFila])
+
+  useEffect(() => validarLink(), [validarLink])
 
   // O CartaoNota chama isso assim que a resposta é aceita pelo servidor — só
   // troca o card pela tela cheia de resultado. A remoção de fato da fila
@@ -925,6 +1002,23 @@ export default function PaginaGestor() {
         <CartaoMensagem emoji="🔒" titulo="Link inválido">
           Este link não existe ou foi digitado errado. Confira a mensagem recebida ou
           peça um novo link ao setor fiscal.
+        </CartaoMensagem>
+      </Moldura>
+    )
+  }
+
+  if (fase === 'erro_conexao') {
+    return (
+      <Moldura>
+        <CartaoMensagem emoji="📶" titulo="Sem conexão">
+          <p>Não foi possível conectar. Verifique sua internet e tente novamente.</p>
+          <button
+            type="button"
+            onClick={() => validarLink()}
+            className="btn-primary mt-5 min-h-16 w-full text-lg"
+          >
+            Tentar de novo
+          </button>
         </CartaoMensagem>
       </Moldura>
     )

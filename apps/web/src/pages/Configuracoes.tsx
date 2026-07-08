@@ -5,6 +5,7 @@
 import { Fragment, useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import {
+  alternarAtivoGestor,
   atualizarGestor,
   criarDestinatario,
   definirPinGestor,
@@ -12,7 +13,9 @@ import {
   listarGestores,
   removerPinGestor,
   type Gestor,
+  type TipoAviso,
 } from '../lib/api'
+import { useConfiguracoes, useSalvarConfiguracoes } from '../hooks/queries'
 import { useTitulo } from '../lib/titulo'
 
 /** As 27 UFs do Brasil, em ordem alfabética de sigla */
@@ -30,10 +33,13 @@ function whatsappValido(valor: string): boolean {
 /** Telefones fictícios do seed começam com este prefixo. */
 const PREFIXO_PLACEHOLDER = '5500000'
 
-const TITULO_REGIAO: Record<string, string> = {
-  norte: 'Gestor Norte',
-  sul: 'Gestor Sul',
-}
+// Rótulos e ajuda dos tipos de aviso (Etapa 4 — liga/desliga na seção Avisos)
+const AVISOS_INFO: { tipo: TipoAviso; label: string; ajuda: string }[] = [
+  { tipo: 'duplicata', label: 'Possível duplicata', ajuda: 'Nota igual a uma já cadastrada' },
+  { tipo: 'filial', label: 'Possível filial', ajuda: 'CNPJ novo com raiz já conhecida' },
+  { tipo: 'nome_parecido', label: 'Nomes parecidos', ajuda: 'Fornecedores com nome quase igual' },
+  { tipo: 'divergencia', label: 'Divergência de dados', ajuda: 'NFS-e manual com CNPJ desconhecido' },
+]
 
 interface Rascunho {
   nome: string
@@ -62,6 +68,142 @@ function SkeletonCard() {
         <div className="skeleton h-24 w-full" />
       </div>
     </div>
+  )
+}
+
+// Ajustes gerais (Etapa 4): numeração/vencimento da guia + liga-desliga dos
+// avisos. Usa React Query (config é cacheada e reusada pelo modal da guia).
+function AjustesGerais() {
+  const { data: config, isLoading } = useConfiguracoes()
+  const salvar = useSalvarConfiguracoes()
+
+  const [prefixo, setPrefixo] = useState('GP')
+  const [vencDias, setVencDias] = useState('7')
+  const [avisos, setAvisos] = useState<Record<TipoAviso, boolean>>({
+    duplicata: true,
+    filial: true,
+    nome_parecido: true,
+    divergencia: true,
+  })
+
+  useEffect(() => {
+    if (config) {
+      setPrefixo(config.guia_prefixo)
+      setVencDias(String(config.guia_vencimento_dias))
+      setAvisos(config.avisos_ativos)
+    }
+  }, [config])
+
+  function salvarGuias() {
+    const p = prefixo.trim().toUpperCase()
+    if (!/^[A-Z0-9]{1,8}$/.test(p)) {
+      toast.error('Prefixo inválido — use de 1 a 8 letras/números (ex.: GP).')
+      return
+    }
+    const dias = Number(vencDias)
+    if (!Number.isInteger(dias) || dias < 0 || dias > 180) {
+      toast.error('Vencimento padrão inválido — informe um número de 0 a 180 dias.')
+      return
+    }
+    salvar.mutate(
+      { guia_prefixo: p, guia_vencimento_dias: dias },
+      { onSuccess: () => toast.success('Ajustes das guias salvos.') },
+    )
+  }
+
+  function salvarAvisos() {
+    salvar.mutate(
+      { avisos_ativos: avisos },
+      { onSuccess: () => toast.success('Ajustes dos avisos salvos.') },
+    )
+  }
+
+  if (isLoading) return <SkeletonCard />
+
+  return (
+    <>
+      {/* Guias de pagamento */}
+      <h2 className="pt-2 text-sm font-semibold uppercase tracking-wide text-gray-400">
+        Guias de pagamento
+      </h2>
+      <div className="card p-6">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div>
+            <label className="mb-1.5 block text-sm font-medium text-gray-700">
+              Prefixo do número
+            </label>
+            <input
+              type="text"
+              value={prefixo}
+              onChange={(e) => setPrefixo(e.target.value.toUpperCase().slice(0, 8))}
+              placeholder="GP"
+              className={`${inputClasses} border-gray-200 focus:border-blue-400`}
+            />
+            <p className="mt-1.5 text-xs text-gray-400">
+              Ex.: <strong>{(prefixo || 'GP')}-{new Date().getFullYear()}-0001</strong>
+            </p>
+          </div>
+          <div>
+            <label className="mb-1.5 block text-sm font-medium text-gray-700">
+              Vencimento sugerido (dias)
+            </label>
+            <input
+              type="number"
+              inputMode="numeric"
+              min={0}
+              max={180}
+              value={vencDias}
+              onChange={(e) => setVencDias(e.target.value)}
+              placeholder="7"
+              className={`${inputClasses} border-gray-200 focus:border-blue-400`}
+            />
+            <p className="mt-1.5 text-xs text-gray-400">
+              No modal da guia, o vencimento vem preenchido com hoje + esses dias.
+            </p>
+          </div>
+        </div>
+        <div className="mt-4 flex justify-end">
+          <button type="button" onClick={salvarGuias} disabled={salvar.isPending} className="btn-primary px-6">
+            {salvar.isPending ? 'Salvando…' : 'Salvar'}
+          </button>
+        </div>
+      </div>
+
+      {/* Avisos (sino) */}
+      <h2 className="pt-2 text-sm font-semibold uppercase tracking-wide text-gray-400">
+        Avisos (sino)
+      </h2>
+      <div className="card p-6">
+        <p className="text-sm text-gray-500">
+          Escolha quais avisos o sistema mostra no sininho. Desligar um tipo não apaga os
+          que já existem.
+        </p>
+        <div className="mt-4 space-y-2">
+          {AVISOS_INFO.map((a) => (
+            <label
+              key={a.tipo}
+              className="flex cursor-pointer items-start gap-3 rounded-2xl bg-gray-50 p-4"
+            >
+              <input
+                type="checkbox"
+                checked={avisos[a.tipo]}
+                onChange={(e) => setAvisos((v) => ({ ...v, [a.tipo]: e.target.checked }))}
+                className="mt-0.5 h-5 w-5 shrink-0 rounded accent-blue-600"
+              />
+              <span className="text-sm">
+                <span className="font-medium text-gray-800">{a.label}</span>
+                <span className="mt-0.5 block text-xs text-gray-500">{a.ajuda}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+        <div className="mt-4 flex justify-end">
+          <button type="button" onClick={salvarAvisos} disabled={salvar.isPending} className="btn-primary px-6">
+            {salvar.isPending ? 'Salvando…' : 'Salvar'}
+          </button>
+        </div>
+      </div>
+    </>
   )
 }
 
@@ -309,6 +451,21 @@ export default function Configuracoes() {
     }
   }
 
+  async function alternarAtivo(gestor: Gestor) {
+    setSalvandoId(gestor.id)
+    try {
+      await alternarAtivoGestor(gestor.id, !gestor.ativo)
+      setGestores((lista) =>
+        lista.map((g) => (g.id === gestor.id ? { ...g, ativo: !gestor.ativo } : g)),
+      )
+      toast.success(gestor.ativo ? `${gestor.nome} desativado.` : `${gestor.nome} ativado.`)
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setSalvandoId(null)
+    }
+  }
+
   const manutencao = gestores.filter((g) => g.tipo === 'manutencao')
   const avulsos = gestores.filter((g) => g.tipo === 'avulso')
 
@@ -361,15 +518,32 @@ export default function Configuracoes() {
     const salvando = salvandoId === gestor.id
 
     return (
-      <div className="card p-6">
+      <div className={`card p-6 ${!gestor.ativo ? 'opacity-60' : ''}`}>
         <div className="flex flex-wrap items-center gap-2">
-          <h2 className="text-base font-semibold tracking-tight text-gray-900">
-            {TITULO_REGIAO[gestor.regiao ?? ''] ?? gestor.nome}
-          </h2>
+          <h2 className="text-base font-semibold tracking-tight text-gray-900">{gestor.nome}</h2>
           <span className="rounded-full bg-blue-100 px-2.5 py-0.5 text-xs font-medium capitalize text-blue-700">
             Região {gestor.regiao}
           </span>
+          {!gestor.ativo && (
+            <span className="rounded-full bg-gray-200 px-2.5 py-0.5 text-xs font-medium text-gray-600">
+              inativo
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={() => alternarAtivo(gestor)}
+            disabled={salvandoId !== null}
+            className="ml-auto text-xs font-medium text-gray-500 transition-colors hover:underline disabled:opacity-50"
+          >
+            {gestor.ativo ? 'Desativar' : 'Ativar'}
+          </button>
         </div>
+        {!gestor.ativo && (
+          <p className="mt-2 text-xs text-gray-500">
+            Inativo: não recebe sugestão automática nem aparece como destino. As notas e o
+            histórico continuam.
+          </p>
+        )}
 
         <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
@@ -462,7 +636,26 @@ export default function Configuracoes() {
     const salvando = salvandoId === gestor.id
 
     return (
-      <div key={gestor.id} className="card p-6">
+      <div key={gestor.id} className={`card p-6 ${!gestor.ativo ? 'opacity-60' : ''}`}>
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+          <h3 className="text-base font-semibold tracking-tight text-gray-900">{gestor.nome}</h3>
+          <span className="rounded-full bg-gray-100 px-2.5 py-0.5 text-xs font-medium text-gray-600">
+            aprovador
+          </span>
+          {!gestor.ativo && (
+            <span className="rounded-full bg-gray-200 px-2.5 py-0.5 text-xs font-medium text-gray-600">
+              inativo
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={() => alternarAtivo(gestor)}
+            disabled={salvandoId !== null}
+            className="ml-auto text-xs font-medium text-gray-500 transition-colors hover:underline disabled:opacity-50"
+          >
+            {gestor.ativo ? 'Desativar' : 'Ativar'}
+          </button>
+        </div>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
             <label className="mb-1.5 block text-sm font-medium text-gray-700">Nome</label>
@@ -607,6 +800,9 @@ export default function Configuracoes() {
               </button>
             </div>
           </form>
+
+          {/* Ajustes gerais: guias + avisos (Etapa 4) */}
+          <AjustesGerais />
         </>
       )}
     </div>

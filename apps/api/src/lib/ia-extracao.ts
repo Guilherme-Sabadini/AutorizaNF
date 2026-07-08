@@ -216,6 +216,91 @@ export async function extrairNfseTextoComIa(xmlTexto: string, apiKey: string): P
   return dados ? coagirDadosNfse(dados) : null;
 }
 
+// ---------- PDF ESCANEADO (sem camada de texto) ----------
+// O Claude lê o PDF como imagem (document block), então dá pra tentar extrair
+// mesmo sem texto. Como não sabemos ANTES se é DANFE ou NFS-e (a detecção era
+// pelo texto), uma ferramenta só cobre os dois: se a IA enxergar a chave de
+// acesso (44 dígitos), o chamador valida o dígito verificador e trata como
+// NF-e/CT-e; senão, os campos de NFS-e assumem.
+
+export interface DadosExtraidosEscaneado extends DadosExtraidosIa {
+  /** 44 dígitos, só se estiver LEGÍVEL no documento — o chamador confere o DV */
+  chave_acesso: string | null;
+  natureza_operacao: string | null;
+}
+
+const FERRAMENTA_ESCANEADO = {
+  name: 'registrar_dados_documento_fiscal',
+  description: 'Registra os dados extraídos de um documento fiscal escaneado',
+  input_schema: {
+    type: 'object',
+    properties: {
+      chave_acesso: {
+        type: ['string', 'null'],
+        description:
+          'Chave de acesso de NF-e/CT-e: exatamente 44 dígitos, geralmente perto do código ' +
+          'de barras, rotulada "CHAVE DE ACESSO". Transcreva com máximo cuidado, dígito a ' +
+          'dígito. Se o documento não tiver (NFS-e não tem) ou estiver ilegível, null — nunca chute.',
+      },
+      natureza_operacao: {
+        type: ['string', 'null'],
+        description: 'Natureza da operação (só DANFE; null em NFS-e)',
+      },
+      ...FERRAMENTA_NFSE.input_schema.properties,
+    },
+    required: [
+      'chave_acesso',
+      'natureza_operacao',
+      ...FERRAMENTA_NFSE.input_schema.required,
+    ],
+  },
+};
+
+const PROMPT_ESCANEADO =
+  'Este PDF é um documento fiscal brasileiro ESCANEADO (imagem): pode ser um DANFE ' +
+  '(NF-e/CT-e impressa) ou uma NFS-e municipal. Leia a imagem com atenção. ' +
+  'A empresa destinatária/tomadora é sempre a Barbieri Transportes S/A — não extraia os ' +
+  'dados dela; o emitente/prestador é a OUTRA empresa. A Barbieri é uma transportadora: ' +
+  'quando a descrição citar a placa do veículo atendido, registre no campo placa.';
+
+/**
+ * Extrai dados de um PDF escaneado (sem camada de texto) lendo a imagem por
+ * IA. Devolve null (nunca lança) em qualquer falha — o chamador cai no
+ * formulário manual, como sempre.
+ */
+export async function extrairEscaneadoComIa(
+  pdfBytes: ArrayBuffer,
+  apiKey: string
+): Promise<DadosExtraidosEscaneado | null> {
+  const dados = await chamarIaComFerramenta(
+    apiKey,
+    [
+      {
+        type: 'document',
+        source: { type: 'base64', media_type: 'application/pdf', data: arrayBufferParaBase64(pdfBytes) },
+      },
+      { type: 'text', text: PROMPT_ESCANEADO },
+    ],
+    FERRAMENTA_ESCANEADO
+  );
+  if (!dados) return null;
+
+  let chave: string | null = null;
+  if (typeof dados.chave_acesso === 'string') {
+    const digitos = dados.chave_acesso.replace(/\D/g, '');
+    if (digitos.length === 44) chave = digitos;
+  }
+
+  return {
+    ...coagirDadosNfse(dados),
+    chave_acesso: chave,
+    natureza_operacao:
+      typeof dados.natureza_operacao === 'string' && dados.natureza_operacao.trim()
+        ? dados.natureza_operacao.trim()
+        : null,
+  };
+}
+
 // ---------- DANFE (representação impressa de NF-e/CT-e) ----------
 
 export interface DadosExtraidosDanfe {

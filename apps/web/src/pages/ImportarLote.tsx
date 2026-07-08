@@ -14,8 +14,10 @@ import {
   type DadosAnalise,
   type DadosNovaNota,
   type Gestor,
+  type NotaExistente,
+  type PossivelFilial,
 } from '../lib/api'
-import { cnpj, dataBr, dinheiro, TIPO_LABEL } from '../lib/formato'
+import { cnpj, dataBr, dinheiro, STATUS_LABEL, TIPO_LABEL } from '../lib/formato'
 import { useTitulo } from '../lib/titulo'
 
 const TAMANHO_MAX = 10 * 1024 * 1024 // 10 MB
@@ -41,6 +43,10 @@ interface ItemImport {
   placa: string | null
   /** Recusa anterior parecida do mesmo fornecedor (Etapa C3) — null se não há */
   alertaRecusa: AlertaRecusa | null
+  /** Nota já cadastrada quando duplicada (Etapa 1) — habilita o link "Abrir" */
+  notaExistente?: NotaExistente | null
+  /** Raiz de CNPJ conhecida, unidade nova — possível filial (Etapa 1.2) */
+  possivelFilial?: PossivelFilial | null
 }
 
 function extensao(nome: string): string {
@@ -106,14 +112,21 @@ export default function ImportarLote() {
   async function analisarItem(item: ItemImport) {
     try {
       const resultado = await analisarDocumento(item.file)
+      const existente = resultado.nota_existente
       atualizarItem(item.id, {
         dados: resultado.dados,
         gestorId: resultado.gestor_sugerido_id ?? '',
         status: resultado.duplicada ? 'duplicada' : 'pronta',
         placa: resultado.placa,
         alertaRecusa: resultado.alerta_recusa,
+        notaExistente: existente,
+        possivelFilial: resultado.possivel_filial,
         mensagem: resultado.duplicada
-          ? 'Esta nota já foi cadastrada antes.'
+          ? existente
+            ? `Já está no sistema — status: ${STATUS_LABEL[existente.status]}${
+                existente.gestor_nome ? ` (${existente.gestor_nome})` : ''
+              }`
+            : 'Esta nota já foi cadastrada antes.'
           : resultado.avisos[0] ?? null,
       })
     } catch (e) {
@@ -182,6 +195,15 @@ export default function ImportarLote() {
       await criarNota({ arquivo: item.file, dados })
       atualizarItem(item.id, { status: 'cadastrada', mensagem: null })
     } catch (e) {
+      // Duplicata barrada no salvar (Etapa 1) vira "Já cadastrada" com o link
+      if (e instanceof ApiError && e.status === 409 && e.nota_existente) {
+        atualizarItem(item.id, {
+          status: 'duplicada',
+          notaExistente: e.nota_existente,
+          mensagem: `Já está no sistema — status: ${STATUS_LABEL[e.nota_existente.status]}`,
+        })
+        return
+      }
       atualizarItem(item.id, {
         status: 'erro',
         mensagem: e instanceof ApiError ? e.message : 'Falha ao cadastrar.',
@@ -339,6 +361,25 @@ export default function ImportarLote() {
                     {item.mensagem && (
                       <p className={`mt-0.5 text-xs ${item.status === 'erro' ? 'text-red-600' : 'text-amber-700'}`}>
                         {item.mensagem}
+                        {item.status === 'duplicada' && item.notaExistente && (
+                          <>
+                            {' '}
+                            <Link
+                              to={`/notas/${item.notaExistente.id}`}
+                              target="_blank"
+                              className="font-medium text-blue-600 underline"
+                            >
+                              Abrir nota existente
+                            </Link>
+                          </>
+                        )}
+                      </p>
+                    )}
+                    {item.possivelFilial && item.status !== 'duplicada' && (
+                      <p className="mt-0.5 text-xs text-blue-700">
+                        🏢 Possível filial de{' '}
+                        {item.possivelFilial.nome ?? cnpj(item.possivelFilial.cnpj)} — ao
+                        cadastrar, esta unidade ganha cadastro próprio agrupado.
                       </p>
                     )}
                     {item.alertaRecusa && (

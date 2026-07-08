@@ -3,16 +3,19 @@ import { Link, useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
 import {
   analisarDocumento,
+  ApiError,
   criarNota,
   listarGestores,
   type AlertaRecusa,
   type CategoriaConta,
   type DadosNovaNota,
   type Gestor,
+  type NotaExistente,
+  type PossivelFilial,
   type Recorrencia,
   type ResultadoAnalise,
 } from '../lib/api'
-import { cnpj, dataBr, dinheiro, parseDinheiroBr, TIPO_LABEL } from '../lib/formato'
+import { cnpj, dataBr, dinheiro, parseDinheiroBr, STATUS_LABEL, TIPO_LABEL } from '../lib/formato'
 
 const TAMANHO_MAX = 10 * 1024 * 1024 // 10 MB
 
@@ -35,6 +38,49 @@ function CaixaAviso({ children }: { children: React.ReactNode }) {
   return (
     <div className="rounded-2xl border border-amber-100 bg-amber-50 p-4 text-sm text-amber-800">
       {children}
+    </div>
+  )
+}
+
+// Etapa 1.1: nota duplicada — mostra a existente e leva até ela
+function CaixaDuplicata({ existente }: { existente: NotaExistente }) {
+  const quando = existente.respondida_em
+    ? ` (${STATUS_LABEL[existente.status].toLowerCase()} em ${dataBr(existente.respondida_em)}${
+        existente.gestor_nome ? ` por ${existente.gestor_nome}` : ''
+      })`
+    : ''
+  return (
+    <div className="rounded-2xl border border-red-100 bg-red-50 p-4 text-sm text-red-700">
+      <p>
+        <strong>Esta nota já está no sistema</strong> — NF{' '}
+        {existente.numero ?? 'sem número'}
+        {existente.serie ? `/${existente.serie}` : ''} ·{' '}
+        {existente.emitente_nome ?? '(sem nome)'} · status:{' '}
+        <strong>{STATUS_LABEL[existente.status]}</strong>
+        {quando}
+      </p>
+      <Link
+        to={`/notas/${existente.id}`}
+        className="mt-3 inline-block rounded-full bg-red-600 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-red-700"
+      >
+        Abrir nota existente
+      </Link>
+    </div>
+  )
+}
+
+// Etapa 1.2: raiz de CNPJ conhecida, unidade nova — provável filial do grupo
+function CaixaFilial({ filial }: { filial: PossivelFilial }) {
+  return (
+    <div className="rounded-2xl border border-blue-100 bg-blue-50 p-4 text-sm text-blue-800">
+      <p className="font-semibold">
+        🏢 Possível filial de {filial.nome ?? cnpj(filial.cnpj)}
+      </p>
+      <p className="mt-1">
+        A raiz do CNPJ já é conhecida, mas esta unidade é nova. Ao salvar, ela
+        ganha um cadastro próprio de fornecedor, agrupado com as outras
+        unidades na tela Fornecedores.
+      </p>
     </div>
   )
 }
@@ -114,6 +160,12 @@ export default function NovaNota() {
   // C3: recusa anterior parecida (estado próprio pra valer também no modo
   // manual da NFS-e, que não guarda o resultado da análise inteiro)
   const [alertaRecusa, setAlertaRecusa] = useState<AlertaRecusa | null>(null)
+  // Etapa 1: duplicata detectada na análise (vale no preview e no manual) e
+  // possível filial (raiz de CNPJ conhecida, unidade nova)
+  const [notaExistente, setNotaExistente] = useState<NotaExistente | null>(null)
+  const [possivelFilial, setPossivelFilial] = useState<PossivelFilial | null>(null)
+  // Duplicata devolvida pelo SALVAR (409) — ex.: o número foi editado pra um já usado
+  const [duplicataSalvar, setDuplicataSalvar] = useState<NotaExistente | null>(null)
   // true quando o arquivo analisado é PDF (DANFE/NFS-e) — dados são "melhor
   // esforço", diferente do XML, que é sempre confiável
   const [origemPdf, setOrigemPdf] = useState(false)
@@ -163,6 +215,9 @@ export default function NovaNota() {
     setAnalise(null)
     setErroAnalise(null)
     setAlertaRecusa(null)
+    setNotaExistente(null)
+    setPossivelFilial(null)
+    setDuplicataSalvar(null)
     setOrigemPdf(false)
     setAvisosManual([])
     setEmitenteNome('')
@@ -211,6 +266,9 @@ export default function NovaNota() {
     analisarDocumento(file)
       .then((resultado) => {
         setAlertaRecusa(resultado.alerta_recusa)
+        setNotaExistente(resultado.nota_existente)
+        setPossivelFilial(resultado.possivel_filial)
+        setDuplicataSalvar(null)
         if (resultado.dados.tipo === 'nfse') {
           // NFS-e: prefill do formulário manual — sempre editável antes de salvar
           setEmitenteNome(resultado.dados.emitente_nome ?? '')
@@ -325,13 +383,20 @@ export default function NovaNota() {
     }
 
     setSalvando(true)
+    setDuplicataSalvar(null)
     try {
       const nota = await criarNota({ arquivo, boleto, dados })
       toast.success('Nota cadastrada com sucesso!')
       navigate(`/notas/${nota.id}`)
     } catch (e) {
       const msg = (e as Error).message
-      setErroSalvar(msg)
+      // Duplicata barrada no salvar (Etapa 1): mostra a nota existente
+      if (e instanceof ApiError && e.nota_existente) {
+        setDuplicataSalvar(e.nota_existente)
+        setErroSalvar(null)
+      } else {
+        setErroSalvar(msg)
+      }
       toast.error(msg)
       setSalvando(false)
     }
@@ -529,10 +594,20 @@ export default function NovaNota() {
 
           {analise.duplicada && (
             <div className="mt-5">
-              <CaixaErro>
-                <strong>Esta nota já foi cadastrada.</strong> Não é possível
-                salvá-la de novo.
-              </CaixaErro>
+              {notaExistente ? (
+                <CaixaDuplicata existente={notaExistente} />
+              ) : (
+                <CaixaErro>
+                  <strong>Esta nota já foi cadastrada.</strong> Não é possível
+                  salvá-la de novo.
+                </CaixaErro>
+              )}
+            </div>
+          )}
+
+          {possivelFilial && (
+            <div className="mt-5">
+              <CaixaFilial filial={possivelFilial} />
             </div>
           )}
 
@@ -588,6 +663,18 @@ export default function NovaNota() {
           {alertaRecusa && (
             <div className="mt-4">
               <CaixaAlertaRecusa alerta={alertaRecusa} />
+            </div>
+          )}
+
+          {notaExistente && (
+            <div className="mt-4">
+              <CaixaDuplicata existente={notaExistente} />
+            </div>
+          )}
+
+          {possivelFilial && (
+            <div className="mt-4">
+              <CaixaFilial filial={possivelFilial} />
             </div>
           )}
 
@@ -687,6 +774,12 @@ export default function NovaNota() {
             {analise && analise.gestor_sugerido_id && analise.origem_sugestao === 'fornecedor' && (
               <p className="mt-2 text-xs text-blue-700">
                 ✓ Sugerido pelo histórico deste fornecedor.
+              </p>
+            )}
+            {analise && analise.gestor_sugerido_id && analise.origem_sugestao === 'filial' && (
+              <p className="mt-2 text-xs text-blue-700">
+                ✓ Sugerido pelo histórico de outra unidade deste grupo (mesma
+                raiz de CNPJ).
               </p>
             )}
             {analise && analise.gestor_sugerido_id && analise.origem_sugestao === 'uf' && (
@@ -855,6 +948,7 @@ export default function NovaNota() {
           </div>
 
           {erroSalvar && <CaixaErro>{erroSalvar}</CaixaErro>}
+          {duplicataSalvar && <CaixaDuplicata existente={duplicataSalvar} />}
 
           <button
             type="button"

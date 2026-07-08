@@ -1,0 +1,103 @@
+// Confirmação do envio em lote (Etapa 6.3) — antes de mandar pro WhatsApp,
+// mostra TUDO que importa de cada nota: fornecedor, nº, valor, placa, flag de
+// estoque e o aprovador de destino (com o aviso de override quando o admin
+// escolheu mandar tudo pra outra pessoa).
+import type { Gestor, NotaResumo } from '../lib/api'
+import { dinheiro } from '../lib/formato'
+
+export default function ModalConfirmarEnvio({
+  notas,
+  destinoOverride,
+  pedirEstoque,
+  enviando,
+  onConfirmar,
+  onFechar,
+}: {
+  notas: NotaResumo[]
+  /** Aprovador escolhido no override — null = destinatário de cada nota */
+  destinoOverride: Gestor | null
+  pedirEstoque: boolean
+  enviando: boolean
+  onConfirmar: () => void
+  onFechar: () => void
+}) {
+  const total = notas.reduce((s, n) => s + (n.valor ?? 0), 0)
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4 backdrop-blur-sm">
+      <div className="max-h-[90vh] w-full max-w-lg animate-sheet-in overflow-y-auto rounded-3xl bg-white p-6 shadow-2xl">
+        <h2 className="text-lg font-semibold tracking-tight text-gray-900">
+          Confirmar envio ao gestor
+        </h2>
+        <p className="mt-1 text-sm text-gray-500">
+          {notas.length} nota{notas.length > 1 ? 's' : ''} · total {dinheiro(total)}
+        </p>
+
+        {destinoOverride && (
+          <div className="mt-3 rounded-2xl border border-blue-100 bg-blue-50 p-3 text-sm text-blue-900">
+            ↪️ Todas irão para <strong>{destinoOverride.nome}</strong> (só neste envio — o
+            aprovador padrão dos fornecedores não muda).
+          </div>
+        )}
+        {pedirEstoque && (
+          <div className="mt-2 rounded-2xl border border-blue-100 bg-blue-50 p-3 text-sm text-blue-900">
+            📦 O gestor vai digitar os <strong>códigos de estoque</strong> na aprovação.
+          </div>
+        )}
+
+        <div className="mt-4 max-h-72 divide-y divide-gray-100 overflow-y-auto rounded-2xl border border-gray-100">
+          {notas.map((n) => {
+            const comOverride = destinoOverride && destinoOverride.id !== n.gestor_id
+            return (
+              <div key={n.id} className="px-4 py-3">
+                <div className="flex items-baseline justify-between gap-3">
+                  <p className="min-w-0 truncate text-sm font-medium text-gray-900">
+                    {n.emitente_nome ?? '(sem emitente)'}
+                  </p>
+                  <p className="shrink-0 text-sm font-semibold text-gray-900">
+                    {dinheiro(n.valor)}
+                  </p>
+                </div>
+                <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-500">
+                  <span>NF {n.numero ?? 'sem número'}</span>
+                  {n.placa && <span className="font-mono">🚚 {n.placa}</span>}
+                  {(n.estoque || pedirEstoque) && <span>📦 estoque</span>}
+                  <span>
+                    →{' '}
+                    {destinoOverride ? (
+                      <>
+                        <strong className="text-gray-700">{destinoOverride.nome}</strong>
+                        {comOverride && n.gestor_nome && (
+                          <span className="text-amber-700">
+                            {' '}
+                            (override — padrão era {n.gestor_nome})
+                          </span>
+                        )}
+                      </>
+                    ) : (
+                      <strong className="text-gray-700">{n.gestor_nome ?? 'sem gestor'}</strong>
+                    )}
+                  </span>
+                </div>
+              </div>
+            )
+          })}
+        </div>
+
+        <div className="mt-5 flex gap-2">
+          <button
+            type="button"
+            onClick={onFechar}
+            disabled={enviando}
+            className="flex-1 rounded-full px-4 py-2.5 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-100"
+          >
+            Voltar
+          </button>
+          <button type="button" onClick={onConfirmar} disabled={enviando} className="btn-primary flex-1">
+            {enviando ? 'Enviando…' : '📤 Confirmar envio'}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}

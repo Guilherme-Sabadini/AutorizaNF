@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import {
@@ -6,8 +6,11 @@ import {
   ApiError,
   baixarArquivoProtegido,
   caminhoArquivo,
+  caminhoAudio,
   caminhoBoleto,
+  caminhoGuiaPdf,
   caminhoSnapshot,
+  urlBlobProtegido,
   type CamposEditaveisNota,
 } from '../lib/api'
 import {
@@ -43,6 +46,8 @@ const EVENTO_LABEL: Record<string, string> = {
   placa_editada: 'Placa editada',
   nota_editada: 'Dados da nota editados',
   nota_excluida: 'Nota excluída',
+  guia_gerada: 'Guia de pagamento gerada',
+  pin_bloqueado: 'PIN bloqueado por excesso de tentativas',
 }
 
 function labelEvento(tipo: string): string {
@@ -246,6 +251,93 @@ function EditorDadosNota({
           A chave de acesso não muda (é a identidade do documento).
         </span>
       </div>
+    </div>
+  )
+}
+
+// Lê com segurança os campos que interessam de um evento de auditoria (o
+// backend devolve `detalhes` já parseado, mas o tipo é unknown).
+function detalhesEvento(detalhes: unknown): {
+  motivo?: string
+  ressalva?: string
+  audioKey?: string
+} {
+  if (!detalhes || typeof detalhes !== 'object') return {}
+  const d = detalhes as Record<string, unknown>
+  return {
+    motivo: typeof d.motivo === 'string' ? d.motivo : undefined,
+    ressalva: typeof d.ressalva === 'string' ? d.ressalva : undefined,
+    audioKey: typeof d.audio_r2_key === 'string' ? d.audio_r2_key : undefined,
+  }
+}
+
+// Player da gravação de voz da recusa/ressalva (Etapa C2). Carrega o áudio sob
+// demanda (fetch autenticado + blob, porque <audio src> não manda a sessão) e
+// libera o object URL ao desmontar.
+function PlayerAudioRecusa({ notaId, chave }: { notaId: string; chave: string }) {
+  const [url, setUrl] = useState<string | null>(null)
+  const [carregando, setCarregando] = useState(false)
+  const urlRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (urlRef.current) URL.revokeObjectURL(urlRef.current)
+    }
+  }, [])
+
+  async function carregar() {
+    if (url || carregando) return
+    setCarregando(true)
+    try {
+      const nova = await urlBlobProtegido(caminhoAudio(notaId, chave))
+      urlRef.current = nova
+      setUrl(nova)
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setCarregando(false)
+    }
+  }
+
+  if (url) {
+    return (
+      <audio controls autoPlay src={url} className="mt-1 h-9 w-full max-w-xs">
+        Seu navegador não consegue tocar este áudio.
+      </audio>
+    )
+  }
+  return (
+    <button
+      type="button"
+      onClick={carregar}
+      disabled={carregando}
+      className="mt-1 inline-flex items-center gap-1.5 rounded-full border border-gray-200 bg-white px-3 py-1 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-100 disabled:opacity-50"
+    >
+      {carregando ? 'Carregando…' : '🔊 Ouvir gravação'}
+    </button>
+  )
+}
+
+// Bloco extra de um evento do histórico: mostra o motivo/observação registrado
+// e, quando a decisão foi por voz (Etapa C2), o player da gravação original.
+function DetalheEvento({ notaId, detalhes }: { notaId: string; detalhes: unknown }) {
+  const d = detalhesEvento(detalhes)
+  const texto = d.motivo ?? d.ressalva
+  if (!texto && !d.audioKey) return null
+  return (
+    <div className="mt-2 max-w-md rounded-xl bg-gray-50 p-3">
+      {texto && (
+        <p className="text-xs text-gray-600">
+          <span className="text-gray-400">{d.ressalva ? 'Observação' : 'Motivo'}:</span>{' '}
+          “{texto}”
+        </p>
+      )}
+      {d.audioKey && (
+        <div className={texto ? 'mt-2' : ''}>
+          <p className="text-[11px] font-medium text-gray-400">🎤 Registrado por voz</p>
+          <PlayerAudioRecusa notaId={notaId} chave={d.audioKey} />
+        </div>
+      )}
     </div>
   )
 }
@@ -488,6 +580,22 @@ export default function DetalheNota() {
                   com ressalva
                 </span>
               )}
+              {/* Etapa 6.3: dados relevantes sempre visíveis no topo */}
+              {nota.placa && (
+                <span className="rounded-full bg-gray-100 px-2.5 py-1 font-mono text-xs font-medium text-gray-700">
+                  🚚 {nota.placa}
+                </span>
+              )}
+              {nota.estoque && (
+                <span className="rounded-full bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700">
+                  📦 pede códigos
+                </span>
+              )}
+              {nota.gestor_nome && (
+                <span className="rounded-full bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-600">
+                  → {nota.gestor_nome}
+                </span>
+              )}
             </div>
             <h1 className="mt-3 text-xl font-semibold tracking-tight text-gray-900">
               {nota.emitente_nome}
@@ -665,19 +773,135 @@ export default function DetalheNota() {
         </div>
       )}
 
+      {/* Guias de pagamento (Etapa 2) — geradas na tela Notas */}
+      {nota.guias.length > 0 && (
+        <div className="rounded-3xl bg-white p-6 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
+          <h2 className="text-sm font-semibold text-gray-900">Guia de pagamento</h2>
+          <div className="mt-3 space-y-2">
+            {nota.guias.map((g) => (
+              <div
+                key={g.id}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-gray-50 px-4 py-3"
+              >
+                <div className="min-w-0">
+                  <p className="text-sm font-medium text-gray-900">
+                    {g.numero}
+                    {g.status === 'substituida' && (
+                      <span className="ml-2 rounded-full bg-gray-200 px-2 py-0.5 text-[11px] font-medium text-gray-600">
+                        substituída
+                      </span>
+                    )}
+                    {g.status === 'ativa' && (
+                      <span className="ml-2 rounded-full bg-green-100 px-2 py-0.5 text-[11px] font-medium text-green-700">
+                        ativa
+                      </span>
+                    )}
+                  </p>
+                  <p className="text-xs text-gray-500">
+                    vence em {dataBr(g.vencimento)} · total {dinheiro(g.valor_total)} · gerada em{' '}
+                    {dataHoraBr(g.criado_em)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void baixarArquivoProtegido(caminhoGuiaPdf(g.id), `${g.numero}.pdf`).catch(
+                      (e: Error) => toast.error(e.message),
+                    )
+                  }
+                  className="shrink-0 rounded-full border border-gray-200 bg-white px-4 py-2 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-100"
+                >
+                  ⬇️ Baixar PDF
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Códigos de estoque preenchidos pelo gestor na aprovação (Etapa 5) */}
+      {nota.codigos_itens && (
+        <div className="rounded-3xl bg-white p-6 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
+          <h2 className="text-sm font-semibold text-gray-900">📦 Códigos de estoque</h2>
+          <p className="mt-1 text-xs text-gray-500">
+            Preenchidos por <strong>{nota.codigos_itens.por}</strong> em{' '}
+            {dataHoraBr(nota.codigos_itens.em)}, na aprovação. O PDF da nota sai com uma
+            página extra com esta tabela.
+          </p>
+          <div className="mt-3 divide-y divide-gray-100 rounded-2xl border border-gray-100">
+            {nota.codigos_itens.itens && nota.itens.length > 0 ? (
+              nota.itens.map((item, i) => (
+                <div key={i} className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm">
+                  <span className="min-w-0 truncate text-gray-700">{item.descricao}</span>
+                  <span
+                    className={`shrink-0 font-mono font-semibold ${
+                      nota.codigos_itens?.itens?.[i] ? 'text-gray-900' : 'text-gray-300'
+                    }`}
+                  >
+                    {nota.codigos_itens?.itens?.[i] ?? '—'}
+                  </span>
+                </div>
+              ))
+            ) : (
+              <div className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm">
+                <span className="text-gray-700">Código da nota</span>
+                <span className="shrink-0 font-mono font-semibold text-gray-900">
+                  {nota.codigos_itens.geral ?? '—'}
+                </span>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Dados da nota */}
       <div className="rounded-3xl bg-white p-6 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
         <div className="flex items-center justify-between gap-3">
           <h2 className="text-sm font-semibold text-gray-900">Dados da nota</h2>
-          {podeEditar && !editando && (
-            <button
-              type="button"
-              onClick={abrirEdicao}
-              className="rounded-full border border-gray-200 bg-white px-3 py-1 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-100"
-            >
-              ✏️ Editar
-            </button>
-          )}
+          <div className="flex items-center gap-2">
+            {/* Flag de estoque por nota (Etapa 5): pede os códigos na aprovação */}
+            {podeEditar && !editando && (
+              <button
+                type="button"
+                onClick={() =>
+                  editar.mutate(
+                    { id: nota.id, campos: { estoque: !nota.estoque } },
+                    {
+                      onSuccess: () =>
+                        toast.success(
+                          nota.estoque
+                            ? 'Esta nota não pede mais códigos de estoque.'
+                            : 'Esta nota vai pedir códigos de estoque na aprovação.',
+                        ),
+                    },
+                  )
+                }
+                disabled={editar.isPending}
+                title="O gestor digita os códigos dos itens ao aprovar; o PDF sai com a página extra"
+                className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors disabled:opacity-50 ${
+                  nota.estoque
+                    ? 'border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100'
+                    : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-100'
+                }`}
+              >
+                📦 {nota.estoque ? 'Pede códigos ✓' : 'Pedir códigos'}
+              </button>
+            )}
+            {!podeEditar && nota.estoque && (
+              <span className="rounded-full bg-blue-50 px-3 py-1 text-xs font-medium text-blue-700">
+                📦 pede códigos de estoque
+              </span>
+            )}
+            {podeEditar && !editando && (
+              <button
+                type="button"
+                onClick={abrirEdicao}
+                className="rounded-full border border-gray-200 bg-white px-3 py-1 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-100"
+              >
+                ✏️ Editar
+              </button>
+            )}
+          </div>
         </div>
         {editando && form ? (
           <EditorDadosNota
@@ -859,13 +1083,14 @@ export default function DetalheNota() {
                   <span className="absolute left-[5px] top-4 h-full w-px bg-gray-100" />
                 )}
                 <span className="relative mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full bg-blue-500" />
-                <div>
+                <div className="min-w-0 flex-1">
                   <p className="text-sm font-medium text-gray-800">
                     {labelEvento(evento.tipo_evento)}
                   </p>
                   <p className="text-xs text-gray-400">
                     {dataHoraBr(evento.criado_em)}
                   </p>
+                  <DetalheEvento notaId={nota.id} detalhes={evento.detalhes} />
                 </div>
               </li>
             ))}

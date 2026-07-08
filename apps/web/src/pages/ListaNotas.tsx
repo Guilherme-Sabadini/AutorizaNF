@@ -1,12 +1,17 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
 import {
+  type NotaResumo,
   type ResultadoEnvioLote,
   type StatusNota,
   type TipoNota,
 } from '../lib/api'
 import { useEnviarLote, useGestores, useNotas } from '../hooks/queries'
+import { useTelas } from '../stores/telas'
+import ModalGuia from '../components/ModalGuia'
+import ModalConfirmarEnvio from '../components/ModalConfirmarEnvio'
+import SelectBonito from '../components/SelectBonito'
 import {
   dataBr,
   dataHoraBr,
@@ -28,6 +33,15 @@ const OPCOES_TIPO: { valor: TipoNota; label: string }[] = [
 
 // Notas que ainda dá pra enviar ao gestor (as já autorizadas/finalizadas não)
 const ENVIAVEIS = new Set<StatusNota>(['recebida', 'enviada_gestor', 'recusada'])
+// Notas que entram numa guia de pagamento (Etapa 2): tudo MENOS recusada —
+// dá pra gerar a guia antes de o gestor autorizar (fica pronta pra quando
+// ele autorizar; o controle do pagamento é manual do admin)
+const PAGAVEIS = new Set<StatusNota>([
+  'recebida',
+  'enviada_gestor',
+  'autorizada',
+  'enviada_financeiro',
+])
 
 const NUM_COLUNAS = 10
 
@@ -134,15 +148,28 @@ function ModalResultado({
 export default function ListaNotas() {
   const navigate = useNavigate()
 
-  const [status, setStatus] = useState('')
-  const [tipo, setTipo] = useState('')
-  const [gestorId, setGestorId] = useState('')
-  const [busca, setBusca] = useState('')
-  const [buscaDebounced, setBuscaDebounced] = useState('')
+  // Estado PERSISTENTE da tela (Etapa 6.1): filtros, busca e seleção vivem no
+  // store (sessionStorage) — sair pra outra tela e voltar restaura tudo.
+  const status = useTelas((s) => s.notasStatus)
+  const tipo = useTelas((s) => s.notasTipo)
+  const gestorId = useTelas((s) => s.notasGestorId)
+  const busca = useTelas((s) => s.notasBusca)
+  const setFiltro = useTelas((s) => s.setNotasFiltro)
+  const limparFiltros = useTelas((s) => s.limparFiltrosNotas)
+  const selecionadasArray = useTelas((s) => s.notasSelecionadas)
+  const setSelecionadasArray = useTelas((s) => s.setNotasSelecionadas)
+  const selecionadas = useMemo(() => new Set(selecionadasArray), [selecionadasArray])
+  const setSelecionadas = (nova: Set<string>) => setSelecionadasArray([...nova])
 
-  // seleção pra envio em lote
-  const [selecionadas, setSelecionadas] = useState<Set<string>>(new Set())
+  const [buscaDebounced, setBuscaDebounced] = useState(busca.trim())
   const [resultado, setResultado] = useState<ResultadoEnvioLote | null>(null)
+  const [notasGuia, setNotasGuia] = useState<NotaResumo[] | null>(null)
+  // Confirmação do envio em lote (Etapa 6.3)
+  const [confirmandoEnvio, setConfirmandoEnvio] = useState(false)
+  // Override de aprovador no envio em lote (Etapa 4.3) — '' = destinatário de cada nota
+  const [overrideGestor, setOverrideGestor] = useState('')
+  // Etapa 5: marcar o lote pra pedir códigos de estoque na aprovação
+  const [pedirEstoque, setPedirEstoque] = useState(false)
 
   useEffect(() => {
     const timer = setTimeout(() => setBuscaDebounced(busca.trim()), 400)
@@ -159,9 +186,20 @@ export default function ListaNotas() {
     [status, tipo, gestorId, buscaDebounced],
   )
 
-  // A cada mudança de filtro, zera a seleção (as linhas mudam)
+  // A cada mudança REAL de filtro, zera a seleção (as linhas mudam). Compara
+  // os VALORES (não a identidade do objeto): montar a tela de novo com os
+  // filtros restaurados do store não pode matar a seleção restaurada junto.
+  const filtrosAnteriores = useRef(filtros)
   useEffect(() => {
-    setSelecionadas(new Set())
+    const a = filtrosAnteriores.current
+    const mudou =
+      a.status !== filtros.status ||
+      a.tipo !== filtros.tipo ||
+      a.gestor_id !== filtros.gestor_id ||
+      a.busca !== filtros.busca
+    filtrosAnteriores.current = filtros
+    if (mudou) setSelecionadasArray([])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filtros])
 
   const { data, isLoading, isError, error } = useNotas(filtros)
@@ -182,35 +220,64 @@ export default function ListaNotas() {
   const todasSelecionadas =
     idsEnviaveis.length > 0 && idsEnviaveis.every((id) => selecionadas.has(id))
 
+  // O que a seleção atual permite fazer (enviar ao gestor × gerar guia)
+  const notasSelecionadas = useMemo(
+    () => notas.filter((n) => selecionadas.has(n.id)),
+    [notas, selecionadas],
+  )
+  const selecaoEnviavel =
+    notasSelecionadas.length > 0 && notasSelecionadas.every((n) => ENVIAVEIS.has(n.status))
+  const selecaoPagavel =
+    notasSelecionadas.length > 0 && notasSelecionadas.every((n) => PAGAVEIS.has(n.status))
+  const cnpjsSelecao = new Set(notasSelecionadas.map((n) => n.emitente_cnpj ?? ''))
+  const mesmoFornecedor =
+    cnpjsSelecao.size === 1 && !cnpjsSelecao.has('') && notasSelecionadas.length > 0
+  const podeGerarGuia = selecaoPagavel && mesmoFornecedor
+
+  // Por que o botão da guia está desabilitado (mostrado na barra)
+  const motivoGuia = !selecaoPagavel
+    ? 'Nota RECUSADA não entra em guia de pagamento — tire ela da seleção.'
+    : !mesmoFornecedor
+      ? 'A guia precisa de notas do MESMO fornecedor (mesmo CNPJ) — separe a seleção.'
+      : null
+
   function alternar(id: string) {
-    setSelecionadas((atual) => {
-      const nova = new Set(atual)
-      if (nova.has(id)) nova.delete(id)
-      else nova.add(id)
-      return nova
-    })
+    const nova = new Set(selecionadas)
+    if (nova.has(id)) nova.delete(id)
+    else nova.add(id)
+    setSelecionadas(nova)
   }
 
   function alternarTodas() {
-    setSelecionadas((atual) =>
-      todasSelecionadas ? new Set() : new Set([...atual, ...idsEnviaveis]),
+    setSelecionadas(
+      todasSelecionadas ? new Set() : new Set([...selecionadas, ...idsEnviaveis]),
     )
   }
 
-  function enviarSelecionadas() {
+  // O envio passa pelo modal de confirmação (Etapa 6.3) — mostra fornecedor,
+  // NF, valor, placa, estoque e destino de cada nota antes de mandar.
+  function confirmarEnvio() {
     if (selecionadas.size === 0) return
-    enviarLoteMut.mutate([...selecionadas], {
-      onSuccess: (r) => {
-        setResultado(r)
-        const total = r.enviados.reduce((s, e) => s + e.quantidade, 0)
-        if (total > 0) toast.success(`${total} nota(s) enviada(s) ao gestor.`)
-        setSelecionadas(new Set())
+    enviarLoteMut.mutate(
+      {
+        notaIds: [...selecionadas],
+        overrideGestorId: overrideGestor || undefined,
+        pedirEstoque: pedirEstoque || undefined,
       },
-    })
+      {
+        onSuccess: (r) => {
+          setConfirmandoEnvio(false)
+          setResultado(r)
+          const total = r.enviados.reduce((s, e) => s + e.quantidade, 0)
+          if (total > 0) toast.success(`${total} nota(s) enviada(s) ao gestor.`)
+          setSelecionadas(new Set())
+          setOverrideGestor('')
+          setPedirEstoque(false)
+        },
+        onError: () => setConfirmandoEnvio(false),
+      },
+    )
   }
-
-  const selectClasses =
-    'h-10 rounded-full border border-gray-200 bg-white px-4 text-sm text-gray-700 shadow-sm outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100'
 
   return (
     <div className="animate-fade-in space-y-6">
@@ -243,82 +310,127 @@ export default function ListaNotas() {
       </div>
 
       <div className="flex flex-wrap items-center gap-3">
-        <select
-          value={status}
-          onChange={(e) => setStatus(e.target.value)}
-          className={selectClasses}
-          aria-label="Filtrar por status"
-        >
-          <option value="">Todos os status</option>
-          {OPCOES_STATUS.map((o) => (
-            <option key={o.valor} value={o.valor}>
-              {o.label}
-            </option>
-          ))}
-        </select>
-
-        <select
-          value={tipo}
-          onChange={(e) => setTipo(e.target.value)}
-          className={selectClasses}
-          aria-label="Filtrar por tipo"
-        >
-          <option value="">Todos os tipos</option>
-          {OPCOES_TIPO.map((o) => (
-            <option key={o.valor} value={o.valor}>
-              {o.label}
-            </option>
-          ))}
-        </select>
-
-        <select
-          value={gestorId}
-          onChange={(e) => setGestorId(e.target.value)}
-          className={selectClasses}
-          aria-label="Filtrar por gestor"
-        >
-          <option value="">Todos os gestores</option>
-          {gestores.map((g) => (
-            <option key={g.id} value={g.id}>
-              {g.nome}
-            </option>
-          ))}
-        </select>
+        {/* Filtros com o SelectBonito (Etapa 6.4): popover arredondado no
+            padrão do app, no lugar do popup quadrado do sistema */}
+        <SelectBonito
+          valor={status}
+          aoMudar={(v) => setFiltro('notasStatus', v)}
+          rotulo="Filtrar por status"
+          opcoes={[
+            { valor: '', label: 'Todos os status' },
+            ...OPCOES_STATUS.map((o) => ({ valor: o.valor as string, label: o.label })),
+          ]}
+        />
+        <SelectBonito
+          valor={tipo}
+          aoMudar={(v) => setFiltro('notasTipo', v)}
+          rotulo="Filtrar por tipo"
+          opcoes={[
+            { valor: '', label: 'Todos os tipos' },
+            ...OPCOES_TIPO.map((o) => ({ valor: o.valor as string, label: o.label })),
+          ]}
+        />
+        <SelectBonito
+          valor={gestorId}
+          aoMudar={(v) => setFiltro('notasGestorId', v)}
+          rotulo="Filtrar por gestor"
+          opcoes={[
+            { valor: '', label: 'Todos os gestores' },
+            ...gestores.map((g) => ({ valor: g.id, label: g.nome })),
+          ]}
+        />
 
         <input
           type="search"
           value={busca}
-          onChange={(e) => setBusca(e.target.value)}
+          onChange={(e) => setFiltro('notasBusca', e.target.value)}
           placeholder="Buscar por emitente, número ou chave…"
           className="h-10 min-w-56 flex-1 rounded-full border border-gray-200 bg-white px-4 text-sm text-gray-700 shadow-sm outline-none placeholder:text-gray-400 focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
           aria-label="Buscar notas"
         />
+
+        {temFiltro && (
+          <button
+            type="button"
+            onClick={limparFiltros}
+            className="rounded-full px-3 py-2 text-xs font-medium text-gray-500 transition-colors hover:bg-gray-200 hover:text-gray-700"
+          >
+            ✕ Limpar filtros
+          </button>
+        )}
       </div>
 
-      {/* Barra de ação em lote */}
+      {/* Barra de ação em lote: enviar ao gestor (pendentes) ou gerar guia (autorizadas) */}
       {selecionadas.size > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-blue-100 bg-blue-50 px-5 py-3">
-          <p className="text-sm font-medium text-blue-900">
-            {selecionadas.size} nota{selecionadas.size > 1 ? 's' : ''} selecionada
-            {selecionadas.size > 1 ? 's' : ''}
-          </p>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setSelecionadas(new Set())}
-              className="rounded-full px-4 py-2 text-sm font-medium text-gray-600 transition-colors hover:bg-white"
-            >
-              Limpar
-            </button>
-            <button
-              type="button"
-              onClick={enviarSelecionadas}
-              disabled={enviarLoteMut.isPending}
-              className="btn-primary px-5"
-            >
-              {enviarLoteMut.isPending ? 'Enviando…' : '📤 Enviar ao gestor'}
-            </button>
+        <div className="rounded-2xl border border-blue-100 bg-blue-50 px-5 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-sm font-medium text-blue-900">
+              {selecionadas.size} nota{selecionadas.size > 1 ? 's' : ''} selecionada
+              {selecionadas.size > 1 ? 's' : ''}
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setSelecionadas(new Set())}
+                className="rounded-full px-4 py-2 text-sm font-medium text-gray-600 transition-colors hover:bg-white"
+              >
+                Limpar
+              </button>
+              <button
+                type="button"
+                onClick={() => setNotasGuia(notasSelecionadas)}
+                disabled={!podeGerarGuia}
+                title={motivoGuia ?? ''}
+                className="rounded-full border border-blue-200 bg-white px-5 py-2 text-sm font-semibold text-blue-700 transition-colors hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                🧾 Gerar guia de pagamento
+              </button>
+              {selecaoEnviavel && (
+                <SelectBonito
+                  valor={overrideGestor}
+                  aoMudar={setOverrideGestor}
+                  rotulo="Enviar para qual aprovador"
+                  opcoes={[
+                    { valor: '', label: 'Destinatário de cada nota' },
+                    ...gestores
+                      .filter((g) => g.ativo)
+                      .map((g) => ({ valor: g.id, label: `Enviar tudo para: ${g.nome}` })),
+                  ]}
+                />
+              )}
+              <button
+                type="button"
+                onClick={() => setConfirmandoEnvio(true)}
+                disabled={enviarLoteMut.isPending || !selecaoEnviavel}
+                title={selecaoEnviavel ? '' : 'Só notas ainda não autorizadas vão pro gestor'}
+                className="btn-primary px-5 disabled:cursor-not-allowed"
+              >
+                📤 Enviar ao gestor
+              </button>
+            </div>
           </div>
+          {motivoGuia && (
+            <p className="mt-2 text-xs text-blue-800/80">ℹ️ {motivoGuia}</p>
+          )}
+          {overrideGestor && selecaoEnviavel && (
+            <p className="mt-2 text-xs text-blue-800/80">
+              ↪️ Todas irão para{' '}
+              <strong>{gestores.find((g) => g.id === overrideGestor)?.nome}</strong> só neste
+              envio — o destinatário padrão dos fornecedores não muda.
+            </p>
+          )}
+          {selecaoEnviavel && (
+            <label className="mt-2 flex cursor-pointer items-center gap-2 text-xs text-blue-900">
+              <input
+                type="checkbox"
+                checked={pedirEstoque}
+                onChange={(e) => setPedirEstoque(e.target.checked)}
+                className="h-4 w-4 accent-blue-600"
+              />
+              📦 Pedir códigos de estoque na aprovação (o gestor digita o código de cada
+              item; o PDF sai com a página dos códigos)
+            </label>
+          )}
         </div>
       )}
 
@@ -375,7 +487,9 @@ export default function ListaNotas() {
                 </tr>
               ) : (
                 notas.map((nota) => {
-                  const podeEnviar = ENVIAVEIS.has(nota.status)
+                  // Selecionável pra enviar ao gestor OU pra gerar guia
+                  const podeSelecionar =
+                    ENVIAVEIS.has(nota.status) || PAGAVEIS.has(nota.status)
                   const marcada = selecionadas.has(nota.id)
                   return (
                     <tr
@@ -389,11 +503,11 @@ export default function ListaNotas() {
                         <input
                           type="checkbox"
                           checked={marcada}
-                          disabled={!podeEnviar}
+                          disabled={!podeSelecionar}
                           onChange={() => alternar(nota.id)}
                           className="h-4 w-4 accent-blue-600 disabled:opacity-40"
                           aria-label={`Selecionar nota de ${nota.emitente_nome ?? 'emitente'}`}
-                          title={podeEnviar ? '' : 'Já autorizada — não pode reenviar'}
+                          title=""
                         />
                       </td>
                       <td className="max-w-72 px-4 py-3.5">
@@ -435,8 +549,29 @@ export default function ListaNotas() {
         </div>
       </div>
 
+      {confirmandoEnvio && (
+        <ModalConfirmarEnvio
+          notas={notasSelecionadas}
+          destinoOverride={gestores.find((g) => g.id === overrideGestor) ?? null}
+          pedirEstoque={pedirEstoque}
+          enviando={enviarLoteMut.isPending}
+          onConfirmar={confirmarEnvio}
+          onFechar={() => setConfirmandoEnvio(false)}
+        />
+      )}
+
       {resultado && (
         <ModalResultado resultado={resultado} onFechar={() => setResultado(null)} />
+      )}
+
+      {notasGuia && (
+        <ModalGuia
+          notas={notasGuia}
+          onFechar={() => {
+            setNotasGuia(null)
+            setSelecionadas(new Set())
+          }}
+        />
       )}
     </div>
   )

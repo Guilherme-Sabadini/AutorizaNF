@@ -4,10 +4,14 @@
 import { Hono } from 'hono';
 import { parseDocumentoFiscal, UFS_VALIDAS, type DadosDocumentoFiscal, type ItemNota } from '../lib/parser-fiscal';
 import { analisarPdfFiscal, extrairTextoPdf, type DadosDocumentoAmplo } from '../lib/parser-pdf';
+import { normalizarCnpj, normalizarCnpjValido } from '../lib/cnpj';
+import { acharNomeParecido, criarAviso, type ComparacaoCampo } from '../lib/avisos';
+import { anexarPaginaCodigos } from '../lib/estoque-pdf';
 import { extrairPlacaDeTextos, normalizarPlaca } from '../lib/placa';
 import { gerarResumoNota } from '../lib/ia-resumo';
 import { extrairNfseTextoComIa } from '../lib/ia-extracao';
 import { buscarRecusaSemelhante } from '../lib/alertas';
+import { calcularSla, type EntradaDecidida, type EntradaPendente } from '../lib/sla';
 import { gerarToken, hashToken, VALIDADE_TOKEN_MS } from '../lib/tokens';
 import { montarLinkWhatsApp, montarLinkWhatsAppLote } from '../lib/notificacao';
 
@@ -81,6 +85,11 @@ type LinhaNota = {
   placa: string | null;
   placa_origem: string | null;
   placa_ausente: number;
+  // Etapa 5: flag "pede código de estoque" + códigos digitados na aprovação
+  estoque: number;
+  codigos_itens: string | null;
+  /** JSON [{descricao, valor}] dos itens (XML) — Etapa B/migration 0006 */
+  itens_json: string | null;
   criada_em: string;
   atualizada_em: string;
 };
@@ -104,6 +113,7 @@ function paraResumo(nota: LinhaNota) {
     boleto_vencimento: nota.boleto_vencimento,
     placa: nota.placa,
     placa_ausente: nota.placa_ausente === 1,
+    estoque: nota.estoque === 1,
   };
 }
 
@@ -168,8 +178,28 @@ async function montarNotaDetalhe(db: D1Database, id: string) {
     };
   }
 
+  // Guias de pagamento que incluem esta nota (Etapa 2) — mais recente primeiro
+  const { results: guias } = await db
+    .prepare(
+      `SELECT g.id, g.numero, g.status, g.vencimento, g.valor_total, g.criado_em
+       FROM guia_notas gn
+       JOIN guias_pagamento g ON g.id = gn.guia_id
+       WHERE gn.nota_id = ?
+       ORDER BY g.criado_em DESC`
+    )
+    .bind(id)
+    .all<{
+      id: string;
+      numero: string;
+      status: string;
+      vencimento: string;
+      valor_total: number;
+      criado_em: string;
+    }>();
+
   return {
     link,
+    guias,
     ...paraResumo(nota),
     chave_acesso: nota.chave_acesso,
     natureza_operacao: nota.natureza_operacao,
@@ -187,6 +217,11 @@ async function montarNotaDetalhe(db: D1Database, id: string) {
     snapshot_criado_em: nota.snapshot_criado_em,
     resumo_ia: nota.resumo_ia,
     placa_origem: nota.placa_origem,
+    // Etapa 5: flag de estoque + códigos preenchidos pelo gestor (JSON parseado)
+    estoque: nota.estoque === 1,
+    codigos_itens: parseDetalhes(nota.codigos_itens),
+    // Itens da nota (pro admin ver os códigos lado a lado com as descrições)
+    itens: parseDetalhes(nota.itens_json) ?? [],
     atualizada_em: nota.atualizada_em,
     eventos: eventos.map((evento) => ({
       id: evento.id,
@@ -214,17 +249,10 @@ async function sugerirGestor(db: D1Database, uf: string | null): Promise<string 
   return null;
 }
 
-// Só os 14 dígitos do CNPJ (sem pontuação)
-function soDigitosCnpj(valor: string | null): string | null {
-  if (!valor) return null;
-  const d = valor.replace(/\D/g, '');
-  return d.length === 14 ? d : null;
-}
-
 // Sugere o destinatário aprendido no histórico de fornecedores (por CNPJ).
 // Tem prioridade sobre a regra de UF. Só devolve se o destinatário está ativo.
 async function sugerirPorFornecedor(db: D1Database, cnpj: string | null): Promise<string | null> {
-  const limpo = soDigitosCnpj(cnpj);
+  const limpo = normalizarCnpj(cnpj);
   if (!limpo) return null;
   const linha = await db
     .prepare(
@@ -246,7 +274,7 @@ async function memorizarFornecedor(
   nome: string | null,
   destinatarioId: string
 ): Promise<void> {
-  const limpo = soDigitosCnpj(cnpj);
+  const limpo = normalizarCnpj(cnpj);
   if (!limpo) return;
   const agora = new Date().toISOString();
   await db
@@ -270,6 +298,72 @@ async function sha256Hex(bytes: ArrayBuffer): Promise<string> {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+// ---- Cache da análise de PDF (corta a 2ª chamada de IA por documento) ----
+// O DANFE em PDF chamava a IA no /analisar (preview) E no re-parse do
+// POST /notas. O re-parse existe porque o servidor NÃO confia em dados vindos
+// do navegador — então em vez de aceitar o JSON do preview, o resultado da
+// análise fica guardado NO SERVIDOR (tabela analises_cache) por SHA-256 do
+// arquivo: mesmo arquivo, mesma análise, uma chamada de IA só. Erro de parse
+// não entra no cache (a próxima tentativa re-analisa). Limpeza no cron diário.
+
+type AnaliseCacheada = {
+  dados: DadosDocumentoAmplo;
+  avisos: string[];
+  /** Placa FINAL (regex sobre o texto > sugestão da IA), já resolvida */
+  placa: string | null;
+  placa_origem: 'regex' | 'ia' | null;
+  origem: 'texto' | 'ocr_ia';
+};
+
+const VALIDADE_CACHE_ANALISE_MS = 24 * 60 * 60 * 1000;
+
+async function analisarPdfComCache(
+  env: Bindings,
+  bytes: ArrayBuffer
+): Promise<({ ok: true } & AnaliseCacheada) | { ok: false; erro: string }> {
+  const hash = await sha256Hex(bytes);
+  const corte = new Date(Date.now() - VALIDADE_CACHE_ANALISE_MS).toISOString();
+  const linha = await env.DB.prepare(
+    'SELECT resultado_json FROM analises_cache WHERE hash = ? AND criado_em >= ?'
+  )
+    .bind(hash, corte)
+    .first<{ resultado_json: string }>();
+  if (linha) {
+    try {
+      const cacheado = JSON.parse(linha.resultado_json) as AnaliseCacheada;
+      if (cacheado && cacheado.dados && typeof cacheado.dados.tipo === 'string') {
+        return { ok: true, ...cacheado };
+      }
+    } catch {
+      // cache ilegível: re-analisa e regrava
+    }
+  }
+
+  const resultado = await analisarPdfFiscal(bytes, env.ANTHROPIC_API_KEY);
+  if (!resultado.ok) return resultado;
+
+  // Resolve a placa aqui pra valer igual no preview e no cadastro:
+  // regex sobre o texto tem prioridade; a sugestão da IA cobre o resto.
+  const placaRegex = extrairPlacaDeTextos([resultado.texto ?? null]);
+  const analise: AnaliseCacheada = {
+    dados: resultado.dados,
+    avisos: resultado.avisos,
+    placa: placaRegex ?? resultado.placa ?? null,
+    placa_origem: placaRegex ? 'regex' : resultado.placa ? 'ia' : null,
+    origem: resultado.origem,
+  };
+  try {
+    await env.DB.prepare(
+      'INSERT OR REPLACE INTO analises_cache (hash, resultado_json, criado_em) VALUES (?, ?, ?)'
+    )
+      .bind(hash, JSON.stringify(analise), new Date().toISOString())
+      .run();
+  } catch (erro) {
+    console.error('Falha ao gravar cache de análise (ignorada):', erro);
+  }
+  return { ok: true, ...analise };
+}
+
 /**
  * Mediana do valor das notas já DECIDIDAS deste fornecedor (autorizada,
  * recusada ou enviada ao financeiro). Só vale com 3+ notas — abaixo disso o
@@ -280,7 +374,7 @@ async function medianaDoFornecedor(
   cnpj: string | null,
   excluirNotaId: string
 ): Promise<{ mediana: number | null; quantidade: number }> {
-  const limpo = soDigitosCnpj(cnpj);
+  const limpo = normalizarCnpj(cnpj);
   if (!limpo) return { mediana: null, quantidade: 0 };
   const { results } = await db
     .prepare(
@@ -383,6 +477,239 @@ async function enriquecerNotaEmBackground(
   }
 }
 
+// ---- Duplicidade (Etapa 1.1) ----
+// Identidade da nota: chave de acesso quando existe (NF-e/CT-e — UNIQUE desde
+// a migration 0001); sem chave (NFS-e/manual), CNPJ do emitente + número +
+// série (migration 0011). A resposta de duplicata é ESTRUTURADA — devolve a
+// nota existente pro frontend mostrar o status e o botão "Abrir nota".
+
+type NotaExistenteResumo = {
+  id: string;
+  numero: string | null;
+  serie: string | null;
+  emitente_nome: string | null;
+  valor: number | null;
+  status: string;
+  respondida_em: string | null;
+  criada_em: string;
+  gestor_nome: string | null;
+};
+
+const CAMPOS_NOTA_EXISTENTE = `n.id, n.numero, n.serie, n.emitente_nome, n.valor, n.status,
+       n.respondida_em, n.criada_em, g.nome AS gestor_nome`;
+
+async function buscarDuplicata(
+  db: D1Database,
+  params: {
+    chaveAcesso?: string | null;
+    cnpj?: string | null;
+    numero?: string | null;
+    serie?: string | null;
+  }
+): Promise<NotaExistenteResumo | null> {
+  if (params.chaveAcesso) {
+    return db
+      .prepare(
+        `SELECT ${CAMPOS_NOTA_EXISTENTE}
+         FROM notas n LEFT JOIN gestores g ON g.id = n.gestor_id
+         WHERE n.chave_acesso = ?`
+      )
+      .bind(params.chaveAcesso)
+      .first<NotaExistenteResumo>();
+  }
+  const cnpj = normalizarCnpj(params.cnpj ?? null);
+  if (!cnpj || !params.numero) return null; // sem CNPJ+número não dá pra afirmar duplicata
+  return db
+    .prepare(
+      `SELECT ${CAMPOS_NOTA_EXISTENTE}
+       FROM notas n LEFT JOIN gestores g ON g.id = n.gestor_id
+       WHERE n.chave_acesso IS NULL AND n.emitente_cnpj = ? AND n.numero = ?
+         AND COALESCE(n.serie, '') = ?`
+    )
+    .bind(cnpj, params.numero, params.serie ?? '')
+    .first<NotaExistenteResumo>();
+}
+
+/** Resposta 409 padrão de nota duplicada, com os dados da existente. */
+function respostaDuplicata(c: { json: (obj: unknown, status: 409) => Response }, existente: NotaExistenteResumo | null): Response {
+  return c.json(
+    { ok: false, erro: 'Esta nota já foi cadastrada', nota_existente: existente },
+    409
+  );
+}
+
+// ---- Possível filial (Etapa 1.2) ----
+// CNPJ completo desconhecido, mas a RAIZ (8 primeiros caracteres) já existe em
+// fornecedores → provavelmente é uma filial/matriz do mesmo grupo. Devolve a
+// unidade já conhecida pro frontend avisar (e pra sugerir o destinatário dela).
+
+type PossivelFilial = {
+  fornecedor_id: string;
+  nome: string | null;
+  cnpj: string;
+  cnpj_raiz: string;
+  destinatario_id: string | null;
+};
+
+async function buscarPossivelFilial(
+  db: D1Database,
+  cnpjCompleto: string | null
+): Promise<PossivelFilial | null> {
+  const cnpj = normalizarCnpj(cnpjCompleto);
+  if (!cnpj) return null;
+  const jaConhecido = await db
+    .prepare('SELECT id FROM fornecedores WHERE cnpj = ?')
+    .bind(cnpj)
+    .first();
+  if (jaConhecido) return null; // CNPJ completo já tem cadastro — não é "possível filial"
+  return db
+    .prepare(
+      `SELECT id AS fornecedor_id, nome, cnpj, cnpj_raiz, destinatario_id
+       FROM fornecedores
+       WHERE cnpj_raiz = substr(?, 1, 8)
+       ORDER BY nome IS NULL, atualizado_em DESC
+       LIMIT 1`
+    )
+    .bind(cnpj)
+    .first<PossivelFilial>();
+}
+
+// ---- Avisos da Central (Etapa 3) ----
+// Geram os avisos do sininho no momento do EVENTO. Nunca travam o fluxo
+// (criarAviso engole o próprio erro). Formatadores locais sem Intl (saída
+// idêntica em qualquer runtime, igual ao guia-pdf).
+
+function fmtCnpjAviso(cnpj: string | null): string | null {
+  if (!cnpj) return null;
+  return cnpj.length === 14 ? cnpj.replace(/^(..)(...)(...)(....)(..)$/, '$1.$2.$3/$4-$5') : cnpj;
+}
+
+function fmtReaisAviso(centavos: number | null): string | null {
+  if (centavos === null || centavos === undefined) return null;
+  const neg = centavos < 0;
+  const abs = Math.abs(centavos);
+  const reais = Math.floor(abs / 100).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  return `${neg ? '-' : ''}R$ ${reais},${(abs % 100).toString().padStart(2, '0')}`;
+}
+
+/** Aviso de duplicata barrada (chamado nos 409 do cadastro). */
+async function gerarAvisoDuplicata(
+  env: Bindings,
+  existente: NotaExistenteResumo | null,
+  tentativa: { emitenteNome: string; numero: string | null; serie: string | null; valor: number | null }
+): Promise<void> {
+  if (!existente) return;
+  const comparacao: ComparacaoCampo[] = [
+    { campo: 'Emitente', a: tentativa.emitenteNome, b: existente.emitente_nome },
+    { campo: 'Número', a: tentativa.numero, b: existente.numero },
+    { campo: 'Série', a: tentativa.serie, b: existente.serie },
+    { campo: 'Valor', a: fmtReaisAviso(tentativa.valor), b: fmtReaisAviso(existente.valor) },
+    { campo: 'Status da existente', a: null, b: existente.status },
+  ];
+  await criarAviso(env.DB, {
+    tipo: 'duplicata',
+    severidade: 'atencao',
+    titulo: `Nota duplicada barrada — NF ${existente.numero ?? '?'}`,
+    descricao: `Alguém tentou cadastrar uma nota que já existe (${existente.emitente_nome ?? 'emitente'} · ${existente.status}).`,
+    chave: `duplicata:${existente.id}`,
+    payload: {
+      nota_existente_id: existente.id,
+      rotulo_a: 'Tentativa barrada',
+      rotulo_b: 'Nota já cadastrada',
+      comparacao,
+    },
+  });
+}
+
+/**
+ * Avisos gerados no cadastro (rodam em background): possível filial, nomes
+ * parecidos e divergência de fornecedor manual. Recebe o estado de ANTES do
+ * memorizarFornecedor (que cria o fornecedor deste CNPJ).
+ */
+async function gerarAvisosCadastro(
+  env: Bindings,
+  info: {
+    notaId: string;
+    tipo: 'nfe' | 'cte' | 'nfse';
+    emitenteCnpj: string | null;
+    emitenteNome: string;
+    cnpjJaExistia: boolean;
+    possivelFilial: PossivelFilial | null;
+  }
+): Promise<void> {
+  const { emitenteCnpj, emitenteNome, possivelFilial } = info;
+  if (!emitenteCnpj) return;
+
+  // 1) Possível filial: CNPJ novo, raiz já conhecida (vale pra XML e manual)
+  if (possivelFilial) {
+    await criarAviso(env.DB, {
+      tipo: 'filial',
+      severidade: 'info',
+      titulo: `Possível filial de ${possivelFilial.nome ?? 'um fornecedor'}`,
+      descricao: `A nota de ${emitenteNome} tem um CNPJ novo com a mesma raiz de ${possivelFilial.nome ?? possivelFilial.cnpj}.`,
+      chave: `filial:${emitenteCnpj}`,
+      payload: {
+        nota_id: info.notaId,
+        fornecedor_existente_id: possivelFilial.fornecedor_id,
+        rotulo_a: 'Nota nova',
+        rotulo_b: 'Unidade já conhecida',
+        comparacao: [
+          { campo: 'Nome', a: emitenteNome, b: possivelFilial.nome },
+          { campo: 'CNPJ', a: fmtCnpjAviso(emitenteCnpj), b: fmtCnpjAviso(possivelFilial.cnpj) },
+          { campo: 'Raiz do CNPJ', a: emitenteCnpj.slice(0, 8), b: possivelFilial.cnpj_raiz },
+        ],
+      },
+    });
+    return; // filial já cobre o caso — não gera divergência junto
+  }
+
+  // 2) Só quando o CNPJ é REALMENTE novo (não existia): nome parecido / divergência
+  if (info.cnpjJaExistia) return;
+
+  const parecido = await acharNomeParecido(env.DB, emitenteNome, emitenteCnpj.slice(0, 8));
+  if (parecido) {
+    await criarAviso(env.DB, {
+      tipo: 'nome_parecido',
+      severidade: 'atencao',
+      titulo: 'Fornecedores com nomes parecidos',
+      descricao: `"${emitenteNome}" parece "${parecido.nome}", mas os CNPJs são de grupos diferentes — confira se não é cadastro errado.`,
+      chave: `nome_parecido:${emitenteCnpj}:${parecido.cnpj}`,
+      payload: {
+        nota_id: info.notaId,
+        fornecedor_existente_id: parecido.id,
+        rotulo_a: 'Novo',
+        rotulo_b: 'Já cadastrado',
+        comparacao: [
+          { campo: 'Nome', a: emitenteNome, b: parecido.nome },
+          { campo: 'CNPJ', a: fmtCnpjAviso(emitenteCnpj), b: fmtCnpjAviso(parecido.cnpj) },
+          { campo: 'Raiz do CNPJ', a: emitenteCnpj.slice(0, 8), b: parecido.cnpj_raiz },
+        ],
+      },
+    });
+    return;
+  }
+
+  // 3) Divergência: NFS-e digitada à mão com CNPJ novo que não bate com nada
+  if (info.tipo === 'nfse') {
+    await criarAviso(env.DB, {
+      tipo: 'divergencia',
+      severidade: 'info',
+      titulo: 'Fornecedor novo por nota manual',
+      descricao: `A NFS-e de ${emitenteNome} (${fmtCnpjAviso(emitenteCnpj)}) foi digitada à mão e o CNPJ não bate com nenhum fornecedor. Confira o CNPJ.`,
+      chave: `divergencia:${emitenteCnpj}`,
+      payload: {
+        nota_id: info.notaId,
+        rotulo_a: 'Digitado na nota',
+        rotulo_b: 'Cadastro',
+        comparacao: [
+          { campo: 'Emitente', a: emitenteNome, b: '(não cadastrado)' },
+          { campo: 'CNPJ digitado', a: fmtCnpjAviso(emitenteCnpj), b: null },
+        ],
+      },
+    });
+  }
+}
+
 // ---- Rotas ----
 
 // POST /api/notas/analisar — parse do XML (NF-e/CT-e) ou leitura automática
@@ -411,6 +738,9 @@ notasRouter.post('/analisar', async (c) => {
   // Placa achada por regex (Etapa A3) — só um adiantamento pro admin ver na
   // revisão; quem manda é o re-parse do cadastro (o cliente não é confiável).
   let placa: string | null = null;
+  // Como o documento foi lido (auditoria/depuração): 'xml' = estrutura fixa,
+  // 'texto' = PDF com camada de texto, 'ocr_ia' = PDF escaneado lido por IA.
+  let origem: 'xml' | 'texto' | 'ocr_ia' = 'xml';
 
   if (ehXml(arquivo)) {
     const textoXml = await arquivo.text();
@@ -454,15 +784,16 @@ notasRouter.post('/analisar', async (c) => {
       return c.json({ ok: false, erro: resultado.erro }, 400);
     }
   } else if (ehPdf(arquivo)) {
-    const resultado = await analisarPdfFiscal(await arquivo.arrayBuffer(), c.env.ANTHROPIC_API_KEY);
+    // Com cache por SHA-256: o POST /notas reaproveita ESTA análise sem
+    // chamar a IA de novo (e sem confiar em dados vindos do navegador).
+    const resultado = await analisarPdfComCache(c.env, await arquivo.arrayBuffer());
     if (!resultado.ok) {
       return c.json({ ok: false, erro: resultado.erro }, 400);
     }
     dados = resultado.dados;
     avisos = [...resultado.avisos];
-    // Regex sobre o texto primeiro (determinístico); a sugestão da IA (NFS-e)
-    // cobre grafias que a regex não pega.
-    placa = extrairPlacaDeTextos([resultado.texto]) ?? resultado.placa ?? null;
+    placa = resultado.placa;
+    origem = resultado.origem;
   } else {
     return c.json(
       { ok: false, erro: 'Para análise automática, envie o XML ou o PDF da nota.' },
@@ -470,20 +801,37 @@ notasRouter.post('/analisar', async (c) => {
     );
   }
 
-  // Duplicidade pela chave de acesso — só se aplica quando há chave (NF-e/CT-e)
-  let duplicada = false;
-  if (dados.chave_acesso) {
-    const existente = await c.env.DB.prepare('SELECT id FROM notas WHERE chave_acesso = ?')
-      .bind(dados.chave_acesso)
-      .first();
-    duplicada = existente !== null;
-    if (duplicada) avisos.push('Esta nota já foi cadastrada');
-  }
+  // Duplicidade (Etapa 1.1): pela chave quando existe (NF-e/CT-e); sem chave
+  // (NFS-e), por CNPJ + número + série. Devolve a nota existente pro aviso
+  // antecipado no preview — a garantia de verdade é a constraint no cadastro.
+  const notaExistente = await buscarDuplicata(c.env.DB, {
+    chaveAcesso: dados.chave_acesso,
+    cnpj: dados.emitente_cnpj,
+    numero: dados.numero,
+    serie: dados.serie,
+  });
+  const duplicada = notaExistente !== null;
+  if (duplicada) avisos.push('Esta nota já foi cadastrada');
 
-  // Sugestão de destinatário: 1º o histórico do fornecedor (por CNPJ), que tem
-  // prioridade; se não houver, cai na regra de UF (gestores de manutenção).
+  // Possível filial (Etapa 1.2): raiz do CNPJ conhecida, CNPJ completo novo
+  const possivelFilial = await buscarPossivelFilial(c.env.DB, dados.emitente_cnpj);
+
+  // Sugestão de destinatário: 1º o histórico do fornecedor (por CNPJ); depois
+  // o de outra unidade do mesmo grupo (mesma raiz de CNPJ); por fim a regra
+  // de UF (gestores de manutenção).
   let gestorSugeridoId = await sugerirPorFornecedor(c.env.DB, dados.emitente_cnpj);
-  let origemSugestao: 'fornecedor' | 'uf' | null = gestorSugeridoId ? 'fornecedor' : null;
+  let origemSugestao: 'fornecedor' | 'filial' | 'uf' | null = gestorSugeridoId
+    ? 'fornecedor'
+    : null;
+  if (!gestorSugeridoId && possivelFilial?.destinatario_id) {
+    const ativo = await c.env.DB.prepare('SELECT id FROM gestores WHERE id = ? AND ativo = 1')
+      .bind(possivelFilial.destinatario_id)
+      .first();
+    if (ativo) {
+      gestorSugeridoId = possivelFilial.destinatario_id;
+      origemSugestao = 'filial';
+    }
+  }
   if (!gestorSugeridoId) {
     gestorSugeridoId = await sugerirGestor(c.env.DB, dados.uf_emitente);
     if (gestorSugeridoId) origemSugestao = 'uf';
@@ -508,9 +856,12 @@ notasRouter.post('/analisar', async (c) => {
     dados,
     avisos,
     duplicada,
+    nota_existente: notaExistente,
+    possivel_filial: possivelFilial,
     gestor_sugerido_id: gestorSugeridoId,
     origem_sugestao: origemSugestao,
     placa,
+    origem,
     alerta_recusa: alertaRecusa,
   });
 });
@@ -674,6 +1025,11 @@ notasRouter.post('/', async (c) => {
   let itens: ItemNota[] = [];
   let infoComplementar: string | null = null;
   let textoDocumento: string | null = null;
+  // Como o documento foi lido (vai pra auditoria no evento de upload)
+  let origemLeitura: 'xml' | 'texto' | 'ocr_ia' | 'manual' = 'manual';
+  // Placa já resolvida pela análise em cache (PDF) — regex > IA
+  let placaCacheada: string | null = null;
+  let placaOrigemCacheada: 'regex' | 'ia' | null = null;
 
   if (tipoInformado === 'nfe' || tipoInformado === 'cte') {
     // NF-e/CT-e: o servidor RE-PARSEIA o arquivo (XML ou PDF/DANFE) e usa os
@@ -690,8 +1046,11 @@ notasRouter.post('/', async (c) => {
       itensDescricoes = resultado.dados.itens_descricoes;
       itens = resultado.dados.itens;
       infoComplementar = resultado.dados.info_complementar;
+      origemLeitura = 'xml';
     } else if (ehPdf(arquivo)) {
-      const resultado = await analisarPdfFiscal(bytesArquivo, c.env.ANTHROPIC_API_KEY);
+      // Reaproveita a análise do preview via cache por SHA-256 (mesma função
+      // do /analisar) — sem 2ª chamada de IA e sem confiar no navegador.
+      const resultado = await analisarPdfComCache(c.env, bytesArquivo);
       if (!resultado.ok) {
         return c.json({ ok: false, erro: resultado.erro }, 400);
       }
@@ -702,7 +1061,12 @@ notasRouter.post('/', async (c) => {
         );
       }
       dados = resultado.dados;
-      textoDocumento = resultado.texto ?? null;
+      origemLeitura = resultado.origem;
+      placaCacheada = resultado.placa;
+      placaOrigemCacheada = resultado.placa_origem;
+      // Texto pro enriquecimento (resumo de IA): extração local, sem IA;
+      // null em PDF escaneado — o resumo segue só com os campos estruturados.
+      textoDocumento = await extrairTextoPdf(bytesArquivo);
     } else {
       return c.json({ ok: false, erro: 'Para NF-e/CT-e, envie o XML ou o PDF (DANFE) do documento.' }, 400);
     }
@@ -733,11 +1097,10 @@ notasRouter.post('/', async (c) => {
     dataEmissao = dados.data_emissao;
 
     if (chaveAcesso) {
-      const existente = await c.env.DB.prepare('SELECT id FROM notas WHERE chave_acesso = ?')
-        .bind(chaveAcesso)
-        .first();
+      const existente = await buscarDuplicata(c.env.DB, { chaveAcesso });
       if (existente) {
-        return c.json({ ok: false, erro: 'Esta nota já foi cadastrada' }, 409);
+        await gerarAvisoDuplicata(c.env, existente, { emitenteNome, numero, serie, valor });
+        return respostaDuplicata(c, existente);
       }
     }
   } else {
@@ -758,7 +1121,17 @@ notasRouter.post('/', async (c) => {
     }
     valor = valorBruto;
 
-    emitenteCnpj = textoOuNull(dadosJson.emitente_cnpj);
+    // CNPJ do prestador: normaliza (sem pontuação) e valida o dígito
+    // verificador — era aqui que entrava CNPJ pontuado no banco, quebrando o
+    // score de fornecedor e a mediana histórica (que comparam por igualdade).
+    const cnpjBruto = textoOuNull(dadosJson.emitente_cnpj);
+    if (cnpjBruto) {
+      const cnpjCanonico = normalizarCnpjValido(cnpjBruto);
+      if (!cnpjCanonico) {
+        return c.json({ ok: false, erro: 'CNPJ do emitente inválido — confira os dígitos.' }, 400);
+      }
+      emitenteCnpj = cnpjCanonico;
+    }
     numero = textoOuNull(dadosJson.numero);
     serie = textoOuNull(dadosJson.serie);
     dataEmissao = textoOuNull(dadosJson.data_emissao);
@@ -771,6 +1144,19 @@ notasRouter.post('/', async (c) => {
         return c.json({ ok: false, erro: 'UF do emitente inválida — use a sigla (ex.: SC).' }, 400);
       }
       ufEmitente = uf;
+    }
+
+    // Duplicidade sem chave (Etapa 1.1): mesmo CNPJ + número + série. O aviso
+    // já saiu no preview; aqui é a barreira do cadastro (e a constraint da
+    // migration 0011 é a garantia final contra corrida).
+    const duplicata = await buscarDuplicata(c.env.DB, {
+      cnpj: emitenteCnpj,
+      numero,
+      serie,
+    });
+    if (duplicata) {
+      await gerarAvisoDuplicata(c.env, duplicata, { emitenteNome, numero, serie, valor });
+      return respostaDuplicata(c, duplicata);
     }
 
     // NFS-e: extrai o texto AGORA (síncrono e rápido) — a placa precisa
@@ -787,6 +1173,12 @@ notasRouter.post('/', async (c) => {
   // cobre grafias que a regex não pega ---
   let placa = extrairPlacaDeTextos([...itensDescricoes, infoComplementar, textoDocumento]);
   let placaOrigem: 'regex' | 'ia' | null = placa ? 'regex' : null;
+  if (!placa && placaCacheada) {
+    // PDF (NF-e/CT-e): a análise em cache já resolveu a placa (inclusive a
+    // sugestão da IA em PDF escaneado, que não tem texto pra regex ler).
+    placa = placaCacheada;
+    placaOrigem = placaOrigemCacheada;
+  }
   if (!placa && tipo === 'nfse') {
     const sugerida = normalizarPlaca(textoOuNull(dadosJson.placa));
     if (sugerida) {
@@ -873,8 +1265,9 @@ notasRouter.post('/', async (c) => {
       )
       .run();
   } catch (erro) {
-    // Corrida rara: outra requisição cadastrou a mesma chave entre o SELECT e o INSERT.
-    // Limpa os arquivos órfãos do R2 e responde como duplicada.
+    // Corrida rara: outra requisição cadastrou a mesma nota (chave de acesso
+    // ou CNPJ+número+série da 0011) entre o SELECT e o INSERT. Limpa os
+    // arquivos órfãos do R2 e responde como duplicada (com a existente).
     // O snapshot também sai: write-once vale pra snapshot de nota que EXISTE —
     // aqui a nota nunca chegou a ser criada (e a duplicata tem o snapshot dela).
     const mensagem = erro instanceof Error ? erro.message : String(erro);
@@ -882,7 +1275,14 @@ notasRouter.post('/', async (c) => {
       await c.env.STORAGE.delete(arquivoKey);
       await c.env.STORAGE.delete(snapshotKey);
       if (boletoKey) await c.env.STORAGE.delete(boletoKey);
-      return c.json({ ok: false, erro: 'Esta nota já foi cadastrada' }, 409);
+      const existente = await buscarDuplicata(c.env.DB, {
+        chaveAcesso,
+        cnpj: emitenteCnpj,
+        numero,
+        serie,
+      });
+      await gerarAvisoDuplicata(c.env, existente, { emitenteNome, numero, serie, valor });
+      return respostaDuplicata(c, existente);
     }
     throw erro;
   }
@@ -895,12 +1295,30 @@ notasRouter.post('/', async (c) => {
     .bind(
       crypto.randomUUID(),
       id,
-      JSON.stringify({ nome_arquivo: arquivo.name, tipo, tem_boleto: boleto !== null }),
+      JSON.stringify({ nome_arquivo: arquivo.name, tipo, tem_boleto: boleto !== null, origem: origemLeitura }),
       c.req.header('cf-connecting-ip') ?? null,
       c.req.header('user-agent') ?? null,
       agora
     )
     .run();
+
+  // Estado do fornecedor ANTES de memorizar (que cria o cadastro deste CNPJ) —
+  // os avisos de filial/nome-parecido/divergência precisam saber se o CNPJ já
+  // existia. Feito aqui, não no background, porque memorizarFornecedor logo
+  // abaixo cria o fornecedor e apagaria esse sinal.
+  let cnpjJaExistia = true;
+  let possivelFilialCadastro: PossivelFilial | null = null;
+  if (emitenteCnpj) {
+    try {
+      const jaTem = await c.env.DB.prepare('SELECT id FROM fornecedores WHERE cnpj = ?')
+        .bind(emitenteCnpj)
+        .first();
+      cnpjJaExistia = jaTem !== null;
+      possivelFilialCadastro = await buscarPossivelFilial(c.env.DB, emitenteCnpj);
+    } catch (erro) {
+      console.error('Falha ao checar fornecedor pros avisos (ignorada):', erro);
+    }
+  }
 
   // "Aprende pelo CNPJ": memoriza o destinatário escolhido pra este fornecedor,
   // pra sugerir sozinho nas próximas notas dele. Não bloqueia o cadastro se falhar.
@@ -908,6 +1326,21 @@ notasRouter.post('/', async (c) => {
     await memorizarFornecedor(c.env.DB, emitenteCnpj, emitenteNome, gestorId);
   } catch (erro) {
     console.error('Falha ao memorizar fornecedor (ignorada):', erro);
+  }
+
+  // Avisos da Central (Etapa 3) em background — nunca travam a resposta
+  const avisosCadastro = gerarAvisosCadastro(c.env, {
+    notaId: id,
+    tipo,
+    emitenteCnpj,
+    emitenteNome,
+    cnpjJaExistia,
+    possivelFilial: possivelFilialCadastro,
+  });
+  try {
+    c.executionCtx.waitUntil(avisosCadastro);
+  } catch {
+    void avisosCadastro;
   }
 
   // Resumo de IA + placa (Etapa A): em background, DEPOIS da resposta — a
@@ -972,7 +1405,7 @@ notasRouter.get('/', async (c) => {
     `SELECT n.id, n.tipo, n.numero, n.serie, n.emitente_nome, n.emitente_cnpj,
             n.uf_emitente, n.valor, n.status, n.data_emissao, n.criada_em,
             n.gestor_id, g.nome AS gestor_nome, n.boleto_vencimento,
-            n.placa, n.placa_ausente
+            n.placa, n.placa_ausente, n.estoque
      FROM notas n
      LEFT JOIN gestores g ON g.id = n.gestor_id
      ${where}
@@ -1098,6 +1531,46 @@ notasRouter.get('/recorrentes', async (c) => {
   });
 
   return c.json({ ok: true, contas });
+});
+
+// GET /api/notas/sla?dias=30|90|tudo — desempenho dos gestores (D1): tempo de
+// resposta (média/mediana/min/max, % acima de 48h) das notas já decididas no
+// período + as que estão aguardando AGORA. Deriva os tempos de
+// notas.respondida_em e do token que estava valendo (tokens.criado_em) — sem
+// coluna nova. Registrada ANTES de /:id pra rota estática ter prioridade.
+notasRouter.get('/sla', async (c) => {
+  const diasParam = c.req.query('dias');
+  const dias: 30 | 90 | 'tudo' = diasParam === 'tudo' ? 'tudo' : diasParam === '90' ? 90 : 30;
+  const corteIso = dias === 'tudo' ? null : new Date(Date.now() - dias * 86_400_000).toISOString();
+
+  // Decididas no período: cada nota com a hora da decisão e a hora do último
+  // envio ANTES dela (o link que estava valendo quando o gestor respondeu).
+  const condData = corteIso ? 'AND n.respondida_em >= ?' : '';
+  const { results: decididas } = await c.env.DB.prepare(
+    `SELECT n.gestor_id, g.nome AS gestor_nome, g.tipo AS gestor_tipo,
+            n.respondida_em,
+            (SELECT MAX(t.criado_em) FROM tokens t
+              WHERE t.nota_id = n.id AND t.criado_em <= n.respondida_em) AS enviada_em
+     FROM notas n
+     JOIN gestores g ON g.id = n.gestor_id
+     WHERE n.status IN ('autorizada', 'recusada', 'enviada_financeiro')
+       AND n.respondida_em IS NOT NULL
+       ${condData}`
+  )
+    .bind(...(corteIso ? [corteIso] : []))
+    .all<EntradaDecidida>();
+
+  // Aguardando resposta AGORA (estado atual, não filtra por período)
+  const { results: pendentes } = await c.env.DB.prepare(
+    `SELECT n.gestor_id, g.nome AS gestor_nome, g.tipo AS gestor_tipo,
+            (SELECT MAX(t.criado_em) FROM tokens t WHERE t.nota_id = n.id) AS enviada_em
+     FROM notas n
+     JOIN gestores g ON g.id = n.gestor_id
+     WHERE n.status = 'enviada_gestor'`
+  ).all<EntradaPendente>();
+
+  const relatorio = calcularSla(decididas, pendentes, Date.now());
+  return c.json({ ok: true, dias, ...relatorio });
 });
 
 // POST /api/notas/:id/enviar-financeiro — autorizada -> enviada_financeiro.
@@ -1307,11 +1780,10 @@ notasRouter.put('/:id', async (c) => {
     let novo: string | null = null;
     if (v !== null && v !== undefined && v !== '') {
       if (typeof v !== 'string') return c.json({ ok: false, erro: 'CNPJ inválido.' }, 400);
-      const d = v.replace(/\D/g, '');
-      if (d.length !== 14) {
-        return c.json({ ok: false, erro: 'CNPJ inválido — precisa de 14 dígitos.' }, 400);
+      novo = normalizarCnpjValido(v);
+      if (!novo) {
+        return c.json({ ok: false, erro: 'CNPJ inválido — confira os dígitos.' }, 400);
       }
-      novo = d;
     }
     if (novo !== nota.emitente_cnpj) mudou('emitente_cnpj', novo, nota.emitente_cnpj);
   }
@@ -1361,6 +1833,17 @@ notasRouter.put('/:id', async (c) => {
       nova = v.toUpperCase();
     }
     if (nova !== nota.uf_emitente) mudou('uf_emitente', nova, nota.uf_emitente);
+  }
+
+  // Flag de estoque por nota (Etapa 5): habilita os campos de código na tela
+  // do gestor (o fornecedor também pode ter a flag — aí vale pra todas dele)
+  if ('estoque' in corpo) {
+    const v = corpo.estoque;
+    if (typeof v !== 'boolean') {
+      return c.json({ ok: false, erro: 'estoque deve ser true ou false.' }, 400);
+    }
+    const novo = v ? 1 : 0;
+    if (novo !== nota.estoque) mudou('estoque', novo, nota.estoque);
   }
 
   // Troca de destinatário: valida que existe e está ativo; guarda o tipo pra
@@ -1417,7 +1900,29 @@ notasRouter.put('/:id', async (c) => {
       )
     );
   }
-  await c.env.DB.batch(comandos);
+  try {
+    await c.env.DB.batch(comandos);
+  } catch (erro) {
+    // Edição que faria a nota colidir com outra (constraint da 0011:
+    // CNPJ + número + série de nota sem chave)
+    const mensagem = erro instanceof Error ? erro.message : String(erro);
+    if (mensagem.includes('UNIQUE')) {
+      const existente = await buscarDuplicata(c.env.DB, {
+        cnpj: ('emitente_cnpj' in depois ? depois.emitente_cnpj : nota.emitente_cnpj) as string | null,
+        numero: ('numero' in depois ? depois.numero : nota.numero) as string | null,
+        serie: ('serie' in depois ? depois.serie : nota.serie) as string | null,
+      });
+      return c.json(
+        {
+          ok: false,
+          erro: 'Já existe outra nota com este CNPJ + número + série.',
+          nota_existente: existente,
+        },
+        409
+      );
+    }
+    throw erro;
+  }
 
   return c.json({ ok: true, nota: await montarNotaDetalhe(c.env.DB, id) });
 });
@@ -1470,6 +1975,9 @@ notasRouter.delete('/:id', async (c) => {
     ),
     c.env.DB.prepare('DELETE FROM eventos_auditoria WHERE nota_id = ?').bind(id),
     c.env.DB.prepare('DELETE FROM tokens WHERE nota_id = ?').bind(id),
+    // Cinto de segurança da FK: nota em guia é sempre autorizada (bloqueada
+    // acima), mas se a regra mudar um dia o vínculo não pode sobrar órfão
+    c.env.DB.prepare('DELETE FROM guia_notas WHERE nota_id = ?').bind(id),
     c.env.DB.prepare('DELETE FROM notas WHERE id = ?').bind(id),
   ]);
 
@@ -1601,12 +2109,14 @@ notasRouter.post('/enviar-lote', async (c) => {
     return c.json({ ok: false, erro: 'Erro interno do servidor.' }, 500);
   }
 
-  let corpo: { nota_ids?: unknown };
+  let corpo: { nota_ids?: unknown; override_gestor_id?: unknown; estoque?: unknown };
   try {
     corpo = await c.req.json();
   } catch {
     return c.json({ ok: false, erro: 'Envie os dados em JSON.' }, 400);
   }
+  // Etapa 5: "pedir códigos de estoque" marcado no envio vale pro lote inteiro
+  const marcarEstoque = corpo.estoque === true;
   const idsBrutos = corpo.nota_ids;
   if (!Array.isArray(idsBrutos) || idsBrutos.length === 0) {
     return c.json({ ok: false, erro: 'Selecione ao menos uma nota.' }, 400);
@@ -1619,10 +2129,35 @@ notasRouter.post('/enviar-lote', async (c) => {
     return c.json({ ok: false, erro: 'Nenhuma nota válida na seleção.' }, 400);
   }
 
+  // Override de aprovador (Etapa 4.3): manda TODAS as notas selecionadas pra
+  // ESTE aprovador só neste envio. Muda o gestor DA NOTA (é pra ele que vai a
+  // fila), mas NÃO mexe no aprovador padrão do fornecedor (fornecedores nem é
+  // tocado aqui). Fica registrado na auditoria de cada nota.
+  let override:
+    | { id: string; nome: string; whatsapp: string; tem_pin: boolean; tipo: string }
+    | null = null;
+  const ovr = corpo.override_gestor_id;
+  if (ovr !== undefined && ovr !== null && ovr !== '') {
+    if (typeof ovr !== 'string') {
+      return c.json({ ok: false, erro: 'Aprovador de override inválido.' }, 400);
+    }
+    const g = await c.env.DB.prepare(
+      `SELECT id, nome, whatsapp, tipo, (pin_hash IS NOT NULL) AS tem_pin
+       FROM gestores WHERE id = ? AND ativo = 1`
+    )
+      .bind(ovr)
+      .first<{ id: string; nome: string; whatsapp: string; tipo: string; tem_pin: number }>();
+    if (!g || !g.whatsapp) {
+      return c.json({ ok: false, erro: 'Aprovador escolhido não encontrado ou inativo.' }, 400);
+    }
+    override = { id: g.id, nome: g.nome, whatsapp: g.whatsapp, tipo: g.tipo, tem_pin: g.tem_pin === 1 };
+  }
+
   const placeholders = ids.map(() => '?').join(',');
   const { results: notas } = await c.env.DB.prepare(
-    `SELECT n.id, n.status, n.numero, n.emitente_nome, n.valor, n.data_emissao,
-            g.id AS gestor_id, g.nome AS gestor_nome, g.whatsapp AS gestor_whatsapp
+    `SELECT n.id, n.status, n.numero, n.emitente_nome, n.valor, n.data_emissao, n.placa,
+            g.id AS gestor_id, g.nome AS gestor_nome, g.whatsapp AS gestor_whatsapp,
+            (g.pin_hash IS NOT NULL) AS gestor_tem_pin
      FROM notas n
      LEFT JOIN gestores g ON g.id = n.gestor_id
      WHERE n.id IN (${placeholders})`
@@ -1635,9 +2170,11 @@ notasRouter.post('/enviar-lote', async (c) => {
       emitente_nome: string | null;
       valor: number | null;
       data_emissao: string | null;
+      placa: string | null;
       gestor_id: string | null;
       gestor_nome: string | null;
       gestor_whatsapp: string | null;
+      gestor_tem_pin: number;
     }>();
 
   const agora = new Date().toISOString();
@@ -1651,23 +2188,62 @@ notasRouter.post('/enviar-lote', async (c) => {
   // agrupa por gestor pra montar um link por gestor no fim
   const porGestor = new Map<
     string,
-    { gestor_nome: string; gestor_whatsapp: string; quantidade: number; magic_url: string }
+    {
+      gestor_nome: string;
+      gestor_whatsapp: string;
+      tem_pin: boolean;
+      quantidade: number;
+      magic_url: string;
+    }
   >();
 
   for (const nota of notas) {
-    if (!nota.gestor_id || !nota.gestor_whatsapp || !nota.gestor_nome) {
-      ignorados.push({ nota_id: nota.id, motivo: 'sem gestor definido' });
-      continue;
-    }
     if (!ENVIAVEIS.has(nota.status)) {
       ignorados.push({ nota_id: nota.id, motivo: 'já autorizada ou finalizada' });
       continue;
     }
+    // Destino do envio: o aprovador do override (se houver) ou o gestor da nota
+    const destinoId = override ? override.id : nota.gestor_id;
+    const destinoNome = override ? override.nome : nota.gestor_nome;
+    const destinoWhatsapp = override ? override.whatsapp : nota.gestor_whatsapp;
+    const destinoTemPin = override ? override.tem_pin : nota.gestor_tem_pin === 1;
+    if (!destinoId || !destinoWhatsapp || !destinoNome) {
+      ignorados.push({ nota_id: nota.id, motivo: 'sem gestor definido' });
+      continue;
+    }
+    const trocouGestor = override !== null && nota.gestor_id !== override.id;
 
     const token = gerarToken();
     const tokenHash = await hashToken(token, c.env.TOKEN_SECRET);
     const magicLink = `${c.env.PUBLIC_BASE_URL}/a/${token}`;
     const ehReenvio = nota.status !== 'recebida'; // já tinha sido enviada antes
+
+    // No override, a nota passa a ser DAQUELE aprovador (é a fila dele que
+    // vai mostrá-la) e o placa_ausente é recalculado pelo tipo dele. O
+    // "pedir códigos de estoque" (Etapa 5) só LIGA a flag — nunca desliga.
+    const setEstoque = marcarEstoque ? ', estoque = 1' : '';
+    if (override) {
+      const placaAusente = nota.placa === null && override.tipo === 'manutencao' ? 1 : 0;
+      comandos.push(
+        c.env.DB.prepare(
+          `UPDATE notas SET status = 'enviada_gestor', gestor_id = ?, placa_ausente = ?${setEstoque}, atualizada_em = ? WHERE id = ?`
+        ).bind(destinoId, placaAusente, agora, nota.id)
+      );
+    } else {
+      comandos.push(
+        c.env.DB.prepare(
+          `UPDATE notas SET status = 'enviada_gestor'${setEstoque}, atualizada_em = ? WHERE id = ?`
+        ).bind(agora, nota.id)
+      );
+    }
+
+    // Detalhes do link_enviado — registra o override quando trocou o destino
+    const detalhesEnvio: Record<string, unknown> = { gestor: destinoNome, lote: true };
+    if (trocouGestor) {
+      detalhesEnvio.override = true;
+      detalhesEnvio.gestor_padrao = nota.gestor_nome;
+      detalhesEnvio.gestor_padrao_id = nota.gestor_id;
+    }
 
     comandos.push(
       c.env.DB.prepare(`UPDATE tokens SET status = 'invalidado' WHERE nota_id = ? AND status = 'ativo'`).bind(nota.id),
@@ -1675,7 +2251,6 @@ notasRouter.post('/enviar-lote', async (c) => {
         `INSERT INTO tokens (id, nota_id, token_hash, status, expira_em, criado_em)
          VALUES (?, ?, ?, 'ativo', ?, ?)`
       ).bind(crypto.randomUUID(), nota.id, tokenHash, expiraEm, agora),
-      c.env.DB.prepare(`UPDATE notas SET status = 'enviada_gestor', atualizada_em = ? WHERE id = ?`).bind(agora, nota.id),
       c.env.DB.prepare(
         `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
          VALUES (?, ?, 'link_gerado', ?, ?, ?, ?)`
@@ -1683,7 +2258,7 @@ notasRouter.post('/enviar-lote', async (c) => {
       c.env.DB.prepare(
         `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
          VALUES (?, ?, 'link_enviado', ?, ?, ?, ?)`
-      ).bind(crypto.randomUUID(), nota.id, JSON.stringify({ gestor: nota.gestor_nome, lote: true }), ip, userAgent, agora)
+      ).bind(crypto.randomUUID(), nota.id, JSON.stringify(detalhesEnvio), ip, userAgent, agora)
     );
     if (ehReenvio) {
       comandos.push(
@@ -1694,15 +2269,16 @@ notasRouter.post('/enviar-lote', async (c) => {
       );
     }
 
-    const g = porGestor.get(nota.gestor_id) ?? {
-      gestor_nome: nota.gestor_nome,
-      gestor_whatsapp: nota.gestor_whatsapp,
+    const g = porGestor.get(destinoId) ?? {
+      gestor_nome: destinoNome,
+      gestor_whatsapp: destinoWhatsapp,
+      tem_pin: destinoTemPin,
       quantidade: 0,
       magic_url: '',
     };
     g.quantidade += 1;
     g.magic_url = magicLink; // qualquer token do gestor abre a mesma fila
-    porGestor.set(nota.gestor_id, g);
+    porGestor.set(destinoId, g);
   }
 
   // Notas que estavam na seleção mas nem apareceram (id inexistente)
@@ -1721,7 +2297,7 @@ notasRouter.post('/enviar-lote', async (c) => {
     gestor_nome: g.gestor_nome,
     quantidade: g.quantidade,
     magic_url: g.magic_url,
-    wa_url: montarLinkWhatsAppLote(g.gestor_whatsapp, g.gestor_nome, g.quantidade, g.magic_url),
+    wa_url: montarLinkWhatsAppLote(g.gestor_whatsapp, g.gestor_nome, g.quantidade, g.magic_url, g.tem_pin),
   }));
 
   return c.json({ ok: true, enviados, ignorados });
@@ -1757,9 +2333,69 @@ async function responderArquivoR2(
   });
 }
 
-// GET /api/notas/:id/arquivo — stream do documento (XML ou PDF)
+// GET /api/notas/:id/arquivo — stream do documento (XML ou PDF). Quando o
+// gestor preencheu códigos de estoque (Etapa 5) e o documento é PDF, sai com
+// uma PÁGINA EXTRA anexada no final (o original não é alterado — nem no R2,
+// nem nas páginas existentes). Falha no anexo → serve o original.
 notasRouter.get('/:id/arquivo', async (c) => {
-  const resposta = await responderArquivoR2(c.env, c.req.param('id'), 'arquivo_r2_key');
+  const id = c.req.param('id');
+  const nota = await c.env.DB.prepare(
+    `SELECT arquivo_r2_key, codigos_itens, itens_json, numero, emitente_nome
+     FROM notas WHERE id = ?`
+  )
+    .bind(id)
+    .first<{
+      arquivo_r2_key: string | null;
+      codigos_itens: string | null;
+      itens_json: string | null;
+      numero: string | null;
+      emitente_nome: string | null;
+    }>();
+
+  if (nota?.arquivo_r2_key?.endsWith('.pdf') && nota.codigos_itens) {
+    try {
+      const codigos = JSON.parse(nota.codigos_itens) as {
+        itens: (string | null)[] | null;
+        geral: string | null;
+        por: string;
+        em: string;
+      };
+      const itens: { descricao: string }[] = nota.itens_json ? JSON.parse(nota.itens_json) : [];
+
+      // Linhas da tabela: itens (com ou sem código) ou o código geral da nota
+      const linhas =
+        codigos.itens && itens.length > 0
+          ? itens.map((item, i) => ({
+              descricao: item?.descricao ?? `Item ${i + 1}`,
+              codigo: codigos.itens?.[i] ?? null,
+            }))
+          : [{ descricao: 'Nota (código geral)', codigo: codigos.geral }];
+
+      const objeto = await c.env.STORAGE.get(nota.arquivo_r2_key);
+      if (objeto) {
+        const bytes = await objeto.arrayBuffer();
+        const comAnexo = await anexarPaginaCodigos(bytes, {
+          numero: nota.numero,
+          fornecedorNome: nota.emitente_nome ?? '(fornecedor)',
+          linhas,
+          preenchidoPor: codigos.por,
+          preenchidoEm: codigos.em,
+        });
+        const nomeArquivo = nota.arquivo_r2_key.split('/').pop() ?? 'documento.pdf';
+        return new Response(comAnexo.buffer as ArrayBuffer, {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/pdf',
+            'Content-Disposition': `inline; filename="${nomeArquivo}"`,
+          },
+        });
+      }
+    } catch (erro) {
+      console.error('Anexo de códigos falhou — servindo o original:', erro);
+    }
+  }
+
+  const resposta = await responderArquivoR2(c.env, id, 'arquivo_r2_key');
   return resposta ?? c.json({ ok: false, erro: 'Arquivo não encontrado' }, 404);
 });
 
@@ -1779,6 +2415,34 @@ notasRouter.get('/:id/snapshot', async (c) => {
     'attachment'
   );
   return resposta ?? c.json({ ok: false, erro: 'Snapshot não encontrado' }, 404);
+});
+
+// GET /api/notas/:id/audio?key=<chave> — serve a gravação de voz da recusa/
+// ressalva (Etapa C2) pro admin OUVIR na trilha de auditoria. A chave vem do
+// evento de auditoria (detalhes.audio_r2_key). Só serve chaves do prefixo
+// recusas/{id}/ — impede pedir arquivo arbitrário do R2 (snapshot de outra
+// nota, etc.); é a mesma amarração de prefixo que a rota pública /responder faz.
+notasRouter.get('/:id/audio', async (c) => {
+  const id = c.req.param('id');
+  const chave = c.req.query('key');
+  // Só áudios DESTA nota, no prefixo esperado, sem "escapar" o caminho
+  if (!chave || !chave.startsWith(`recusas/${id}/`) || chave.includes('..')) {
+    return c.json({ ok: false, erro: 'Áudio não encontrado' }, 404);
+  }
+
+  const objeto = await c.env.STORAGE.get(chave);
+  if (!objeto) {
+    return c.json({ ok: false, erro: 'Áudio não encontrado' }, 404);
+  }
+
+  const nomeArquivo = chave.split('/').pop() ?? 'audio';
+  return new Response(objeto.body, {
+    status: 200,
+    headers: {
+      'Content-Type': objeto.httpMetadata?.contentType ?? 'audio/webm',
+      'Content-Disposition': `inline; filename="${nomeArquivo}"`,
+    },
+  });
 });
 
 export default notasRouter;

@@ -516,6 +516,171 @@ aceita localhost:3000, localhost:5173 e *.autorizanf.pages.dev).
   - **Limitação conhecida:** nota com DUAS+ placas (como a 2528) guarda só a
     PRIMEIRA — o modelo é 1 placa por nota. Se precisar de várias, é evolução
     de schema (conversar antes).
+- [x] **Etapa D1 — SLA por gestor** *(07/07/2026, no ar)*: tela **Desempenho**
+  (`/desempenho`, `apps/web/src/pages/DesempenhoGestores.tsx`) com o tempo de
+  resposta de cada gestor (média/mediana/min/max, % acima de 48h) e as notas
+  paradas AGORA, com filtro **30 / 90 dias / tudo** e destaque pra quem passa
+  de 48h. **Sem migration:** os tempos são derivados de `notas.respondida_em`
+  (decisão) e do token que estava valendo quando o gestor respondeu
+  (`tokens.criado_em` mais recente ≤ `respondida_em`) — não precisou de coluna
+  nova. Cálculo puro e testável em `apps/api/src/lib/sla.ts`; rota
+  `GET /api/notas/sla?dias=30|90|tudo` (registrada antes de `/:id`). Item no
+  menu (ícone de barras em telas estreitas, igual ao de Configurações).
+- [x] **Etapa D2 — Score de fornecedor** *(07/07/2026, no ar)*: nota de
+  **confiabilidade 0–100** por CNPJ (100 = melhor), calculada em
+  `apps/api/src/lib/score-fornecedor.ts` (puro/testável) e exposta no
+  `GET /api/fornecedores` (uma consulta agrega as notas decididas por CNPJ; o
+  cálculo é em memória). Começa em 100 e desconta: **recusa** taxa×50,
+  **ressalva** taxa×20, **reincidência** (nota que repete algo já recusado,
+  mesma regra de similaridade do C3) −10 por caso, cap −20, e **outliers de
+  valor** (>2× ou <½ da mediana do próprio fornecedor) taxa×20. Precisa de
+  **3+ notas decididas**, senão vem `null` (selo "sem histórico"). Na tela
+  **Fornecedores**, chip colorido por faixa (confiável/atenção/risco) que
+  expande o detalhamento das penalidades. **Sem migration.**
+- [x] **Player de áudio no admin** *(07/07/2026, no ar)*: a recusa/ressalva por
+  voz (C2) já salvava o áudio no R2, mas o admin só via a transcrição. Agora,
+  no **histórico** do detalhe da nota (`DetalheNota.tsx`), os eventos com
+  `detalhes.audio_r2_key` mostram a transcrição + botão **"🔊 Ouvir gravação"**
+  que toca o áudio original. Rota admin `GET /api/notas/:id/audio?key=<chave>`
+  (`notas.ts`) serve o áudio do R2, validando que a chave começa com
+  `recusas/{id}/` (não dá pra pedir arquivo arbitrário). O `<audio>` não manda
+  o header de sessão, então o áudio é buscado via fetch autenticado + blob
+  (`urlBlobProtegido`/`caminhoAudio` em `api.ts`), mesmo padrão dos downloads.
+  **Sem migration.**
+  - **Validação das 3 acima:** 69/69 testes do parser + 36/36 do novo
+    `scripts/testa-metricas.ts` (SLA + score), `tsc` limpo (API+web), build
+    limpo (bundle aponta pra workers.dev, sem localhost); em produção: deploy
+    API+Pages OK, health/DB OK (4 gestores, banco intacto), rotas novas
+    respondem 401 sem sessão (existem e protegidas). **Teste e2e pela UI logada
+    (ver a tela Desempenho com dados, o chip de score, ouvir um áudio) fica pro
+    Guilherme, que tem a senha admin.**
+- [x] **Melhorias — Etapa 0 (correções e segurança)** *(08/07/2026, no ar —
+  plano completo de 7 etapas em `PROGRESSO_MELHORIAS.md`, com gate de
+  aprovação do usuário entre etapas)*: migrations **0008** (tabelas
+  `_migrations`, `tentativas_login`, `analises_cache`) e **0009** (normalização
+  de CNPJ — no-op, produção já estava limpa) aplicadas. Resumo:
+  mensagem de lote só menciona PIN pra gestor que tem PIN; página do gestor
+  distingue "link inválido" (404) de "sem conexão" (rede/5xx, com botão
+  Tentar de novo); **bloqueio persistido no D1** de PIN (por gestor) e senha
+  admin (por IP) — 5 erros → 15 min, auditado (`lib/bloqueio.ts`); **PDF
+  escaneado agora vai pra IA** (lê a imagem; chave de acesso só vale se o DV
+  conferir) com indicador `origem` na análise/auditoria; **cron diário 03:00
+  UTC** de limpeza (`lib/limpeza.ts` — preserva os tokens que o SLA usa);
+  util central de CNPJ (`lib/cnpj.ts`, aceita o CNPJ alfanumérico de 07/2026)
+  aplicado em todas as entradas; **cache por SHA-256** (`analises_cache`)
+  corta a 2ª chamada de IA do DANFE sem confiar no navegador;
+  `scripts/migrar.ps1` aplica só migrations pendentes (via `--command` — o
+  `--file`/import recusa o token OAuth desta conta, erro 10000). Validado:
+  69+36+18 testes, tsc/build limpos, deploy API+Pages, health ok. **Teste
+  manual do gate 0 pendente com o Guilherme** (ver PROGRESSO_MELHORIAS.md).
+- [x] **Melhorias — Etapa 1 (integridade e dedupe)** *(08/07/2026, no ar)*:
+  unicidade de nota em 3 camadas — aviso no preview, 409 **estruturado** no
+  cadastro/edição (com `nota_existente` pro botão "Abrir nota existente" na
+  Nova nota e no lote) e constraint no banco (migration **0012** — era 0011,
+  renumerada na Etapa 2 pra não travar a fila —, índice UNIQUE parcial
+  `emitente_cnpj+numero+COALESCE(serie,'')` p/ nota sem chave
+  — **NÃO aplicada em produção ainda**: havia 4 pares duplicados reais
+  esperando o Guilherme excluir um lado de cada; depois é só rodar
+  `.\scripts\migrar.ps1`). Fornecedores com **filiais**: migration **0010**
+  (aplicada) cria `fornecedores.cnpj_raiz` (coluna GERADA virtual + índice);
+  tela agrupa por raiz (Matriz/Filial NNNN), ganhou busca de grupo e bloqueio
+  de CNPJ repetido no Adicionar (`somente_criar` → 409 +
+  `fornecedor_existente`); análise devolve `possivel_filial` e sugere
+  destinatário de outra unidade do grupo (`origem_sugestao: 'filial'`).
+  `migrar.ps1` agora instala banco zerado do zero (testado: 11 migrations).
+  Validação e2e local (wrangler dev + curl + navegador logado) + deploy.
+- [x] **Melhorias — Etapa 2 (Guia de Pagamento Blue em PDF)** *(08/07/2026,
+  no ar)*: dependência nova **`pdf-lib`** (gera PDF no Worker). Migration
+  **0011** (aplicada): dados de pagamento OPCIONAIS no fornecedor (Pix +
+  conta, validação leve em `lib/pagamento.ts`, upsert preserva campos
+  ausentes) + tabelas `guias_pagamento`/`guia_notas`. Na tela **Notas**, a
+  seleção ganhou **"🧾 Gerar guia de pagamento"** — pode ser gerada **antes
+  da autorização do gestor** (decisão do Guilherme 08/07: ele controla o
+  pagamento manualmente; sem marcação no PDF), só nota RECUSADA fica de fora;
+  exige mesmo CNPJ na seleção (senão explica). Modal
+  (`ModalGuia.tsx`): vencimento (hoje+7 sugerido), dados do cadastro ou
+  preenchimento manual (com "salvar no cadastro"; backend sinaliza
+  `precisa_pagamento`). PDF Blue em `lib/guia-pdf.ts` (navy/laranja, chama em
+  `lib/logo-blue.ts` base64, valor por extenso em `lib/extenso.ts` com 30
+  testes, multi-página, caracteres fora do Latin-1 limpados) — numerado
+  **GP-AAAA-NNNN** (sequência anual, UNIQUE+retry), salvo no R2
+  (`guias/{ano}/{id}/`). Regerar marca a anterior como **'substituida'**
+  (nunca apaga) e audita `guia_gerada` por nota. Detalhe da nota: card com
+  selo ativa/substituída + baixar; Fornecedores: botão 💳 Pagamento com form.
+  Rotas: `POST /api/guias`, `GET /api/guias/:id/pdf` (sessão). Validado:
+  30+22 testes novos, e2e local via curl E pela UI logada (GP-0001→0003 com
+  substituição), deploy API+Pages, produção ok. **Teste manual do gate 2
+  pendente** (PROGRESSO_MELHORIAS.md). ⚠️ Limitação: limpar (zerar) um campo
+  de pagamento pela tela ainda não dá — só sobrescrever.
+- [x] **Melhorias — Etapa 3 (Central de Avisos / sininho)** *(08/07/2026, no
+  ar)*: migration **0013** (`avisos`, aplicada em produção por `--command` —
+  a 0012/unicidade ainda trava a fila esperando o Guilherme limpar as 4
+  duplicatas). Sininho no topo (`Layout.tsx`) com badge de não-lidos (polling
+  60s) → tela **/avisos** (`pages/Avisos.tsx`) com **Comparar** lado a lado
+  (destaca em âmbar os campos que diferem), Resolver/Ignorar (arquiva, nunca
+  apaga) e "Mostrar arquivados". 4 geradores no backend, sempre em background
+  e sem travar o fluxo (`lib/avisos.ts`, `criarAviso` com dedupe por
+  tipo+chave): **duplicata** (409 do cadastro, comparação inclui o valor —
+  pega o caso METAORA), **filial** (CNPJ novo, raiz conhecida), **nome_parecido**
+  (similaridade por distância de edição ≥85%, no cadastro de fornecedor e de
+  nota) e **divergencia** (NFS-e manual com CNPJ que não bate com nada).
+  Rotas `GET /api/avisos[/contador]`, `POST /marcar-lidos|/:id/resolver|/:id/ignorar`.
+  Validado: 12 testes novos (`testa-avisos.ts`) + suíte 187, e2e local (curl:
+  4 tipos + contador + dedupe) e navegador logado; deploy API+Pages, produção
+  ok. **Teste manual do gate 3 pendente.**
+- [x] **Melhorias — Etapa 4 (Admin total + Configurações + cabeçalho responsivo)**
+  *(08/07/2026)*: **cabeçalho responsivo** (`Layout.tsx`) — barra completa no
+  desktop (lg+), hambúrguer + sino + "＋" no mobile (o menu tava espremido com
+  9 itens). **4.1:** título do card de gestor em Configurações estava hardcoded
+  ("Gestor Norte/Sul") ignorando o nome editável — corrigido; **ativar/desativar
+  gestor** (rota `POST /api/gestores/:id/ativo`, some da sugestão/lista sem
+  apagar). **4.2:** migration **0014** (`configuracoes` chave/valor) +
+  `lib/configuracoes.ts` + `routes/configuracoes.ts`; tela ganhou seções
+  **Guias** (prefixo do número + vencimento padrão) e **Avisos** (liga/desliga
+  cada tipo — `criarAviso` respeita). **4.3:** override de aprovador no
+  `enviar-lote` (`override_gestor_id`) — manda o lote pra um aprovador só neste
+  envio (troca o gestor_id da nota, auditado, SEM mexer no padrão do
+  fornecedor); select na barra de seleção da tela Notas. Migration 0014 aplicada
+  em produção por `--command` (a 0012/unicidade segue bloqueada pelas 4
+  duplicatas). Validado e2e local (curl + navegador: BLUE-2026-0001, override
+  auditado, aviso desligado não gera, header 1 linha no desktop / hambúrguer no
+  mobile) e **no ar** (deploy API+Pages 08/07). Teste manual do gate 4 pendente.
+- [x] **Melhorias — Etapa 5 (código de estoque digital)** *(08/07/2026, no
+  ar, migration **0015** por `--command`)*: o gestor DIGITA os códigos dos
+  itens na aprovação (antes eram escritos à mão na nota impressa) e o PDF
+  baixado sai com uma **página extra** com a tabela de códigos
+  (`lib/estoque-pdf.ts` — original intacto, anexo no final, rodapé com quem/
+  quando; só pra documento PDF). Flag liga por **fornecedor** (botão 📦 na
+  tela Fornecedores — todas as notas dele), por **lote** (checkbox no envio —
+  só liga, nunca desliga) ou por **nota** (toggle 📦 no detalhe). A fila
+  pública devolve `pede_estoque` (nota OU fornecedor) e cada item leva o
+  `indice` ORIGINAL — os códigos voltam pelo índice, imunes à ordenação por
+  valor. `/responder` valida `[A-Za-z0-9 ._/-]{1,40}` e grava
+  `notas.codigos_itens` (`{itens[], geral, por, em}`) + auditoria no evento
+  `autorizada`. Nota SEM itens ganha um campo de código único (geral). Admin:
+  card 📦 no detalhe (leitura). Validado: 10 testes novos
+  (`testa-estoque-pdf.ts`), e2e local por curl (2 itens por índice) E pela UI
+  (código geral "PNEU-775" digitado na página do gestor). Teste manual do
+  gate 5 pendente.
+- [x] **Melhorias — Etapa 6 (UX: estado persistente, reatividade, visual)**
+  *(08/07/2026, no ar — FECHA o plano de 7 etapas do PROGRESSO_MELHORIAS.md)*:
+  dependência nova **`zustand`** (web). **6.1:** `stores/telas.ts` (persist em
+  sessionStorage) guarda filtros+busca+seleção de Notas, busca de Fornecedores
+  e o toggle de Avisos — sair e voltar restaura tudo; reload mantém; fechar o
+  navegador limpa. Botão "✕ Limpar filtros". O zera-seleção compara VALORES
+  dos filtros (StrictMode pegou o bug do guard por ref). **6.2:** staleTime
+  30s + refetchOnWindowFocus ligado (main.tsx) — revisita segue instantânea
+  pelo placeholderData. **6.3:** modal de confirmação do envio em lote
+  (`ModalConfirmarEnvio.tsx`: fornecedor, NF, valor, placa, 📦, destino com
+  aviso de override) + chips 🚚/📦/→gestor no cabeçalho do detalhe;
+  `NotaResumo` expõe `estoque`. **6.4:** `SelectBonito.tsx` (popover
+  arredondado c/ teclado) nos filtros e no override da tela Notas — o popup
+  quadrado do sistema era a reclamação original. **Bônus (pedido do
+  Guilherme):** "📄 Ver a nota" na página do gestor agora aparece pra
+  qualquer documento PDF (DANFE incluído; antes só NFS-e) — `tem_pdf` vem de
+  `arquivo_r2_key.endsWith('.pdf')`. Validado no navegador (persistência,
+  popover, modal) + tsc/build; deploy API+Pages. **Testes manuais dos gates
+  0–6 e a limpeza das 4 duplicatas (migration 0012) seguem com o Guilherme.**
 - [ ] **Depois:** repositório GitHub + CI/CD (ainda não criado — só git local).
 
 ---

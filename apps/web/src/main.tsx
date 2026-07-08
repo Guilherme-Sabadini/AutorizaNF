@@ -21,12 +21,14 @@ const queryClient = new QueryClient({
   }),
   defaultOptions: {
     queries: {
-      // Dados ficam "frescos" por 5 min: revisitar a tela é instantâneo
-      staleTime: 1000 * 60 * 5,
+      // Etapa 6.2: dados sempre FRESCOS — 30s de staleTime + revalidação ao
+      // voltar o foco pra janela. A revisita continua instantânea porque o
+      // cache antigo aparece NA HORA (placeholderData) enquanto o novo chega.
+      staleTime: 1000 * 30,
       // Cache sobrevive 1h sem uso: revisitas continuam instantâneas
       gcTime: 1000 * 60 * 60,
       retry: 1,
-      refetchOnWindowFocus: false,
+      refetchOnWindowFocus: true,
       // Mantém os dados anteriores enquanto busca os novos (sem tela vazia)
       placeholderData: (anterior: unknown) => anterior,
     },

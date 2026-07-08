@@ -10,7 +10,9 @@ import DetalheNota from './pages/DetalheNota'
 import FilaPagar from './pages/FilaPagar'
 import ContasRecorrentes from './pages/ContasRecorrentes'
 import Fornecedores from './pages/Fornecedores'
+import DesempenhoGestores from './pages/DesempenhoGestores'
 import Configuracoes from './pages/Configuracoes'
+import Avisos from './pages/Avisos'
 import PaginaGestor from './pages/PaginaGestor'
 
 export default function App() {
@@ -28,9 +30,11 @@ export default function App() {
             <Route path="/a-pagar" element={<FilaPagar />} />
             <Route path="/contas" element={<ContasRecorrentes />} />
             <Route path="/fornecedores" element={<Fornecedores />} />
+            <Route path="/desempenho" element={<DesempenhoGestores />} />
             <Route path="/nova" element={<NovaNota />} />
             <Route path="/importar" element={<ImportarLote />} />
             <Route path="/notas/:id" element={<DetalheNota />} />
+            <Route path="/avisos" element={<Avisos />} />
             <Route path="/configuracoes" element={<Configuracoes />} />
           </Route>
         </Route>

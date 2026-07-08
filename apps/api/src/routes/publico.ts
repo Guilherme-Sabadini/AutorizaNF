@@ -4,9 +4,16 @@
 // todas as notas pendentes — e aprova/recusa uma a uma. O boleto e o
 // vencimento NUNCA saem por aqui (seção 7.2). O PIN viaja em cada ação (não há
 // sessão) e nunca é logado; no banco só existe o HMAC do PIN.
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { hashToken } from '../lib/tokens';
 import { compararEmTempoConstante } from '../lib/senha';
+import {
+  estaBloqueado,
+  registrarErro,
+  zerarErros,
+  BLOQUEIO_MINUTOS,
+  MENSAGEM_BLOQUEIO,
+} from '../lib/bloqueio';
 import { normalizarPlaca } from '../lib/placa';
 import { buscarRecusaSemelhante } from '../lib/alertas';
 import { arrayBufferParaBase64 } from '../lib/ia-extracao';
@@ -107,6 +114,47 @@ async function pinConfere(
   return compararEmTempoConstante(hash, pinHash);
 }
 
+/**
+ * pinConfere + bloqueio PERSISTIDO no D1 (lib/bloqueio.ts): 5 erros seguidos
+ * bloqueiam o PIN do GESTOR por 15 min (o rate limit em memória lá de cima é
+ * por isolate e não segura força bruta sozinho no Cloudflare). Devolve uma
+ * Response de erro pronta pra retornar, ou null quando o acesso está liberado.
+ * Bloquear por gestor (e não por IP/token) impede tentativa paralela por
+ * vários links; o bloqueio entra na auditoria da nota do link.
+ */
+async function validarPinComBloqueio(
+  c: Context<{ Bindings: Bindings }>,
+  linha: TokenResolvido,
+  pinApresentado: unknown
+): Promise<Response | null> {
+  if (!linha.pin_hash || !linha.gestor_id) return null; // gestor sem PIN: fluxo antigo
+
+  const chave = `pin:${linha.gestor_id}`;
+  if (await estaBloqueado(c.env.DB, chave)) {
+    return c.json({ ok: false, erro: MENSAGEM_BLOQUEIO }, 429);
+  }
+
+  if (await pinConfere(c.env, linha.pin_hash, pinApresentado)) {
+    await zerarErros(c.env.DB, chave); // acerto zera o contador
+    return null;
+  }
+
+  const { bloqueou } = await registrarErro(c.env.DB, chave);
+  if (bloqueou) {
+    await registrarEvento(
+      c.env,
+      linha.nota_id,
+      'pin_bloqueado',
+      { gestor_id: linha.gestor_id, minutos: BLOQUEIO_MINUTOS },
+      c.req.header('cf-connecting-ip') ?? null,
+      c.req.header('user-agent') ?? null
+    );
+    return c.json({ ok: false, erro: MENSAGEM_BLOQUEIO }, 429);
+  }
+  // Sem contagem regressiva na mensagem — não dar régua pro atacante
+  return c.json({ ok: false, erro: 'PIN incorreto.' }, 401);
+}
+
 // Resumo público de uma nota da fila — SEM boleto, SEM dados internos
 type LinhaFila = {
   id: string;
@@ -123,11 +171,19 @@ type LinhaFila = {
   placa_ausente: number;
   itens_json: string | null;
   resumo_ia: string | null;
+  /** 1 = esta nota pede códigos de estoque (flag da nota OU do fornecedor) */
+  pede_estoque: number;
+  arquivo_r2_key: string | null;
 };
 
 /** Itens/serviços da nota, do mais caro pro mais barato (os sem valor ficam
- *  por último, na ordem em que vieram). JSON quebrado ou ausente vira []. */
-function itensOrdenados(itensJson: string | null): { descricao: string; valor: number | null }[] {
+ *  por último, na ordem em que vieram). Cada item leva o `indice` ORIGINAL no
+ *  itens_json — é por ele que o código de estoque digitado pelo gestor volta
+ *  alinhado (Etapa 5), independente da ordem de exibição. JSON quebrado
+ *  ou ausente vira []. */
+function itensOrdenados(
+  itensJson: string | null
+): { indice: number; descricao: string; valor: number | null }[] {
   if (!itensJson) return [];
   let itens: unknown;
   try {
@@ -137,13 +193,15 @@ function itensOrdenados(itensJson: string | null): { descricao: string; valor: n
   }
   if (!Array.isArray(itens)) return [];
   return itens
+    .map((item, indice) => ({ item, indice }))
     .filter(
-      (item): item is { descricao: string; valor: number | null } =>
-        !!item && typeof item.descricao === 'string'
+      (x): x is { item: { descricao: string; valor: number | null }; indice: number } =>
+        !!x.item && typeof (x.item as { descricao?: unknown }).descricao === 'string'
     )
-    .map((item) => ({
-      descricao: item.descricao,
-      valor: typeof item.valor === 'number' ? item.valor : null,
+    .map((x) => ({
+      indice: x.indice,
+      descricao: x.item.descricao,
+      valor: typeof x.item.valor === 'number' ? x.item.valor : null,
     }))
     .sort((a, b) => (b.valor ?? -1) - (a.valor ?? -1));
 }
@@ -160,9 +218,15 @@ function itemFila(n: LinhaFila) {
     valor: n.valor,
     natureza_operacao: n.natureza_operacao,
     data_emissao: n.data_emissao,
-    tem_pdf: n.tipo === 'nfse',
+    // "Ver a nota" aparece sempre que o documento guardado é PDF (NFS-e ou
+    // DANFE de NF-e/CT-e) — o gestor de estoque também quer conferir a nota.
+    // Documento XML não abre (mostrar XML cru no celular não ajuda; os itens
+    // já aparecem estruturados no card).
+    tem_pdf: n.arquivo_r2_key?.endsWith('.pdf') ?? false,
     placa: n.placa,
     placa_ausente: n.placa_ausente === 1,
+    // Etapa 5: habilita os campos de código de estoque no card do gestor
+    pede_estoque: n.pede_estoque === 1,
     itens: itensOrdenados(n.itens_json),
     // Frase da IA pro gestor bater o olho e decidir (Etapa A2); pode ser null
     // se o resumo em background ainda não rodou ou falhou — aí o card mostra
@@ -232,17 +296,19 @@ publicoRouter.post('/:token/fila', async (c) => {
   } catch {
     // sem corpo: só vale se o gestor não tiver PIN
   }
-  if (!(await pinConfere(c.env, linha.pin_hash, corpo.pin))) {
-    return c.json({ ok: false, erro: 'PIN incorreto.' }, 401);
-  }
+  const erroPin = await validarPinComBloqueio(c, linha, corpo.pin);
+  if (erroPin) return erroPin;
 
+  // pede_estoque: flag da própria nota OU do cadastro do fornecedor (Etapa 5)
   const { results } = await c.env.DB.prepare(
-    `SELECT id, tipo, numero, serie, emitente_nome, emitente_cnpj, uf_emitente,
-            valor, natureza_operacao, data_emissao, placa, placa_ausente, itens_json,
-            resumo_ia
-     FROM notas
-     WHERE gestor_id = ? AND status = 'enviada_gestor'
-     ORDER BY criada_em ASC`
+    `SELECT n.id, n.tipo, n.numero, n.serie, n.emitente_nome, n.emitente_cnpj,
+            n.uf_emitente, n.valor, n.natureza_operacao, n.data_emissao, n.placa,
+            n.placa_ausente, n.itens_json, n.resumo_ia, n.arquivo_r2_key,
+            (n.estoque = 1 OR COALESCE(f.estoque, 0) = 1) AS pede_estoque
+     FROM notas n
+     LEFT JOIN fornecedores f ON f.cnpj = n.emitente_cnpj
+     WHERE n.gestor_id = ? AND n.status = 'enviada_gestor'
+     ORDER BY n.criada_em ASC`
   )
     .bind(linha.gestor_id)
     .all<LinhaFila>();
@@ -288,6 +354,8 @@ publicoRouter.post('/:token/responder', async (c) => {
     motivo?: unknown;
     ressalva?: unknown;
     audio_key?: unknown;
+    codigos?: unknown;
+    codigo_geral?: unknown;
   };
   try {
     corpo = await c.req.json();
@@ -295,9 +363,8 @@ publicoRouter.post('/:token/responder', async (c) => {
     return c.json({ ok: false, erro: 'Envie os dados em JSON.' }, 400);
   }
 
-  if (!(await pinConfere(c.env, linha.pin_hash, corpo.pin))) {
-    return c.json({ ok: false, erro: 'PIN incorreto.' }, 401);
-  }
+  const erroPin = await validarPinComBloqueio(c, linha, corpo.pin);
+  if (erroPin) return erroPin;
 
   const notaId = corpo.nota_id;
   if (typeof notaId !== 'string' || notaId === '') {
@@ -338,10 +405,10 @@ publicoRouter.post('/:token/responder', async (c) => {
   // A nota tem que ser DO MESMO gestor do link e estar pendente. A transição
   // é atômica (WHERE status='enviada_gestor'): se já foi respondida, changes=0.
   const nota = await c.env.DB.prepare(
-    'SELECT id, gestor_id, status FROM notas WHERE id = ?'
+    'SELECT id, gestor_id, status, itens_json FROM notas WHERE id = ?'
   )
     .bind(notaId)
-    .first<{ id: string; gestor_id: string | null; status: string }>();
+    .first<{ id: string; gestor_id: string | null; status: string; itens_json: string | null }>();
   if (!nota || nota.gestor_id !== linha.gestor_id) {
     return c.json({ ok: false, erro: 'Esta nota não faz parte da sua fila.' }, 404);
   }
@@ -349,13 +416,78 @@ publicoRouter.post('/:token/responder', async (c) => {
     return c.json({ ok: false, erro: 'Esta nota já foi respondida.', situacao: 'respondida' }, 409);
   }
 
+  // Etapa 5: códigos de estoque digitados na autorização — todos OPCIONAIS.
+  // `codigos` = [{ indice, codigo }] alinhado ao itens_json pelo índice
+  // ORIGINAL; `codigo_geral` = código único quando a nota não tem itens.
+  const REGEX_CODIGO = /^[A-Za-z0-9 ._/-]{1,40}$/;
+  let codigosJson: string | null = null;
+  if (decisao === 'autorizar' && (corpo.codigos !== undefined || corpo.codigo_geral !== undefined)) {
+    let quantosItens = 0;
+    try {
+      const itens = nota.itens_json ? JSON.parse(nota.itens_json) : [];
+      quantosItens = Array.isArray(itens) ? itens.length : 0;
+    } catch {
+      quantosItens = 0;
+    }
+
+    const porItem: (string | null)[] = Array.from({ length: quantosItens }, () => null);
+    if (corpo.codigos !== undefined) {
+      if (!Array.isArray(corpo.codigos)) {
+        return c.json({ ok: false, erro: 'Códigos de estoque inválidos.' }, 400);
+      }
+      for (const entrada of corpo.codigos) {
+        const e = entrada as { indice?: unknown; codigo?: unknown };
+        if (
+          !e ||
+          typeof e.indice !== 'number' ||
+          !Number.isInteger(e.indice) ||
+          e.indice < 0 ||
+          e.indice >= quantosItens
+        ) {
+          return c.json({ ok: false, erro: 'Item inválido nos códigos de estoque.' }, 400);
+        }
+        const codigo = typeof e.codigo === 'string' ? e.codigo.trim() : '';
+        if (codigo === '') continue; // campo deixado em branco: ok
+        if (!REGEX_CODIGO.test(codigo)) {
+          return c.json(
+            { ok: false, erro: 'Código de estoque inválido — use letras, números, ponto, hífen ou barra (até 40).' },
+            400
+          );
+        }
+        porItem[e.indice] = codigo;
+      }
+    }
+
+    let geral: string | null = null;
+    if (typeof corpo.codigo_geral === 'string' && corpo.codigo_geral.trim() !== '') {
+      const codigo = corpo.codigo_geral.trim();
+      if (!REGEX_CODIGO.test(codigo)) {
+        return c.json(
+          { ok: false, erro: 'Código de estoque inválido — use letras, números, ponto, hífen ou barra (até 40).' },
+          400
+        );
+      }
+      geral = codigo;
+    }
+
+    // Só grava se o gestor preencheu ALGUMA coisa
+    if (geral !== null || porItem.some((x) => x !== null)) {
+      codigosJson = JSON.stringify({
+        itens: quantosItens > 0 ? porItem : null,
+        geral,
+        por: linha.gestor_nome ?? 'gestor',
+        em: new Date().toISOString(),
+      });
+    }
+  }
+
   const agora = new Date().toISOString();
   const novoStatus = decisao === 'autorizar' ? 'autorizada' : 'recusada';
   const atualizacao = await c.env.DB.prepare(
-    `UPDATE notas SET status = ?, motivo_recusa = ?, ressalva = ?, respondida_em = ?, atualizada_em = ?
+    `UPDATE notas SET status = ?, motivo_recusa = ?, ressalva = ?, codigos_itens = ?, respondida_em = ?, atualizada_em = ?
      WHERE id = ? AND status = 'enviada_gestor'`
   )
-    .bind(novoStatus, motivo, ressalva, agora, agora, notaId)
+    .bind(novoStatus, motivo, ressalva, codigosJson, agora, agora, notaId)
     .run();
   if (atualizacao.meta.changes !== 1) {
     return c.json({ ok: false, erro: 'Esta nota já foi respondida.', situacao: 'respondida' }, 409);
@@ -365,6 +497,7 @@ publicoRouter.post('/:token/responder', async (c) => {
   if (motivo) detalhes.motivo = motivo;
   if (ressalva) detalhes.ressalva = ressalva;
   if (audioKey) detalhes.audio_r2_key = audioKey; // prova: gravação original no R2
+  if (codigosJson) detalhes.codigos_estoque = JSON.parse(codigosJson); // trilha completa
   await registrarEvento(
     c.env,
     notaId,
@@ -398,9 +531,8 @@ publicoRouter.post('/:token/placa', async (c) => {
     return c.json({ ok: false, erro: 'Envie os dados em JSON.' }, 400);
   }
 
-  if (!(await pinConfere(c.env, linha.pin_hash, corpo.pin))) {
-    return c.json({ ok: false, erro: 'PIN incorreto.' }, 401);
-  }
+  const erroPin = await validarPinComBloqueio(c, linha, corpo.pin);
+  if (erroPin) return erroPin;
 
   const notaId = corpo.nota_id;
   if (typeof notaId !== 'string' || notaId === '') {
@@ -471,9 +603,8 @@ publicoRouter.post('/:token/audio', async (c) => {
   }
 
   const pin = typeof corpo['pin'] === 'string' ? corpo['pin'] : undefined;
-  if (!(await pinConfere(c.env, linha.pin_hash, pin))) {
-    return c.json({ ok: false, erro: 'PIN incorreto.' }, 401);
-  }
+  const erroPin = await validarPinComBloqueio(c, linha, pin);
+  if (erroPin) return erroPin;
 
   const notaId = corpo['nota_id'];
   if (typeof notaId !== 'string' || notaId === '') {

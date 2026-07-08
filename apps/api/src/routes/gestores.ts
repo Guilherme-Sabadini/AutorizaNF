@@ -151,6 +151,50 @@ gestoresRouter.delete('/:id/pin', async (c) => {
   return c.json({ ok: true });
 });
 
+// POST /api/gestores/:id/ativo — { ativo: bool } — ativa/desativa o gestor.
+// Desativar tira ele da sugestão automática por UF/fornecedor e some da lista
+// de destino, SEM apagar nada (o histórico e as notas continuam). Serve pros
+// de manutenção (que não podem ser excluídos) e pra aposentar um avulso.
+gestoresRouter.post('/:id/ativo', async (c) => {
+  const id = c.req.param('id');
+  let corpo: unknown;
+  try {
+    corpo = await c.req.json();
+  } catch {
+    return c.json({ ok: false, erro: 'Envie os dados em formato JSON válido.' }, 400);
+  }
+  const ativo = (corpo as { ativo?: unknown })?.ativo;
+  if (typeof ativo !== 'boolean') {
+    return c.json({ ok: false, erro: 'Informe ativo: true ou false.' }, 400);
+  }
+
+  const gestor = await c.env.DB.prepare('SELECT id, nome, ativo FROM gestores WHERE id = ?')
+    .bind(id)
+    .first<{ id: string; nome: string; ativo: number }>();
+  if (!gestor) return c.json({ ok: false, erro: 'Destinatário não encontrado.' }, 404);
+
+  const agora = new Date().toISOString();
+  await c.env.DB.batch([
+    c.env.DB.prepare('UPDATE gestores SET ativo = ?, atualizado_em = ? WHERE id = ?').bind(
+      ativo ? 1 : 0,
+      agora,
+      id
+    ),
+    c.env.DB.prepare(
+      `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+       VALUES (?, NULL, 'gestor_ativo_alterado', ?, ?, ?, ?)`
+    ).bind(
+      crypto.randomUUID(),
+      JSON.stringify({ gestor_id: id, ativo }),
+      c.req.header('cf-connecting-ip') ?? null,
+      c.req.header('user-agent') ?? null,
+      agora
+    ),
+  ]);
+
+  return c.json({ ok: true, ativo });
+});
+
 // POST /api/gestores — cria um destinatário AVULSO (aprovador sem região).
 // Os de manutenção (Norte/Sul) vêm do seed e não são criados por aqui.
 gestoresRouter.post('/', async (c) => {

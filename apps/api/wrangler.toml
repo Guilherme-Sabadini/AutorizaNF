@@ -21,3 +21,9 @@ bucket_name = "autorizanf-files"
 # Workers AI (Etapa C2): transcrição da recusa/observação por voz (Whisper)
 [ai]
 binding = "AI"
+
+# Limpeza diária (03:00 UTC = 00:00 em Brasília): sessões admin vencidas,
+# tokens antigos de notas finalizadas (preservando o que o SLA usa),
+# contadores de tentativas de PIN/senha e cache de análises — ver lib/limpeza.ts
+[triggers]
+crons = ["0 3 * * *"]

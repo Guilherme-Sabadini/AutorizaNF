@@ -7,6 +7,13 @@
 import { Hono } from 'hono';
 import { gerarToken, hashToken } from '../lib/tokens';
 import { compararEmTempoConstante } from '../lib/senha';
+import {
+  estaBloqueado,
+  registrarErro,
+  zerarErros,
+  BLOQUEIO_MINUTOS,
+  MENSAGEM_BLOQUEIO,
+} from '../lib/bloqueio';
 
 type Bindings = {
   DB: D1Database;
@@ -58,10 +65,37 @@ adminRouter.post('/login', async (c) => {
     return c.json({ ok: false, erro: 'Envie a senha em JSON.' }, 400);
   }
 
+  // Bloqueio PERSISTIDO no D1 (lib/bloqueio.ts): 5 senhas erradas seguidas
+  // bloqueiam por 15 min. O login não tem usuário/e-mail (senha única), então
+  // a chave é o IP — o rate limit em memória acima é só a 1ª barreira (cada
+  // isolate do Cloudflare tem a própria memória e vive pouco).
+  const chaveBloqueio = `admin:${ip}`;
+  if (await estaBloqueado(c.env.DB, chaveBloqueio)) {
+    return c.json({ ok: false, erro: MENSAGEM_BLOQUEIO }, 429);
+  }
+
   const senha = typeof corpo.senha === 'string' ? corpo.senha : '';
   if (!compararEmTempoConstante(senha, c.env.ADMIN_PASSWORD)) {
+    const { bloqueou } = await registrarErro(c.env.DB, chaveBloqueio);
+    if (bloqueou) {
+      // Auditoria do bloqueio (breadcrumb sem nota — nota_id NULL)
+      await c.env.DB.prepare(
+        `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+         VALUES (?, NULL, 'admin_bloqueado', ?, ?, ?, ?)`
+      )
+        .bind(
+          crypto.randomUUID(),
+          JSON.stringify({ minutos: BLOQUEIO_MINUTOS }),
+          ip,
+          c.req.header('user-agent') ?? null,
+          new Date().toISOString()
+        )
+        .run();
+      return c.json({ ok: false, erro: MENSAGEM_BLOQUEIO }, 429);
+    }
     return c.json({ ok: false, erro: 'Senha incorreta.' }, 401);
   }
+  await zerarErros(c.env.DB, chaveBloqueio);
 
   const chaveSessao = gerarToken();
   const hash = await hashToken(chaveSessao, c.env.SESSION_SECRET);

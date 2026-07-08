@@ -3,18 +3,13 @@
 // fornecedor. Regra de similaridade: mesmo CNPJ emitente E (mesmo número de
 // nota OU valor dentro de ±5%). É o "cuidado, algo parecido já foi recusado".
 
+import { normalizarCnpj } from './cnpj';
+
 export interface AlertaRecusa {
   /** Quando a nota parecida foi recusada (respondida_em, ou atualizada_em) */
   data: string | null;
   /** Motivo registrado na recusa anterior */
   motivo: string | null;
-}
-
-/** Só 14 dígitos do CNPJ (ou null). As notas guardam o CNPJ como dígitos. */
-function soDigitos14(cnpj: string | null): string | null {
-  if (!cnpj) return null;
-  const d = cnpj.replace(/\D/g, '');
-  return d.length === 14 ? d : null;
 }
 
 export async function buscarRecusaSemelhante(
@@ -27,7 +22,7 @@ export async function buscarRecusaSemelhante(
     excluirNotaId?: string;
   }
 ): Promise<AlertaRecusa | null> {
-  const cnpj = soDigitos14(params.emitenteCnpj);
+  const cnpj = normalizarCnpj(params.emitenteCnpj);
   if (!cnpj) return null; // sem CNPJ não dá pra afirmar "mesmo fornecedor"
 
   const cond: string[] = ['emitente_cnpj = ?', "status = 'recusada'"];

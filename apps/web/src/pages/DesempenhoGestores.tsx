@@ -1,0 +1,246 @@
+// Desempenho dos gestores (Etapa D1): quanto tempo cada gestor leva pra
+// responder as notas (média/mediana no período) e quantas estão paradas
+// esperando agora — com destaque pra quem passa de 48h. Dados via React Query.
+import { useState } from 'react'
+import { Link } from 'react-router-dom'
+import type { PeriodoSla, SlaGestor } from '../lib/api'
+import { useSla } from '../hooks/queries'
+import { useTitulo } from '../lib/titulo'
+
+// Horas -> texto humano: "45 min", "3,5 h", "1d 4h"
+function duracao(horas: number | null): string {
+  if (horas === null) return '—'
+  const min = Math.round(horas * 60)
+  if (min < 60) return `${min} min`
+  if (horas < 24) {
+    const h = Math.round(horas * 10) / 10
+    return `${String(h).replace('.', ',')} h`
+  }
+  const dias = Math.floor(horas / 24)
+  const rh = Math.round(horas - dias * 24)
+  return rh > 0 ? `${dias}d ${rh}h` : `${dias}d`
+}
+
+// Cor do tempo de resposta (mesma linguagem do semáforo a pagar):
+// >48h vermelho, >24h âmbar, senão verde.
+function corTempo(horas: number | null): string {
+  if (horas === null) return 'text-gray-400'
+  if (horas > 48) return 'text-red-600'
+  if (horas > 24) return 'text-amber-600'
+  return 'text-green-600'
+}
+
+function rotuloTipo(tipo: string | null): string {
+  if (tipo === 'manutencao') return 'manutenção'
+  if (tipo === 'avulso') return 'aprovador'
+  return '—'
+}
+
+const PERIODOS: { valor: PeriodoSla; label: string }[] = [
+  { valor: 30, label: '30 dias' },
+  { valor: 90, label: '90 dias' },
+  { valor: 'tudo', label: 'Tudo' },
+]
+
+function Tile({ rotulo, valor, cor }: { rotulo: string; valor: string; cor?: string }) {
+  return (
+    <div className="card p-5">
+      <p className="text-xs uppercase tracking-wide text-gray-400">{rotulo}</p>
+      <p className={`mt-1 text-2xl font-semibold tracking-tight ${cor ?? 'text-gray-900'}`}>
+        {valor}
+      </p>
+    </div>
+  )
+}
+
+function CardGestor({ g }: { g: SlaGestor }) {
+  const lento = g.media_horas !== null && g.media_horas > 48
+  const temAtraso = g.pendentes_atrasadas > 0
+  const borda = temAtraso
+    ? 'border-red-200'
+    : lento
+      ? 'border-amber-200'
+      : 'border-gray-200/70'
+
+  return (
+    <div className={`card border ${borda} p-5`}>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h3 className="text-base font-semibold text-gray-900">
+            {g.gestor_nome ?? 'Gestor'}
+          </h3>
+          <p className="text-xs text-gray-400">{rotuloTipo(g.gestor_tipo)}</p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {temAtraso && (
+            <span className="rounded-full bg-red-100 px-2.5 py-1 text-xs font-medium text-red-700">
+              {g.pendentes_atrasadas} parada{g.pendentes_atrasadas > 1 ? 's' : ''} há +48h
+            </span>
+          )}
+          {lento && !temAtraso && (
+            <span className="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-medium text-amber-700">
+              resposta lenta
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Métricas do período */}
+      {g.total_decididas > 0 ? (
+        <div className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-4">
+          <div>
+            <p className="text-xs text-gray-400">Média</p>
+            <p className={`text-xl font-semibold tracking-tight ${corTempo(g.media_horas)}`}>
+              {duracao(g.media_horas)}
+            </p>
+          </div>
+          <div>
+            <p className="text-xs text-gray-400">Mediana</p>
+            <p className="text-xl font-semibold tracking-tight text-gray-800">
+              {duracao(g.mediana_horas)}
+            </p>
+          </div>
+          <div>
+            <p className="text-xs text-gray-400">Mais rápida / lenta</p>
+            <p className="text-sm font-medium text-gray-700">
+              {duracao(g.min_horas)} · {duracao(g.max_horas)}
+            </p>
+          </div>
+          <div>
+            <p className="text-xs text-gray-400">Respondidas</p>
+            <p className="text-sm font-medium text-gray-700">
+              {g.total_decididas}
+              {g.acima_48h > 0 && (
+                <span className="ml-1 text-xs font-normal text-red-500">
+                  ({g.acima_48h} &gt; 48h)
+                </span>
+              )}
+            </p>
+          </div>
+        </div>
+      ) : (
+        <p className="mt-4 text-sm text-gray-400">
+          Sem respostas no período pra calcular a média.
+        </p>
+      )}
+
+      {/* Aguardando agora */}
+      <div className="mt-4 border-t border-gray-100 pt-3 text-sm">
+        {g.pendentes > 0 ? (
+          <p className="text-gray-600">
+            <span className="font-medium text-gray-800">{g.pendentes}</span> aguardando
+            resposta agora
+            {g.espera_max_horas !== null && (
+              <span className="text-gray-400">
+                {' '}
+                · a mais antiga há {duracao(g.espera_max_horas)}
+              </span>
+            )}
+          </p>
+        ) : (
+          <p className="text-gray-400">Nada na fila deste gestor.</p>
+        )}
+      </div>
+    </div>
+  )
+}
+
+export default function DesempenhoGestores() {
+  useTitulo('Desempenho · AutorizaNF')
+  const [periodo, setPeriodo] = useState<PeriodoSla>(30)
+  const { data, isLoading, isError, error } = useSla(periodo)
+
+  const gestores = data?.gestores ?? []
+  const geral = data?.geral
+
+  return (
+    <div className="animate-fade-in space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight text-gray-900">
+            Desempenho dos gestores
+          </h1>
+          <p className="mt-1 text-sm text-gray-500">
+            Quanto tempo cada gestor leva pra responder, do envio do link até a
+            decisão. Quem passa de 48h fica em destaque.
+          </p>
+        </div>
+        {/* Filtro de período */}
+        <div className="inline-flex rounded-full bg-gray-100 p-1">
+          {PERIODOS.map((p) => (
+            <button
+              key={String(p.valor)}
+              type="button"
+              onClick={() => setPeriodo(p.valor)}
+              className={`rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
+                periodo === p.valor
+                  ? 'bg-white text-gray-900 shadow-sm'
+                  : 'text-gray-500 hover:text-gray-800'
+              }`}
+            >
+              {p.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {isError && (
+        <div className="rounded-3xl border border-red-100 bg-red-50 p-5 text-sm text-red-700">
+          {(error as Error).message}
+        </div>
+      )}
+
+      {/* Resumo geral */}
+      <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+        {isLoading || !geral ? (
+          [0, 1, 2, 3].map((i) => (
+            <div key={i} className="card p-5">
+              <div className="skeleton h-3 w-20" />
+              <div className="skeleton mt-2 h-7 w-16" />
+            </div>
+          ))
+        ) : (
+          <>
+            <Tile rotulo="Média geral" valor={duracao(geral.media_horas)} cor={corTempo(geral.media_horas)} />
+            <Tile rotulo="Mediana geral" valor={duracao(geral.mediana_horas)} />
+            <Tile rotulo="Aguardando agora" valor={String(geral.pendentes)} />
+            <Tile
+              rotulo="Paradas há +48h"
+              valor={String(geral.pendentes_atrasadas)}
+              cor={geral.pendentes_atrasadas > 0 ? 'text-red-600' : 'text-gray-900'}
+            />
+          </>
+        )}
+      </div>
+
+      {/* Cards por gestor */}
+      {isLoading ? (
+        <div className="space-y-4">
+          {[0, 1].map((i) => (
+            <div key={i} className="card p-5">
+              <div className="skeleton h-5 w-40" />
+              <div className="skeleton mt-4 h-8 w-full" />
+            </div>
+          ))}
+        </div>
+      ) : gestores.length === 0 ? (
+        <div className="card p-10 text-center">
+          <p className="text-sm text-gray-500">
+            Ainda não há histórico de respostas neste período. Os números
+            aparecem conforme os gestores autorizam ou recusam notas — veja{' '}
+            <Link to="/" className="font-medium text-blue-600 hover:underline">
+              todas as notas
+            </Link>
+            .
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {gestores.map((g) => (
+            <CardGestor key={g.gestor_id} g={g} />
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}

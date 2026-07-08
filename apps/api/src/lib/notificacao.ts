@@ -48,16 +48,22 @@ export function montarLinkWhatsApp(dados: DadosNotificacao): string {
   return `https://wa.me/${telefone}?text=${encodeURIComponent(montarMensagem(dados))}`;
 }
 
-/** Mensagem de LOTE: um link só, várias notas na fila do gestor. */
+/** Mensagem de LOTE: um link só, várias notas na fila do gestor. A instrução
+ *  do PIN só entra pra gestor que TEM PIN configurado (gestores.pin_hash) —
+ *  mandar "digite seu PIN" pra quem não tem só confunde. */
 export function montarMensagemLote(
   gestorNome: string,
   quantidade: number,
-  magicLink: string
+  magicLink: string,
+  temPin: boolean
 ): string {
   const plural = quantidade > 1 ? 's' : '';
+  const instrucao = temPin
+    ? 'Abra o link, digite seu PIN e responda cada uma (válido por 7 dias):'
+    : 'Abra o link e responda às notas pendentes (válido por 7 dias):';
   return [
     `Olá, ${gestorNome}! Você tem ${quantidade} nota${plural} fiscal aguardando sua autorização.`,
-    `Abra o link, digite seu PIN e responda cada uma (válido por 7 dias):`,
+    instrucao,
     magicLink,
   ].join('\n');
 }
@@ -67,9 +73,10 @@ export function montarLinkWhatsAppLote(
   gestorWhatsapp: string,
   gestorNome: string,
   quantidade: number,
-  magicLink: string
+  magicLink: string,
+  temPin: boolean
 ): string {
   const telefone = gestorWhatsapp.replace(/\D/g, '');
-  const texto = montarMensagemLote(gestorNome, quantidade, magicLink);
+  const texto = montarMensagemLote(gestorNome, quantidade, magicLink, temPin);
   return `https://wa.me/${telefone}?text=${encodeURIComponent(texto)}`;
 }
