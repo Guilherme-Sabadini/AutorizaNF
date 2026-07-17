@@ -14,11 +14,21 @@ interface EstadoTelas {
   notasStatus: string
   notasTipo: string
   notasGestorId: string
+  notasEmpresa: string
+  notasDataDe: string
+  notasDataAte: string
   notasBusca: string
   notasSelecionadas: string[]
   notasPagina: number
   setNotasFiltro: (
-    campo: 'notasStatus' | 'notasTipo' | 'notasGestorId' | 'notasBusca',
+    campo:
+      | 'notasStatus'
+      | 'notasTipo'
+      | 'notasGestorId'
+      | 'notasEmpresa'
+      | 'notasDataDe'
+      | 'notasDataAte'
+      | 'notasBusca',
     valor: string,
   ) => void
   setNotasSelecionadas: (ids: string[]) => void
@@ -51,6 +61,9 @@ export const useTelas = create<EstadoTelas>()(
       notasStatus: '',
       notasTipo: '',
       notasGestorId: '',
+      notasEmpresa: '',
+      notasDataDe: '',
+      notasDataAte: '',
       notasBusca: '',
       notasSelecionadas: [],
       notasPagina: 1,
@@ -59,7 +72,16 @@ export const useTelas = create<EstadoTelas>()(
       setNotasSelecionadas: (ids) => set({ notasSelecionadas: ids }),
       setNotasPagina: (pagina) => set({ notasPagina: pagina }),
       limparFiltrosNotas: () =>
-        set({ notasStatus: '', notasTipo: '', notasGestorId: '', notasBusca: '', notasPagina: 1 }),
+        set({
+          notasStatus: '',
+          notasTipo: '',
+          notasGestorId: '',
+          notasEmpresa: '',
+          notasDataDe: '',
+          notasDataAte: '',
+          notasBusca: '',
+          notasPagina: 1,
+        }),
 
       fornecedoresBusca: '',
       fornecedoresPagina: 1,

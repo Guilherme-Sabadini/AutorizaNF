@@ -5,6 +5,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import {
   ApiError,
+  baixarLotePdf,
   caminhoDanfe,
   excluirNota,
   gerarDanfeNota,
@@ -45,6 +46,14 @@ const OPCOES_TIPO: { valor: TipoNota; label: string }[] = [
   { valor: 'nfe', label: 'NF-e' },
   { valor: 'cte', label: 'CT-e' },
   { valor: 'nfse', label: 'NFS-e' },
+]
+
+// Filiais/empresas do grupo (CNPJ da tomadora), pro filtro de filial. O valor é
+// o CNPJ só com dígitos, igual ao que a importação grava em notas.empresa_cnpj.
+const OPCOES_EMPRESA: { valor: string; label: string }[] = [
+  { valor: '07063949000180', label: 'Barbieri matriz' },
+  { valor: '07063949000260', label: 'Barbieri filial' },
+  { valor: '22043688000120', label: 'Blue Transportes' },
 ]
 
 // Notas que ainda dá pra enviar ao gestor (as já autorizadas/finalizadas não)
@@ -257,6 +266,9 @@ export default function ListaNotas() {
   const status = useTelas((s) => s.notasStatus)
   const tipo = useTelas((s) => s.notasTipo)
   const gestorId = useTelas((s) => s.notasGestorId)
+  const empresa = useTelas((s) => s.notasEmpresa)
+  const dataDe = useTelas((s) => s.notasDataDe)
+  const dataAte = useTelas((s) => s.notasDataAte)
   const busca = useTelas((s) => s.notasBusca)
   const setFiltro = useTelas((s) => s.setNotasFiltro)
   const limparFiltros = useTelas((s) => s.limparFiltrosNotas)
@@ -284,6 +296,8 @@ export default function ListaNotas() {
   const [gerandoDanfes, setGerandoDanfes] = useState(false)
   const [excluindo, setExcluindo] = useState(false)
   const [confirmandoExclusao, setConfirmandoExclusao] = useState(false)
+  // Fatia 3: baixar o lote em PDF único (usa os filtros atuais)
+  const [baixandoLote, setBaixandoLote] = useState(false)
 
   useEffect(() => {
     const timer = setTimeout(() => setBuscaDebounced(busca.trim()), 400)
@@ -295,12 +309,15 @@ export default function ListaNotas() {
       status: status || undefined,
       tipo: tipo || undefined,
       gestor_id: gestorId || undefined,
+      empresa_cnpj: empresa || undefined,
+      data_de: dataDe || undefined,
+      data_ate: dataAte || undefined,
       busca: buscaDebounced || undefined,
       pagina,
       por_pagina: POR_PAGINA,
       descartada: verDescartadas || undefined,
     }),
-    [status, tipo, gestorId, buscaDebounced, pagina, verDescartadas],
+    [status, tipo, gestorId, empresa, dataDe, dataAte, buscaDebounced, pagina, verDescartadas],
   )
 
   // A cada mudança REAL de filtro, zera a seleção (as linhas mudam). Compara
@@ -313,6 +330,9 @@ export default function ListaNotas() {
       a.status !== filtros.status ||
       a.tipo !== filtros.tipo ||
       a.gestor_id !== filtros.gestor_id ||
+      a.empresa_cnpj !== filtros.empresa_cnpj ||
+      a.data_de !== filtros.data_de ||
+      a.data_ate !== filtros.data_ate ||
       a.busca !== filtros.busca
     filtrosAnteriores.current = filtros
     if (mudou) setSelecionadasArray([])
@@ -345,9 +365,30 @@ export default function ListaNotas() {
   }, [qc, filtros, pagina, paginacao])
 
   const temFiltro = useMemo(
-    () => Boolean(status || tipo || gestorId || buscaDebounced),
-    [status, tipo, gestorId, buscaDebounced],
+    () => Boolean(status || tipo || gestorId || empresa || dataDe || dataAte || buscaDebounced),
+    [status, tipo, gestorId, empresa, dataDe, dataAte, buscaDebounced],
   )
+
+  // Fatia 3: baixa o LOTE em PDF único das notas filtradas (mesma ordem da tela).
+  const handleBaixarLote = useCallback(async () => {
+    setBaixandoLote(true)
+    try {
+      await baixarLotePdf({
+        status: status || undefined,
+        tipo: tipo || undefined,
+        gestor_id: gestorId || undefined,
+        empresa_cnpj: empresa || undefined,
+        data_de: dataDe || undefined,
+        data_ate: dataAte || undefined,
+        busca: buscaDebounced || undefined,
+        descartada: verDescartadas || undefined,
+      })
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Não foi possível baixar o lote.')
+    } finally {
+      setBaixandoLote(false)
+    }
+  }, [status, tipo, gestorId, empresa, dataDe, dataAte, buscaDebounced, verDescartadas])
 
   const idsEnviaveis = useMemo(
     () => notas.filter((n) => ENVIAVEIS.has(n.status)).map((n) => n.id),
@@ -554,6 +595,37 @@ export default function ListaNotas() {
             ...gestores.map((g) => ({ valor: g.id, label: g.nome })),
           ]}
         />
+        <SelectBonito
+          valor={empresa}
+          aoMudar={(v) => setFiltro('notasEmpresa', v)}
+          rotulo="Filtrar por filial"
+          opcoes={[
+            { valor: '', label: 'Todas as filiais' },
+            ...OPCOES_EMPRESA.map((o) => ({ valor: o.valor, label: o.label })),
+          ]}
+        />
+
+        {/* Período por data de emissão */}
+        <label className="flex items-center gap-1 text-xs text-gray-500">
+          De
+          <input
+            type="date"
+            value={dataDe}
+            onChange={(e) => setFiltro('notasDataDe', e.target.value)}
+            className="h-10 rounded-full border border-gray-200 bg-white px-3 text-sm text-gray-700 shadow-sm outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
+            aria-label="Data de emissão inicial"
+          />
+        </label>
+        <label className="flex items-center gap-1 text-xs text-gray-500">
+          até
+          <input
+            type="date"
+            value={dataAte}
+            onChange={(e) => setFiltro('notasDataAte', e.target.value)}
+            className="h-10 rounded-full border border-gray-200 bg-white px-3 text-sm text-gray-700 shadow-sm outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
+            aria-label="Data de emissão final"
+          />
+        </label>
 
         <input
           type="search"
@@ -574,13 +646,25 @@ export default function ListaNotas() {
           </button>
         )}
 
+        {!verDescartadas && (
+          <button
+            type="button"
+            onClick={handleBaixarLote}
+            disabled={baixandoLote}
+            title="Junta os PDF das notas filtradas num arquivo só"
+            className="ml-auto rounded-full bg-gray-900 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-gray-700 disabled:opacity-50"
+          >
+            {baixandoLote ? 'Gerando…' : '📥 Baixar lote (PDF)'}
+          </button>
+        )}
+
         <button
           type="button"
           onClick={() => {
             setVerDescartadas((v) => !v)
             setPagina(1)
           }}
-          className={`ml-auto rounded-full px-3 py-2 text-xs font-medium transition-colors ${
+          className={`${verDescartadas ? 'ml-auto ' : ''}rounded-full px-3 py-2 text-xs font-medium transition-colors ${
             verDescartadas
               ? 'bg-amber-100 text-amber-800 hover:bg-amber-200'
               : 'text-gray-500 hover:bg-gray-200 hover:text-gray-700'

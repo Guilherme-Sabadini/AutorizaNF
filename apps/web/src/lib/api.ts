@@ -446,6 +446,13 @@ export interface FiltrosNotas {
   status?: string
   tipo?: string
   gestor_id?: string
+  /** CNPJ da empresa/filial dona da nota (tomadora) */
+  empresa_cnpj?: string
+  /** CNPJ do fornecedor (emitente) */
+  fornecedor?: string
+  /** Período por data de emissão (AAAA-MM-DD), dia inclusivo */
+  data_de?: string
+  data_ate?: string
   busca?: string
   /** Paginação (Fase 1) — ausente = traz tudo (compat) */
   pagina?: number
@@ -866,17 +873,27 @@ export async function criarNota(entrada: {
   return { nota: resposta.nota, auto_aprovada: resposta.auto_aprovada === true }
 }
 
-export async function listarNotas(
-  filtros: FiltrosNotas = {},
-): Promise<{ notas: NotaResumo[]; contadores: Contadores; paginacao: Paginacao }> {
+/** Monta a query string dos filtros de notas (compartilhada lista + lote PDF). */
+function queryFiltrosNotas(filtros: FiltrosNotas): URLSearchParams {
   const params = new URLSearchParams()
   if (filtros.status) params.set('status', filtros.status)
   if (filtros.tipo) params.set('tipo', filtros.tipo)
   if (filtros.gestor_id) params.set('gestor_id', filtros.gestor_id)
+  if (filtros.empresa_cnpj) params.set('empresa_cnpj', filtros.empresa_cnpj)
+  if (filtros.fornecedor) params.set('fornecedor', filtros.fornecedor)
+  if (filtros.data_de) params.set('data_de', filtros.data_de)
+  if (filtros.data_ate) params.set('data_ate', filtros.data_ate)
   if (filtros.busca) params.set('busca', filtros.busca)
+  if (filtros.descartada) params.set('descartada', '1')
+  return params
+}
+
+export async function listarNotas(
+  filtros: FiltrosNotas = {},
+): Promise<{ notas: NotaResumo[]; contadores: Contadores; paginacao: Paginacao }> {
+  const params = queryFiltrosNotas(filtros)
   if (filtros.pagina) params.set('pagina', String(filtros.pagina))
   if (filtros.por_pagina) params.set('por_pagina', String(filtros.por_pagina))
-  if (filtros.descartada) params.set('descartada', '1')
   const query = params.toString()
   const dados = await requisitar<{
     ok: true
@@ -1128,6 +1145,51 @@ export async function baixarArquivoProtegido(
   const ancora = document.createElement('a')
   ancora.href = url
   ancora.download = nomeArquivo
+  document.body.appendChild(ancora)
+  ancora.click()
+  ancora.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 60_000)
+}
+
+/**
+ * Baixa o LOTE em PDF único das notas que batem os filtros (Fatia 3). Junta os
+ * DANFE/DANFSe numa ordem só. Em erro (nenhuma nota, ou lote grande demais),
+ * lê a mensagem do servidor pra explicar pro usuário.
+ */
+export async function baixarLotePdf(filtros: FiltrosNotas = {}): Promise<void> {
+  const query = queryFiltrosNotas(filtros).toString()
+  const chaveSessao = obterChaveSessao()
+  const cabecalhos = new Headers()
+  if (chaveSessao) cabecalhos.set('Authorization', `Bearer ${chaveSessao}`)
+
+  let res: Response
+  try {
+    res = await fetch(`${API_URL}/api/notas/lote-pdf${query ? `?${query}` : ''}`, {
+      headers: cabecalhos,
+    })
+  } catch {
+    throw new ApiError(ERRO_REDE, 0)
+  }
+  if (res.status === 401) {
+    limparChaveSessao()
+    window.dispatchEvent(new Event(EVENTO_NAO_AUTENTICADO))
+  }
+  if (!res.ok) {
+    let msg = 'Não foi possível gerar o lote.'
+    try {
+      const corpo = (await res.json()) as { erro?: string }
+      if (corpo?.erro) msg = corpo.erro
+    } catch {
+      /* corpo não-JSON: mantém a mensagem genérica */
+    }
+    throw new ApiError(msg, res.status)
+  }
+
+  const blob = await res.blob()
+  const url = URL.createObjectURL(blob)
+  const ancora = document.createElement('a')
+  ancora.href = url
+  ancora.download = `notas-lote-${new Date().toISOString().slice(0, 10)}.pdf`
   document.body.appendChild(ancora)
   ancora.click()
   ancora.remove()

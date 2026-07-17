@@ -13,6 +13,7 @@ import { gerarResumoNota } from '../lib/ia-resumo';
 import { gerarResumoOs } from '../lib/ia-os';
 import { montarDanfeNFe } from '../lib/danfe-dados';
 import { gerarPdfDanfe } from '../lib/danfe-pdf';
+import { PDFDocument } from 'pdf-lib';
 import { extrairNfseTextoComIa, arrayBufferParaBase64 } from '../lib/ia-extracao';
 import { buscarRecusaSemelhante } from '../lib/alertas';
 import { calcularSla, type EntradaDecidida, type EntradaPendente } from '../lib/sla';
@@ -1985,40 +1986,57 @@ notasRouter.post('/', async (c) => {
   return c.json({ ok: true, nota, auto_aprovada: autoAprovada }, 201);
 });
 
-// GET /api/notas — listagem com filtros; contadores ignoram os filtros
-notasRouter.get('/', async (c) => {
-  const status = c.req.query('status');
-  const tipo = c.req.query('tipo');
-  const gestorId = c.req.query('gestor_id');
-  const busca = c.req.query('busca');
-
-  // Condições fixas (whitelist) — os VALORES sempre vão por bind
+/**
+ * Monta as condições de WHERE (com binds) a partir dos filtros da query, sobre
+ * o alias `n` de notas. Compartilhado pela listagem (GET /) e pelo lote de PDF
+ * (GET /lote-pdf) — assim os dois filtram EXATAMENTE igual. Valores sempre por
+ * bind (nunca concatenados). Filtros: descartada, status, tipo, gestor_id,
+ * empresa_cnpj (filial), fornecedor (CNPJ do emitente), data_de/data_ate
+ * (por data de emissão, dia inclusivo) e busca (nome/número/chave).
+ */
+function montarFiltrosNotas(req: { query(nome: string): string | undefined }): {
+  condicoes: string[];
+  parametros: (string | number)[];
+} {
   const condicoes: string[] = [];
   const parametros: (string | number)[] = [];
-  // Descarte (0037): por padrão a lista NÃO mostra descartadas; ?descartada=1
-  // mostra só as descartadas (a área "Descartadas").
-  const verDescartadas = c.req.query('descartada') === '1';
+
+  // Descarte (0037): por padrão NÃO mostra descartadas; ?descartada=1 mostra só elas.
   condicoes.push('n.descartada = ?');
-  parametros.push(verDescartadas ? 1 : 0);
-  if (status) {
-    condicoes.push('n.status = ?');
-    parametros.push(status);
-  }
-  if (tipo) {
-    condicoes.push('n.tipo = ?');
-    parametros.push(tipo);
-  }
-  if (gestorId) {
-    condicoes.push('n.gestor_id = ?');
-    parametros.push(gestorId);
-  }
+  parametros.push(req.query('descartada') === '1' ? 1 : 0);
+
+  const status = req.query('status');
+  if (status) { condicoes.push('n.status = ?'); parametros.push(status); }
+  const tipo = req.query('tipo');
+  if (tipo) { condicoes.push('n.tipo = ?'); parametros.push(tipo); }
+  const gestorId = req.query('gestor_id');
+  if (gestorId) { condicoes.push('n.gestor_id = ?'); parametros.push(gestorId); }
+
+  // Filial (empresa tomadora) e fornecedor (emitente) — só dígitos do CNPJ.
+  const empresa = req.query('empresa_cnpj');
+  if (empresa) { condicoes.push('n.empresa_cnpj = ?'); parametros.push(empresa.replace(/\D/g, '')); }
+  const fornecedor = req.query('fornecedor');
+  if (fornecedor) { condicoes.push('n.emitente_cnpj = ?'); parametros.push(fornecedor.replace(/\D/g, '')); }
+
+  // Período por data de emissão (AAAA-MM-DD), dia inclusivo nas duas pontas.
+  const dataDe = req.query('data_de');
+  if (dataDe) { condicoes.push('substr(n.data_emissao, 1, 10) >= ?'); parametros.push(dataDe); }
+  const dataAte = req.query('data_ate');
+  if (dataAte) { condicoes.push('substr(n.data_emissao, 1, 10) <= ?'); parametros.push(dataAte); }
+
+  const busca = req.query('busca');
   if (busca) {
     const termo = `%${busca.toLowerCase()}%`;
-    condicoes.push(
-      '(LOWER(n.emitente_nome) LIKE ? OR LOWER(n.numero) LIKE ? OR LOWER(n.chave_acesso) LIKE ?)'
-    );
+    condicoes.push('(LOWER(n.emitente_nome) LIKE ? OR LOWER(n.numero) LIKE ? OR LOWER(n.chave_acesso) LIKE ?)');
     parametros.push(termo, termo, termo);
   }
+
+  return { condicoes, parametros };
+}
+
+// GET /api/notas — listagem com filtros; contadores ignoram os filtros
+notasRouter.get('/', async (c) => {
+  const { condicoes, parametros } = montarFiltrosNotas(c.req);
   const where = condicoes.length > 0 ? `WHERE ${condicoes.join(' AND ')}` : '';
 
   // Paginação (Fase 1): parâmetros opcionais. Sem eles, comportamento antigo
@@ -2078,6 +2096,61 @@ notasRouter.get('/', async (c) => {
     paginacao: pag.paginado
       ? respostaPaginacao(pag.pagina, pag.porPagina, total)
       : paginacaoTudoNumaPagina(total),
+  });
+});
+
+// GET /api/notas/lote-pdf — junta os PDF (DANFE/DANFSe) das notas filtradas num
+// PDF ÚNICO, uma nota após a outra, na MESMA ordem da lista (criada_em DESC).
+// Usa os MESMOS filtros da listagem (dia, fornecedor, filial, etc.). Só entram
+// notas que TÊM PDF (danfe_r2_key). Registrada ANTES de /:id pra ter prioridade.
+notasRouter.get('/lote-pdf', async (c) => {
+  const { condicoes, parametros } = montarFiltrosNotas(c.req);
+  condicoes.push('n.danfe_r2_key IS NOT NULL');
+  const where = `WHERE ${condicoes.join(' AND ')}`;
+  const MAX = 80; // teto de segurança (memória do Worker); ajustável se precisar
+
+  const { results } = await c.env.DB.prepare(
+    `SELECT n.id, n.danfe_r2_key FROM notas n ${where} ORDER BY n.criada_em DESC LIMIT ${MAX + 1}`
+  )
+    .bind(...parametros)
+    .all<{ id: string; danfe_r2_key: string }>();
+
+  if (results.length === 0) {
+    return c.json({ ok: false, erro: 'Nenhuma nota com PDF no filtro escolhido.' }, 404);
+  }
+  if (results.length > MAX) {
+    return c.json(
+      { ok: false, erro: `O lote passou de ${MAX} notas. Estreite o filtro (período menor, um fornecedor ou uma filial).` },
+      400
+    );
+  }
+
+  // Junta os PDF: carrega um por vez e copia as páginas pro documento de saída.
+  const saida = await PDFDocument.create();
+  let incluidas = 0;
+  for (const n of results) {
+    const obj = await c.env.STORAGE.get(n.danfe_r2_key);
+    if (!obj) continue;
+    try {
+      const src = await PDFDocument.load(await obj.arrayBuffer());
+      const paginas = await saida.copyPages(src, src.getPageIndices());
+      paginas.forEach((p) => saida.addPage(p));
+      incluidas++;
+    } catch {
+      // PDF corrompido/ilegível: pula essa nota, não derruba o lote inteiro.
+    }
+  }
+  if (incluidas === 0) {
+    return c.json({ ok: false, erro: 'Não consegui ler nenhum PDF do lote.' }, 500);
+  }
+
+  const bytes = await saida.save();
+  const nomeArquivo = `notas-lote-${new Date().toISOString().slice(0, 10)}.pdf`;
+  return new Response(bytes, {
+    headers: {
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': `attachment; filename="${nomeArquivo}"`,
+    },
   });
 });
 

@@ -1515,7 +1515,7 @@ export default function DetalheNota() {
               onClick={() => abrirArquivo(caminhoDanfe(nota.id))}
               className="rounded-full bg-gray-900 px-5 py-2 text-sm font-medium text-white transition-colors hover:bg-gray-700"
             >
-              📄 Ver DANFE
+              {nota.tipo === 'nfse' ? '📄 Ver DANFSe' : '📄 Ver DANFE'}
             </button>
           )}
           <button
@@ -1529,8 +1529,9 @@ export default function DetalheNota() {
           >
             {nota.arquivo_r2_key?.endsWith('.xml') ? 'Ver XML' : 'Ver documento'}
           </button>
-          {/* Nota que entrou como XML de NF-e e ainda não tem DANFE: gerar */}
-          {nota.arquivo_r2_key?.endsWith('.xml') && !nota.danfe_r2_key && (
+          {/* Nota que entrou como XML de NF-e e ainda não tem DANFE: gerar.
+              (NFS-e não: o DANFSe oficial vem pronto do baixador, não é gerado.) */}
+          {nota.tipo === 'nfe' && nota.arquivo_r2_key?.endsWith('.xml') && !nota.danfe_r2_key && (
             <button
               type="button"
               disabled={gerarDanfe.isPending}

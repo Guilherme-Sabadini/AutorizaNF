@@ -220,6 +220,11 @@ importarRouter.post('/', async (c) => {
   const placaAusente =
     placa === null && gestorEhManutencao && politica?.placa_dispensada !== 1 ? 1 : 0;
 
+  // Empresa (tomadora) dona da nota: vem do header X-Empresa-Cnpj que o
+  // baixador manda (ele sabe de qual pasta/CNPJ o XML saiu). Normaliza; se vier
+  // torto/ausente, fica NULL (empresa desconhecida) — não bloqueia o cadastro.
+  const empresaCnpj = normalizarCnpjValido(c.req.header('x-empresa-cnpj') || '') ?? null;
+
   // --- grava arquivo + snapshot no R2 ---
   const id = crypto.randomUUID();
   const agora = new Date().toISOString();
@@ -239,8 +244,8 @@ importarRouter.post('/', async (c) => {
          valor, valor_bruto, natureza_operacao, data_emissao, arquivo_r2_key, boleto_r2_key,
          boleto_vencimento, boleto_valor, gestor_id, recorrente, recorrencia, categoria,
          snapshot_hash, snapshot_r2_key, snapshot_criado_em, placa, placas, placa_origem, placa_ausente,
-         estoque, rota_estoque, itens_json, resumo_ia, descartada, descartada_em, status, criada_em, atualizada_em
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, 0, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, ?, ?, ?, 'recebida', ?, ?)`
+         estoque, rota_estoque, itens_json, resumo_ia, descartada, descartada_em, empresa_cnpj, status, criada_em, atualizada_em
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, 0, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, ?, ?, ?, ?, 'recebida', ?, ?)`
     )
       .bind(
         id,
@@ -269,6 +274,7 @@ importarRouter.post('/', async (c) => {
         resumoInicial,
         descartar ? 1 : 0,
         descartar ? agora : null,
+        empresaCnpj,
         agora,
         agora
       )
@@ -340,6 +346,69 @@ importarRouter.post('/', async (c) => {
     valor,
     gestor_sugerido: gestorId,
   }, 201);
+});
+
+// POST /api/importar/danfse — recebe o DANFSe OFICIAL (PDF) que o baixador
+// pegou da Receita e o associa à nota pela CHAVE. Guarda no R2 e grava em
+// notas.danfe_r2_key (a mesma coluna do "documento visual"; pra NF-e ela é o
+// DANFE gerado, pra NFS-e passa a ser o DANFSe oficial). Idempotente: reenviar
+// o mesmo PDF só sobrescreve. O Worker não consegue buscar esse PDF sozinho
+// (precisa de certificado/mTLS), por isso quem empurra é a máquina local.
+importarRouter.post('/danfse', async (c) => {
+  const chave = (c.req.header('x-chave') || '').replace(/\D/g, '');
+  if (chave.length < 44) {
+    return c.json({ ok: false, erro: 'Informe a chave da nota no header X-Chave.' }, 400);
+  }
+
+  const contentType = (c.req.header('content-type') || '').toLowerCase();
+  if (!contentType.includes('application/pdf') && !contentType.includes('octet-stream')) {
+    return c.json({ ok: false, erro: 'Envie o PDF no corpo (Content-Type application/pdf).' }, 400);
+  }
+  const bytes = await c.req.arrayBuffer();
+  if (bytes.byteLength < 1000) {
+    return c.json({ ok: false, erro: 'PDF vazio ou muito pequeno.' }, 400);
+  }
+  if (bytes.byteLength > TAMANHO_MAXIMO) {
+    return c.json({ ok: false, erro: 'PDF muito grande — o limite é 10 MB.' }, 400);
+  }
+  // Confere a assinatura %PDF (evita gravar lixo com content-type mentiroso).
+  const assinatura = new TextDecoder().decode(bytes.slice(0, 5));
+  if (!assinatura.startsWith('%PDF')) {
+    return c.json({ ok: false, erro: 'O conteúdo não é um PDF.' }, 400);
+  }
+
+  const nota = await c.env.DB.prepare(
+    'SELECT id, data_emissao, danfe_r2_key FROM notas WHERE chave_acesso = ?'
+  )
+    .bind(chave)
+    .first<{ id: string; data_emissao: string | null; danfe_r2_key: string | null }>();
+  if (!nota) {
+    return c.json({ ok: false, erro: 'Nota não encontrada por essa chave.' }, 404);
+  }
+
+  const agora = new Date().toISOString();
+  const ano = (nota.data_emissao ?? agora).slice(0, 4);
+  const chaveR2 = `danfe/${ano}/${nota.id}.pdf`;
+  await c.env.STORAGE.put(chaveR2, bytes, { httpMetadata: { contentType: 'application/pdf' } });
+  await c.env.DB.prepare('UPDATE notas SET danfe_r2_key = ?, atualizada_em = ? WHERE id = ?')
+    .bind(chaveR2, agora, nota.id)
+    .run();
+
+  await c.env.DB.prepare(
+    `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+     VALUES (?, ?, 'danfe_gerado', ?, ?, ?, ?)`
+  )
+    .bind(
+      crypto.randomUUID(),
+      nota.id,
+      JSON.stringify({ origem: 'oficial', fonte: 'danfse-adn' }),
+      c.req.header('cf-connecting-ip') ?? null,
+      'importacao-automatica',
+      agora
+    )
+    .run();
+
+  return c.json({ ok: true, nota_id: nota.id, substituido: nota.danfe_r2_key !== null });
 });
 
 export default importarRouter;
