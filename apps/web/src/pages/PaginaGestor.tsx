@@ -12,6 +12,7 @@ import {
   obterStatusLink,
   responderNotaPublica,
   transcreverAudioPublico,
+  urlAnexoPublico,
   urlArquivoPublico,
   type NotaFila,
 } from '../lib/api'
@@ -31,7 +32,7 @@ function Moldura({ children }: { children: React.ReactNode }) {
     <div className="flex min-h-screen flex-col bg-gray-100 font-sans antialiased">
       <header className="bg-white px-5 pb-4 pt-6 text-center shadow-sm">
         <img src="/blue-logo.png" alt="Blue" className="mx-auto mb-2 h-10 w-auto object-contain" />
-        <p className="text-xs font-medium uppercase tracking-widest text-gray-400">
+        <p className="text-xs font-medium uppercase tracking-widest text-gray-500">
           Barbieri Transportes
         </p>
         <h1 className="mt-1 text-lg font-semibold tracking-tight text-gray-900">
@@ -39,7 +40,7 @@ function Moldura({ children }: { children: React.ReactNode }) {
         </h1>
       </header>
       <main className="mx-auto w-full max-w-md flex-1 px-4 py-6">{children}</main>
-      <footer className="pb-6 text-center text-xs text-gray-400">Uso interno · Setor fiscal</footer>
+      <footer className="pb-6 text-center text-xs text-gray-500">Uso interno · Setor fiscal</footer>
     </div>
   )
 }
@@ -54,7 +55,7 @@ function CartaoMensagem({
   children?: React.ReactNode
 }) {
   return (
-    <div className="animate-fade-in rounded-3xl bg-white p-8 text-center shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
+    <div className="animate-fade-in card p-8 text-center">
       <p className="text-4xl">{emoji}</p>
       <h2 className="mt-3 text-lg font-semibold text-gray-900">{titulo}</h2>
       {children && <div className="mt-2 text-sm text-gray-500">{children}</div>}
@@ -67,7 +68,7 @@ function CartaoMensagem({
 function CartaoResultado({ resultado }: { resultado: 'autorizada' | 'recusada' }) {
   const autorizada = resultado === 'autorizada'
   return (
-    <div className="animate-fade-in rounded-3xl bg-white p-10 text-center shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
+    <div className="animate-fade-in card p-10 text-center">
       <p className="text-6xl">{autorizada ? '✅' : '❌'}</p>
       <h2 className="mt-4 text-xl font-semibold text-gray-900">
         {autorizada ? 'Nota autorizada!' : 'Nota recusada.'}
@@ -226,7 +227,7 @@ function GravadorAudio({
         <div className="flex items-center justify-center gap-3">
           <span className="h-4 w-4 animate-pulse rounded-full bg-red-600" />
           <span className="text-3xl font-semibold tabular-nums text-gray-900">{cronometro}</span>
-          <span className="text-sm text-gray-400">/ 1:30</span>
+          <span className="text-sm text-gray-500">/ 1:30</span>
         </div>
         <p className="mt-2 text-sm text-gray-600">Gravando… fale o motivo com calma.</p>
         <button
@@ -239,7 +240,7 @@ function GravadorAudio({
         <button
           type="button"
           onClick={() => aoEscrever()}
-          className="mt-2 w-full py-2 text-sm font-medium text-gray-500 hover:underline"
+          className="mt-2 flex min-h-11 w-full items-center justify-center text-sm font-medium text-gray-500 hover:underline"
         >
           Prefiro escrever
         </button>
@@ -289,7 +290,7 @@ function GravadorAudio({
           type="button"
           onClick={() => aoEscrever(transcricao)}
           disabled={enviando}
-          className="w-full py-2 text-sm font-medium text-gray-500 hover:underline"
+          className="flex min-h-11 w-full items-center justify-center text-sm font-medium text-gray-500 hover:underline"
         >
           ⌨️ Prefiro escrever (dá pra corrigir o texto)
         </button>
@@ -303,6 +304,7 @@ function CartaoNota({
   nota,
   token,
   pin,
+  acessoArquivos,
   destacada,
   onRespondida,
   onPlacaAtualizada,
@@ -310,6 +312,7 @@ function CartaoNota({
   nota: NotaFila
   token: string
   pin: string
+  acessoArquivos: string | null
   destacada: boolean
   onRespondida: (notaId: string, resultado: 'autorizada' | 'recusada') => void
   onPlacaAtualizada: (notaId: string, novaPlaca: string) => void
@@ -393,7 +396,7 @@ function CartaoNota({
 
   return (
     <div
-      className={`rounded-3xl bg-white p-6 shadow-[0_8px_30px_rgba(0,0,0,0.06)] ${
+      className={`card p-6 ${
         destacada ? 'ring-2 ring-blue-500' : ''
       }`}
     >
@@ -432,7 +435,7 @@ function CartaoNota({
       <p className="mt-0.5 text-sm text-gray-500">{cnpj(nota.emitente_cnpj)}</p>
 
       <div className="mt-4 rounded-2xl bg-gray-50 p-4 text-center">
-        <p className="text-xs uppercase tracking-wide text-gray-400">Valor</p>
+        <p className="text-xs uppercase tracking-wide text-gray-500">Valor</p>
         <p className="mt-1 text-3xl font-semibold tracking-tight text-gray-900">
           {dinheiro(nota.valor)}
         </p>
@@ -440,31 +443,33 @@ function CartaoNota({
 
       <dl className="mt-4 grid grid-cols-2 gap-x-3 gap-y-3 text-sm">
         <div>
-          <dt className="text-xs text-gray-400">Número / Série</dt>
+          <dt className="text-xs text-gray-500">Número / Série</dt>
           <dd className="mt-0.5 text-gray-800">
             {nota.numero ?? '—'}
             {nota.serie ? ` / ${nota.serie}` : ''}
           </dd>
         </div>
         <div>
-          <dt className="text-xs text-gray-400">Emissão</dt>
+          <dt className="text-xs text-gray-500">Emissão</dt>
           <dd className="mt-0.5 text-gray-800">{dataBr(nota.data_emissao)}</dd>
         </div>
         {nota.uf_emitente && (
           <div>
-            <dt className="text-xs text-gray-400">UF do emitente</dt>
+            <dt className="text-xs text-gray-500">UF do emitente</dt>
             <dd className="mt-0.5 text-gray-800">{nota.uf_emitente}</dd>
           </div>
         )}
-        {nota.placa && (
+        {nota.placas.length > 0 && (
           <div>
-            <dt className="text-xs text-gray-400">Placa</dt>
-            <dd className="mt-0.5 font-mono text-gray-800">{nota.placa}</dd>
+            <dt className="text-xs text-gray-500">
+              {nota.placas.length > 1 ? 'Placas' : 'Placa'}
+            </dt>
+            <dd className="mt-0.5 font-mono text-gray-800">{nota.placas.join(' · ')}</dd>
           </div>
         )}
         {nota.natureza_operacao && (
           <div className="col-span-2">
-            <dt className="text-xs text-gray-400">Natureza da operação</dt>
+            <dt className="text-xs text-gray-500">Natureza da operação</dt>
             <dd className="mt-0.5 text-gray-800">{nota.natureza_operacao}</dd>
           </div>
         )}
@@ -525,7 +530,7 @@ function CartaoNota({
         </div>
       ) : nota.itens.length > 0 ? (
         <div className="mt-4">
-          <p className="text-xs uppercase tracking-wide text-gray-400">Itens / serviços</p>
+          <p className="text-xs uppercase tracking-wide text-gray-500">Itens / serviços</p>
           <ul className="mt-2 space-y-1.5">
             {(mostrarTodosItens ? nota.itens : nota.itens.slice(0, 3)).map((item, i) => (
               <li
@@ -569,13 +574,39 @@ function CartaoNota({
 
       {nota.tem_pdf && (
         <a
-          href={urlArquivoPublico(token, nota.nota_id)}
+          href={urlArquivoPublico(token, nota.nota_id, acessoArquivos)}
           target="_blank"
           rel="noreferrer"
           className="mt-4 block rounded-full border border-gray-200 bg-white py-2.5 text-center text-sm font-medium text-gray-700 transition-colors hover:bg-gray-50"
         >
           📄 Ver a nota (PDF)
         </a>
+      )}
+
+      {/* Anexos / Ordens de Serviço (Fase 3E): resumo da IA + abrir cada um */}
+      {nota.anexos.length > 0 && (
+        <div className="mt-4 rounded-2xl bg-gray-50 p-4">
+          <p className="text-sm font-semibold text-gray-800">
+            📋 {nota.anexos.some((a) => a.tipo === 'os') ? 'Ordens de Serviço' : 'Anexos'}
+          </p>
+          <ul className="mt-2 space-y-2">
+            {nota.anexos.map((a) => (
+              <li key={a.id} className="rounded-xl bg-white p-3">
+                {a.resumo_ia && (
+                  <p className="text-sm leading-snug text-gray-800">{a.resumo_ia}</p>
+                )}
+                <a
+                  href={urlAnexoPublico(token, nota.nota_id, a.id, acessoArquivos)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className={`${a.resumo_ia ? 'mt-2' : ''} flex min-h-11 items-center justify-center rounded-full border border-gray-200 bg-white px-4 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-50`}
+                >
+                  {a.tipo === 'os' ? '📋 Abrir Ordem de Serviço' : `📎 Abrir ${a.nome}`}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
 
       {/* Ações */}
@@ -597,13 +628,14 @@ function CartaoNota({
               ✅ Autorizar
             </button>
           </div>
-          {/* C1: opção discreta de autorizar deixando uma observação */}
+          {/* C1: autorizar deixando uma ressalva/observação — botão ALARANJADO
+              (distinto de autorizar=verde e recusar=vermelho), mesmo tamanho. */}
           <button
             type="button"
             onClick={() => setEtapa('ressalva')}
-            className="mt-3 w-full py-1 text-center text-sm font-medium text-gray-500 transition-colors hover:text-gray-700 hover:underline"
+            className="mt-3 flex min-h-16 w-full items-center justify-center rounded-full bg-amber-500 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-amber-600"
           >
-            Autorizar com observação
+            📝 Autorizar com ressalva
           </button>
         </>
       )}
@@ -626,7 +658,7 @@ function CartaoNota({
               type="button"
               onClick={() => setEtapa('resumo')}
               disabled={enviando}
-              className="rounded-full py-2 text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100"
+              className="flex min-h-11 items-center justify-center rounded-full text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100"
             >
               Voltar
             </button>
@@ -661,7 +693,7 @@ function CartaoNota({
                   setModoMotivo('escolha')
                   setMotivo('')
                 }}
-                className="rounded-full py-2 text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100"
+                className="flex min-h-11 items-center justify-center rounded-full text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100"
               >
                 Voltar
               </button>
@@ -711,7 +743,7 @@ function CartaoNota({
                     setMotivo('')
                   }}
                   disabled={enviando}
-                  className="rounded-full py-2 text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100"
+                  className="flex min-h-11 items-center justify-center rounded-full text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100"
                 >
                   Voltar
                 </button>
@@ -751,7 +783,7 @@ function CartaoNota({
                   setModoRessalva('escolha')
                   setRessalvaTexto('')
                 }}
-                className="rounded-full py-2 text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100"
+                className="flex min-h-11 items-center justify-center rounded-full text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100"
               >
                 Voltar
               </button>
@@ -801,7 +833,7 @@ function CartaoNota({
                     setRessalvaTexto('')
                   }}
                   disabled={enviando}
-                  className="rounded-full py-2 text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100"
+                  className="flex min-h-11 items-center justify-center rounded-full text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100"
                 >
                   Voltar
                 </button>
@@ -841,11 +873,14 @@ function TecladoNumerico({
 
   return (
     <div tabIndex={0} onKeyDown={aoTeclado} className="mt-5 outline-none">
+      {/* Mostrador: 4 bolinhas (o mínimo do PIN); a 5ª/6ª só aparecem quando
+          o gestor digita esses dígitos. Antes eram SEMPRE 6 — quem tem PIN de
+          4 via 2 bolinhas vazias sobrando e achava que faltava digitar. */}
       <div className="mb-5 flex justify-center gap-3">
-        {Array.from({ length: tamanhoMax }).map((_, i) => (
+        {Array.from({ length: Math.max(4, Math.min(valor.length, tamanhoMax)) }).map((_, i) => (
           <span
             key={i}
-            className={`h-3.5 w-3.5 rounded-full border-2 ${
+            className={`h-3.5 w-3.5 rounded-full border-2 transition-colors ${
               i < valor.length ? 'border-blue-600 bg-blue-600' : 'border-gray-300'
             }`}
           />
@@ -885,7 +920,11 @@ export default function PaginaGestor() {
   const [pendentes, setPendentes] = useState<NotaFila[]>([])
   const [notaLinkId, setNotaLinkId] = useState<string | null>(null)
   const [respondidas, setRespondidas] = useState(0)
-  const [totalFila, setTotalFila] = useState(0)
+  // Qual nota da fila de PENDENTES está em foco. As setas mudam só isto — NÃO
+  // decidem nada; a nota fica pendente até o gestor voltar e autorizar/recusar.
+  const [foco, setFoco] = useState(0)
+  // Passe pra abrir o documento (emitido pela /fila depois do PIN).
+  const [acessoArquivos, setAcessoArquivos] = useState<string | null>(null)
   const [resultado, setResultado] = useState<{
     notaId: string
     tipo: 'autorizada' | 'recusada'
@@ -900,6 +939,7 @@ export default function PaginaGestor() {
         const fila = await entrarFila(token, pinDigitado)
         setGestorNome(fila.gestor_nome)
         setNotaLinkId(fila.nota_link_id)
+        setAcessoArquivos(fila.acesso_arquivos)
         // A nota que veio do link (a mensagem que o gestor recebeu) abre
         // primeiro; as demais mantêm a ordem que já vem do backend.
         const ordenada = [...fila.pendentes]
@@ -909,11 +949,20 @@ export default function PaginaGestor() {
           ordenada.unshift(notaDoLink)
         }
         setPendentes(ordenada)
-        setTotalFila(ordenada.length)
+        setFoco(0)
         setFase('fila')
       } catch (e) {
-        if (e instanceof ApiError && e.status === 401) {
+        if (pinDigitado === undefined) {
+          // Gestor SEM PIN: a fila carrega direto da validação do link, sem
+          // tela de PIN — o erroPin não é renderizado em lugar nenhum e a
+          // fase ficava presa em 'carregando' (spinner eterno). Mostra a tela
+          // de sem conexão, que tem o botão "Tentar de novo".
+          setFase('erro_conexao')
+        } else if (e instanceof ApiError && e.status === 401) {
           setErroPin('PIN incorreto. Confira e tente de novo.')
+          // Limpa o mostrador: sem isso o gestor precisava apagar os 4-6
+          // dígitos um a um com ⌫ antes de tentar de novo
+          setPin('')
         } else {
           setErroPin((e as Error).message)
         }
@@ -974,13 +1023,17 @@ export default function PaginaGestor() {
       setPendentes((atual) => atual.filter((n) => n.nota_id !== resultado.notaId))
       setRespondidas((n) => n + 1)
       setResultado(null)
-    }, 1400)
+      // 2s (era 1,4s): tempo de LER o "✅ Nota autorizada!" antes de a
+      // próxima nota entrar — feedback do público mais velho
+    }, 2000)
     return () => clearTimeout(timer)
   }, [resultado])
 
   function aoAtualizarPlaca(notaId: string, novaPlaca: string) {
     setPendentes((atual) =>
-      atual.map((n) => (n.nota_id === notaId ? { ...n, placa: novaPlaca, placa_ausente: false } : n)),
+      atual.map((n) =>
+        n.nota_id === notaId ? { ...n, placa: novaPlaca, placas: [novaPlaca], placa_ausente: false } : n,
+      ),
     )
   }
 
@@ -1053,7 +1106,7 @@ export default function PaginaGestor() {
             e.preventDefault()
             void abrirFila(pin)
           }}
-          className="animate-fade-in rounded-3xl bg-white p-8 shadow-[0_8px_30px_rgba(0,0,0,0.06)]"
+          className="animate-fade-in card p-8"
         >
           <p className="text-center text-4xl">🔑</p>
           <h2 className="mt-3 text-center text-lg font-semibold text-gray-900">
@@ -1089,15 +1142,42 @@ export default function PaginaGestor() {
     )
   }
 
-  const notaAtual = pendentes[0]
-  const indiceAtual = totalFila - pendentes.length + 1
+  // foco pode ficar "fora" depois que uma nota decidida sai da fila — clampa.
+  const focoSeguro = Math.min(foco, pendentes.length - 1)
+  const notaAtual = pendentes[focoSeguro]
+  const temAnterior = focoSeguro > 0
+  const temProxima = focoSeguro < pendentes.length - 1
+  // As setas só trocam o foco (navegar sem decidir); ficam travadas enquanto o
+  // cartão de resultado da última decisão está na tela.
+  const navegando = !!resultado
 
   return (
     <Moldura>
       <div className="space-y-4">
-        <p className="px-1 text-center text-xs font-medium uppercase tracking-wide text-gray-400">
-          Nota {indiceAtual} de {totalFila}
-        </p>
+        <div className="flex items-center justify-between gap-2 px-1">
+          <button
+            type="button"
+            onClick={() => setFoco(focoSeguro - 1)}
+            disabled={!temAnterior || navegando}
+            aria-label="Nota anterior"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-gray-200 bg-white text-lg text-gray-600 shadow-sm transition-colors hover:bg-gray-50 disabled:opacity-30"
+          >
+            ‹
+          </button>
+          <p className="text-center text-xs font-medium uppercase tracking-wide text-gray-500">
+            Nota {focoSeguro + 1} de {pendentes.length} pendente{pendentes.length > 1 ? 's' : ''}
+            {respondidas > 0 && ` · ${respondidas} respondida${respondidas > 1 ? 's' : ''}`}
+          </p>
+          <button
+            type="button"
+            onClick={() => setFoco(focoSeguro + 1)}
+            disabled={!temProxima || navegando}
+            aria-label="Próxima nota"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-gray-200 bg-white text-lg text-gray-600 shadow-sm transition-colors hover:bg-gray-50 disabled:opacity-30"
+          >
+            ›
+          </button>
+        </div>
         {resultado ? (
           <CartaoResultado resultado={resultado.tipo} />
         ) : (
@@ -1106,6 +1186,7 @@ export default function PaginaGestor() {
             nota={notaAtual}
             token={token!}
             pin={pin}
+            acessoArquivos={acessoArquivos}
             destacada={notaAtual.nota_id === notaLinkId}
             onRespondida={aoResultadoImediato}
             onPlacaAtualizada={aoAtualizarPlaca}

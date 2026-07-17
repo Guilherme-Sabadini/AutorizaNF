@@ -7,13 +7,28 @@ import { analisarPdfFiscal, extrairTextoPdf, type DadosDocumentoAmplo } from '..
 import { normalizarCnpj, normalizarCnpjValido } from '../lib/cnpj';
 import { acharNomeParecido, criarAviso, type ComparacaoCampo } from '../lib/avisos';
 import { anexarPaginaCodigos } from '../lib/estoque-pdf';
-import { extrairPlacaDeTextos, normalizarPlaca } from '../lib/placa';
+import { proximoVencimento } from '../lib/recorrencia';
+import { extrairPlacaDeTextos, normalizarPlaca, normalizarPlacas } from '../lib/placa';
 import { gerarResumoNota } from '../lib/ia-resumo';
-import { extrairNfseTextoComIa } from '../lib/ia-extracao';
+import { gerarResumoOs } from '../lib/ia-os';
+import { montarDanfeNFe } from '../lib/danfe-dados';
+import { gerarPdfDanfe } from '../lib/danfe-pdf';
+import { extrairNfseTextoComIa, arrayBufferParaBase64 } from '../lib/ia-extracao';
 import { buscarRecusaSemelhante } from '../lib/alertas';
 import { calcularSla, type EntradaDecidida, type EntradaPendente } from '../lib/sla';
-import { gerarToken, hashToken, VALIDADE_TOKEN_MS } from '../lib/tokens';
-import { montarLinkWhatsApp, montarLinkWhatsAppLote } from '../lib/notificacao';
+import {
+  gerarToken,
+  hashToken,
+  VALIDADE_TOKEN_MS,
+  normalizarBaseUrl,
+  tokenPaginaAprovador,
+  montarLinkPagina,
+} from '../lib/tokens';
+import { montarLinkWhatsApp, montarLinkWhatsAppLote, montarLinkWhatsAppAviso } from '../lib/notificacao';
+import { resolverDelegacaoVigente, hojeYmd } from '../lib/delegacao';
+import { escolherRegra, podeAutoAprovar, type Regra } from '../lib/regras';
+import { lerConfiguracoes } from '../lib/configuracoes';
+import { lerPaginacao, respostaPaginacao, paginacaoTudoNumaPagina } from '../lib/paginacao';
 
 type Bindings = {
   DB: D1Database;
@@ -62,9 +77,13 @@ type LinhaNota = {
   emitente_cnpj: string | null;
   uf_emitente: string | null;
   valor: number | null;
+  /** Valor bruto em centavos — só NFS-e com retenção (migration 0032); null se não há */
+  valor_bruto: number | null;
   natureza_operacao: string | null;
   data_emissao: string | null;
   arquivo_r2_key: string | null;
+  /** DANFE (documento auxiliar) gerado do XML — migration 0028 */
+  danfe_r2_key: string | null;
   boleto_r2_key: string | null;
   boleto_vencimento: string | null;
   boleto_valor: number | null;
@@ -90,9 +109,120 @@ type LinhaNota = {
   codigos_itens: string | null;
   /** JSON [{descricao, valor}] dos itens (XML) — Etapa B/migration 0006 */
   itens_json: string | null;
+  /** Etiquetas livres (JSON array de strings) — Fase 3B/migration 0020 */
+  tags: string | null;
+  /** Placas do(s) veículo(s) (JSON array) — Fase 3C/migration 0021. `placa`
+   *  (acima) segue sendo a PRIMEIRA, mantida em sincronia. */
+  placas: string | null;
+  /** 1 = nota descartada (fornecedor filtrado) — fora da fila, recuperável (0037) */
+  descartada: number;
   criada_em: string;
   atualizada_em: string;
 };
+
+/** Etiquetas: array de strings limpas, dedupe case-insensitive, máx 20, ≤30
+ *  chars cada, caracteres seguros. Devolve o array normalizado ou erro. */
+function normalizarTags(valor: unknown): { ok: true; tags: string[] } | { ok: false; erro: string } {
+  if (!Array.isArray(valor)) return { ok: false, erro: 'Envie as tags como uma lista.' };
+  const vistas = new Set<string>();
+  const tags: string[] = [];
+  for (const bruto of valor) {
+    if (typeof bruto !== 'string') continue;
+    const t = bruto.trim().replace(/\s+/g, ' ');
+    if (t === '') continue;
+    if (t.length > 30) return { ok: false, erro: 'Cada tag pode ter no máximo 30 caracteres.' };
+    if (!/^[\p{L}\p{N} ._/-]+$/u.test(t)) {
+      return { ok: false, erro: `Tag inválida: "${t}". Use letras, números, espaço, . _ / -` };
+    }
+    const chave = t.toLowerCase();
+    if (vistas.has(chave)) continue;
+    vistas.add(chave);
+    tags.push(t);
+  }
+  if (tags.length > 20) return { ok: false, erro: 'No máximo 20 tags por nota.' };
+  return { ok: true, tags };
+}
+
+/** Lê a coluna tags (JSON) com segurança — array de strings ou []. */
+function lerTags(tagsJson: string | null): string[] {
+  if (!tagsJson) return [];
+  try {
+    const v = JSON.parse(tagsJson);
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Regras ativas (Fase 4), na ordem de avaliação. Nunca lança — se a tabela
+ *  ainda não existir (migration pendente) devolve [] e o fluxo segue sem regra. */
+async function carregarRegrasAtivas(db: D1Database): Promise<Regra[]> {
+  try {
+    const { results } = await db
+      .prepare(
+        `SELECT id, nome, ativa, prioridade,
+                quando_cnpj, quando_categoria, quando_valor_min, quando_valor_max, quando_valor_exato,
+                entao_gestor_id, entao_categoria, entao_vencimento_dias, entao_estoque,
+                entao_auto_aprovar, entao_auto_teto
+         FROM regras WHERE ativa = 1`
+      )
+      .all<Regra>();
+    return results;
+  } catch (erro) {
+    console.error('Falha ao carregar regras (seguindo sem):', erro);
+    return [];
+  }
+}
+
+/** Valida o rateio (Fase 3D): lista de {rotulo, valor_centavos}. Rótulo 1–60
+ *  chars; valor inteiro ≥ 0 (centavos); máx 30 linhas. Devolve normalizado. */
+function normalizarRateio(
+  valor: unknown
+): { ok: true; itens: { rotulo: string; valor_centavos: number }[] } | { ok: false; erro: string } {
+  if (!Array.isArray(valor)) return { ok: false, erro: 'Envie o rateio como uma lista.' };
+  const itens: { rotulo: string; valor_centavos: number }[] = [];
+  for (const bruto of valor) {
+    if (!bruto || typeof bruto !== 'object') continue;
+    const r = bruto as { rotulo?: unknown; valor_centavos?: unknown };
+    const rotulo = typeof r.rotulo === 'string' ? r.rotulo.trim().replace(/\s+/g, ' ') : '';
+    if (rotulo === '') {
+      return { ok: false, erro: 'Cada linha do rateio precisa de um rótulo (veículo/setor).' };
+    }
+    if (rotulo.length > 60) {
+      return { ok: false, erro: 'O rótulo do rateio pode ter até 60 caracteres.' };
+    }
+    const v = r.valor_centavos;
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 0) {
+      return { ok: false, erro: 'Valor do rateio inválido (use centavos, inteiro).' };
+    }
+    itens.push({ rotulo, valor_centavos: v });
+  }
+  if (itens.length > 30) return { ok: false, erro: 'No máximo 30 linhas de rateio.' };
+  return { ok: true, itens };
+}
+
+/** Lê a lista de placas (Fase 3C) da coluna JSON, com fallback pra placa única
+ *  (notas antigas antes do backfill / defensivo). Sempre canônica e sem vazio. */
+function lerPlacas(placasJson: string | null, placaFallback: string | null): string[] {
+  if (placasJson) {
+    try {
+      const v = JSON.parse(placasJson);
+      if (Array.isArray(v)) return normalizarPlacas(v as unknown[] as string[]);
+    } catch {
+      // JSON corrompido: cai no fallback
+    }
+  }
+  return placaFallback ? normalizarPlacas([placaFallback]) : [];
+}
+
+/** Escrita dupla: a lista canônica vira {placa: primeira|null, placasJson}.
+ *  Mantém notas.placa em sincronia com notas.placas (a 1ª). */
+function valoresPlacas(placas: string[]): { placa: string | null; placasJson: string | null } {
+  return {
+    placa: placas[0] ?? null,
+    placasJson: placas.length > 0 ? JSON.stringify(placas) : null,
+  };
+}
 
 // NotaResumo do contrato — campos na ordem e com os nomes combinados
 function paraResumo(nota: LinhaNota) {
@@ -129,38 +259,106 @@ function parseDetalhes(detalhes: string | null): unknown {
 
 // NotaDetalhe do contrato = NotaResumo + campos extras + eventos (mais recente primeiro)
 async function montarNotaDetalhe(db: D1Database, id: string) {
-  const nota = await db
-    .prepare(
-      `SELECT n.*, g.nome AS gestor_nome
-       FROM notas n
-       LEFT JOIN gestores g ON g.id = n.gestor_id
-       WHERE n.id = ?`
-    )
-    .bind(id)
-    .first<LinhaNota>();
+  // PERFORMANCE: o banco D1 fica nos EUA e CADA consulta é uma viagem de rede
+  // (~120ms pra quem está no Brasil). Estas 7 leituras são independentes (só
+  // precisam do id da nota), então vão TODAS numa viagem só via db.batch(), em
+  // vez de 7 idas em fila (que somavam ~1s só pra abrir uma nota). A consulta do
+  // fornecedor depende do CNPJ da nota, então vem logo depois (2ª e última viagem).
+  const [notaRes, eventosRes, tokenRes, guiasRes, comentariosRes, rateioRes, anexosRes] =
+    await db.batch([
+      db
+        .prepare(
+          `SELECT n.*, g.nome AS gestor_nome
+           FROM notas n
+           LEFT JOIN gestores g ON g.id = n.gestor_id
+           WHERE n.id = ?`
+        )
+        .bind(id),
+      db
+        .prepare(
+          `SELECT id, tipo_evento, detalhes, criado_em
+           FROM eventos_auditoria
+           WHERE nota_id = ?
+           ORDER BY criado_em DESC, rowid DESC`
+        )
+        .bind(id),
+      db
+        .prepare(
+          `SELECT id, status, expira_em, criado_em
+           FROM tokens WHERE nota_id = ?
+           ORDER BY criado_em DESC, rowid DESC LIMIT 1`
+        )
+        .bind(id),
+      db
+        .prepare(
+          `SELECT g.id, g.numero, g.status, g.vencimento, g.valor_total, g.criado_em
+           FROM guia_notas gn
+           JOIN guias_pagamento g ON g.id = gn.guia_id
+           WHERE gn.nota_id = ?
+           ORDER BY g.criado_em DESC`
+        )
+        .bind(id),
+      db
+        .prepare(
+          `SELECT id, texto, criado_em FROM nota_comentarios WHERE nota_id = ? ORDER BY criado_em, rowid`
+        )
+        .bind(id),
+      db
+        .prepare(
+          `SELECT id, rotulo, valor_centavos FROM nota_rateio WHERE nota_id = ? ORDER BY criado_em, rowid`
+        )
+        .bind(id),
+      db
+        .prepare(
+          `SELECT id, tipo, nome, content_type, tamanho, resumo_ia, criado_em
+           FROM nota_anexos WHERE nota_id = ? ORDER BY criado_em, rowid`
+        )
+        .bind(id),
+    ]);
+
+  const nota = (notaRes.results[0] as LinhaNota | undefined) ?? null;
   if (!nota) return null;
 
-  const { results: eventos } = await db
-    .prepare(
-      `SELECT id, tipo_evento, detalhes, criado_em
-       FROM eventos_auditoria
-       WHERE nota_id = ?
-       ORDER BY criado_em DESC, rowid DESC`
-    )
-    .bind(id)
-    .all<{ id: string; tipo_evento: string; detalhes: string | null; criado_em: string }>();
+  const eventos = eventosRes.results as {
+    id: string;
+    tipo_evento: string;
+    detalhes: string | null;
+    criado_em: string;
+  }[];
+  const ultimoToken =
+    (tokenRes.results[0] as
+      | { id: string; status: string; expira_em: string; criado_em: string }
+      | undefined) ?? null;
+  const guias = guiasRes.results as {
+    id: string;
+    numero: string;
+    status: string;
+    vencimento: string;
+    valor_total: number;
+    criado_em: string;
+  }[];
+  const comentarios = comentariosRes.results as {
+    id: string;
+    texto: string;
+    criado_em: string;
+  }[];
+  const rateio = rateioRes.results as {
+    id: string;
+    rotulo: string;
+    valor_centavos: number;
+  }[];
+  const anexos = anexosRes.results as {
+    id: string;
+    tipo: string;
+    nome: string;
+    content_type: string | null;
+    tamanho: number;
+    resumo_ia: string | null;
+    criado_em: string;
+  }[];
 
-  // Último token da nota — pro painel mostrar se o link está ativo/expirado.
-  // Expiração preguiçosa: se o prazo passou e ainda consta 'ativo', corrige aqui.
-  const ultimoToken = await db
-    .prepare(
-      `SELECT id, status, expira_em, criado_em
-       FROM tokens WHERE nota_id = ?
-       ORDER BY criado_em DESC, rowid DESC LIMIT 1`
-    )
-    .bind(id)
-    .first<{ id: string; status: string; expira_em: string; criado_em: string }>();
-
+  // Expiração preguiçosa do link: se o prazo passou e ainda consta 'ativo',
+  // corrige aqui (raro — só quando um link acabou de vencer).
   let link: { status: string; expira_em: string; criado_em: string } | null = null;
   if (ultimoToken) {
     let statusLink = ultimoToken.status;
@@ -178,32 +376,36 @@ async function montarNotaDetalhe(db: D1Database, id: string) {
     };
   }
 
-  // Guias de pagamento que incluem esta nota (Etapa 2) — mais recente primeiro
-  const { results: guias } = await db
-    .prepare(
-      `SELECT g.id, g.numero, g.status, g.vencimento, g.valor_total, g.criado_em
-       FROM guia_notas gn
-       JOIN guias_pagamento g ON g.id = gn.guia_id
-       WHERE gn.nota_id = ?
-       ORDER BY g.criado_em DESC`
-    )
-    .bind(id)
-    .all<{
-      id: string;
-      numero: string;
-      status: string;
-      vencimento: string;
-      valor_total: number;
-      criado_em: string;
-    }>();
+  // Fornecedor cadastrado com este CNPJ (Fase 2) — pro nome do emitente virar
+  // link pro detalhe do fornecedor. Null quando o CNPJ não tem cadastro.
+  const cnpjEmit = normalizarCnpj(nota.emitente_cnpj);
+  const fornecedor = cnpjEmit
+    ? await db
+        .prepare('SELECT id, placa_dispensada FROM fornecedores WHERE cnpj = ?')
+        .bind(cnpjEmit)
+        .first<{ id: string; placa_dispensada: number }>()
+    : null;
 
   return {
+    fornecedor_id: fornecedor?.id ?? null,
+    // Item 3: o fornecedor dispensa placa? (pro admin ver "placa não obrigatória"
+    // no lugar de "⚠ sem placa"). null quando o CNPJ não tem cadastro.
+    fornecedor_placa_dispensada: fornecedor ? fornecedor.placa_dispensada === 1 : false,
     link,
     guias,
+    comentarios,
+    rateio,
+    anexos,
+    tags: lerTags(nota.tags),
+    placas: lerPlacas(nota.placas, nota.placa),
     ...paraResumo(nota),
+    // Valor bruto (só quando há retenção) — conferência do admin. O gestor NÃO
+    // recebe isto; a fila pública só expõe o `valor` (líquido).
+    valor_bruto: nota.valor_bruto,
     chave_acesso: nota.chave_acesso,
     natureza_operacao: nota.natureza_operacao,
     arquivo_r2_key: nota.arquivo_r2_key,
+    danfe_r2_key: nota.danfe_r2_key,
     boleto_r2_key: nota.boleto_r2_key,
     boleto_valor: nota.boleto_valor,
     motivo_recusa: nota.motivo_recusa,
@@ -219,6 +421,8 @@ async function montarNotaDetalhe(db: D1Database, id: string) {
     placa_origem: nota.placa_origem,
     // Etapa 5: flag de estoque + códigos preenchidos pelo gestor (JSON parseado)
     estoque: nota.estoque === 1,
+    // Descarte (0037): true = arquivada (fornecedor filtrado) — mostra "recuperar"
+    descartada: nota.descartada === 1,
     codigos_itens: parseDetalhes(nota.codigos_itens),
     // Itens da nota (pro admin ver os códigos lado a lado com as descrições)
     itens: parseDetalhes(nota.itens_json) ?? [],
@@ -233,7 +437,7 @@ async function montarNotaDetalhe(db: D1Database, id: string) {
 }
 
 // Sugere o gestor ativo cujo array de UFs contém a UF do emitente
-async function sugerirGestor(db: D1Database, uf: string | null): Promise<string | null> {
+export async function sugerirGestor(db: D1Database, uf: string | null): Promise<string | null> {
   if (!uf) return null;
   const { results } = await db
     .prepare('SELECT id, ufs FROM gestores WHERE ativo = 1')
@@ -251,7 +455,7 @@ async function sugerirGestor(db: D1Database, uf: string | null): Promise<string 
 
 // Sugere o destinatário aprendido no histórico de fornecedores (por CNPJ).
 // Tem prioridade sobre a regra de UF. Só devolve se o destinatário está ativo.
-async function sugerirPorFornecedor(db: D1Database, cnpj: string | null): Promise<string | null> {
+export async function sugerirPorFornecedor(db: D1Database, cnpj: string | null): Promise<string | null> {
   const limpo = normalizarCnpj(cnpj);
   if (!limpo) return null;
   const linha = await db
@@ -266,24 +470,73 @@ async function sugerirPorFornecedor(db: D1Database, cnpj: string | null): Promis
   return linha?.destinatario_id ?? null;
 }
 
+// ---- Política do fornecedor (Fase 1, migration 0016) ----
+// O perfil do fornecedor guia a análise/cadastro: categoria padrão classifica
+// a nota sozinha, o prazo pré-preenche o vencimento, placa_dispensada tira a
+// nota da regra do placa_ausente (padrão é exigir) e estado 'bloqueado' avisa.
+
+type PoliticaFornecedor = {
+  nome: string | null;
+  apelido: string | null;
+  estado: 'ativo' | 'inativo' | 'bloqueado';
+  categoria_padrao: string | null;
+  prazo_pagamento_dias: number | null;
+  forma_pagamento: string | null;
+  placa_dispensada: number;
+  resumo_padrao: string | null;
+  rota_estoque: number;
+  descartar_importacao: number;
+};
+
+export async function politicaDoFornecedor(
+  db: D1Database,
+  cnpj: string | null
+): Promise<PoliticaFornecedor | null> {
+  const limpo = normalizarCnpj(cnpj);
+  if (!limpo) return null;
+  return db
+    .prepare(
+      `SELECT nome, apelido, estado, categoria_padrao, prazo_pagamento_dias,
+              forma_pagamento, placa_dispensada, resumo_padrao, rota_estoque,
+              descartar_importacao
+       FROM fornecedores WHERE cnpj = ?`
+    )
+    .bind(limpo)
+    .first<PoliticaFornecedor>();
+}
+
+/** "2026-06-15" + 28 dias -> "2026-07-13" (UTC puro, sem fuso). */
+function somarDias(dataIso: string, dias: number): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dataIso)) return null;
+  const base = Date.parse(`${dataIso}T00:00:00Z`);
+  if (Number.isNaN(base)) return null;
+  return new Date(base + dias * 86_400_000).toISOString().slice(0, 10);
+}
+
 // "Aprende": memoriza (upsert por CNPJ) qual destinatário foi escolhido pra
 // aquele fornecedor, pra sugerir sozinho nas próximas notas dele.
-async function memorizarFornecedor(
+export async function memorizarFornecedor(
   db: D1Database,
   cnpj: string | null,
   nome: string | null,
-  destinatarioId: string
+  destinatarioId: string | null
 ): Promise<void> {
   const limpo = normalizarCnpj(cnpj);
   if (!limpo) return;
   const agora = new Date().toISOString();
+  // O destinatário padrão só é APRENDIDO na primeira vez (fornecedor sem
+  // padrão). Antes, todo cadastro sobrescrevia — aí mandar UMA nota pontual
+  // pra outro aprovador reprogramava o padrão do fornecedor sem querer
+  // (pedido do Guilherme 09/07: nota periódica de outro gestor não pode
+  // bagunçar o padrão). Mudar o padrão de verdade é explícito: tela do
+  // fornecedor (aba Padrões) ou a coluna Destinatário na lista.
   await db
     .prepare(
       `INSERT INTO fornecedores (id, cnpj, nome, destinatario_id, criado_em, atualizado_em)
        VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT(cnpj) DO UPDATE SET
          nome = COALESCE(fornecedores.nome, excluded.nome),
-         destinatario_id = excluded.destinatario_id,
+         destinatario_id = COALESCE(fornecedores.destinatario_id, excluded.destinatario_id),
          atualizado_em = excluded.atualizado_em`
     )
     .bind(crypto.randomUUID(), limpo, nome, destinatarioId, agora, agora)
@@ -293,7 +546,7 @@ async function memorizarFornecedor(
 // ---- Enriquecimento em background (Etapa A: resumo de IA + placa) ----
 
 /** SHA-256 dos bytes em hex minúsculo — sempre calculado NO SERVIDOR. */
-async function sha256Hex(bytes: ArrayBuffer): Promise<string> {
+export async function sha256Hex(bytes: ArrayBuffer): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', bytes);
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
@@ -396,7 +649,7 @@ async function medianaDoFornecedor(
 }
 
 // Contexto que o cadastro entrega pro enriquecimento (roda DEPOIS da resposta)
-type ContextoEnriquecimento = {
+export type ContextoEnriquecimento = {
   tipo: 'nfe' | 'cte' | 'nfse';
   emitenteNome: string;
   emitenteCnpj: string | null;
@@ -413,6 +666,30 @@ type ContextoEnriquecimento = {
 };
 
 /**
+ * Gera o DANFE (documento auxiliar) a partir do XML de uma NF-e, guarda no R2
+ * (danfe/{ano}/{id}.pdf) e grava a chave em notas.danfe_r2_key. Reusado pelo
+ * cadastro (background) e pelo botão "gerar DANFE" das notas antigas. Devolve
+ * a chave gravada, ou null quando o XML não é NF-e (ex.: CT-e — DACTE fica
+ * pra depois). Nunca lança pro chamador tratar em background sem quebrar nada.
+ */
+async function gerarEGuardarDanfe(
+  env: Bindings,
+  notaId: string,
+  xmlTexto: string
+): Promise<string | null> {
+  const dados = montarDanfeNFe(xmlTexto);
+  if (!dados) return null;
+  const bytes = await gerarPdfDanfe(dados, { geradoEm: new Date().toISOString() });
+  const ano = (dados.dataEmissao ?? new Date().toISOString()).slice(0, 4);
+  const chave = `danfe/${ano}/${notaId}.pdf`;
+  await env.STORAGE.put(chave, bytes, { httpMetadata: { contentType: 'application/pdf' } });
+  await env.DB.prepare('UPDATE notas SET danfe_r2_key = ?, atualizada_em = ? WHERE id = ?')
+    .bind(chave, new Date().toISOString(), notaId)
+    .run();
+  return chave;
+}
+
+/**
  * Roda em background via ctx.waitUntil DEPOIS da resposta do cadastro:
  * 1) NFS-e: extrai o texto do PDF e tenta a placa por regex;
  * 2) gera o resumo de IA (com mediana histórica quando há 3+ notas decididas)
@@ -421,7 +698,7 @@ type ContextoEnriquecimento = {
  *    sobrescrever uma edição manual feita nesse meio-tempo.
  * Falha aqui NUNCA afeta a nota — só loga.
  */
-async function enriquecerNotaEmBackground(
+export async function enriquecerNotaEmBackground(
   env: Bindings,
   notaId: string,
   ctx: ContextoEnriquecimento
@@ -466,10 +743,10 @@ async function enriquecerNotaEmBackground(
 
     if (placa && placaOrigem) {
       await env.DB.prepare(
-        `UPDATE notas SET placa = ?, placa_origem = ?, placa_ausente = 0, atualizada_em = ?
+        `UPDATE notas SET placa = ?, placas = ?, placa_origem = ?, placa_ausente = 0, atualizada_em = ?
          WHERE id = ? AND placa IS NULL`
       )
-        .bind(placa, placaOrigem, new Date().toISOString(), notaId)
+        .bind(placa, JSON.stringify([placa]), placaOrigem, new Date().toISOString(), notaId)
         .run();
     }
   } catch (erro) {
@@ -498,7 +775,7 @@ type NotaExistenteResumo = {
 const CAMPOS_NOTA_EXISTENTE = `n.id, n.numero, n.serie, n.emitente_nome, n.valor, n.status,
        n.respondida_em, n.criada_em, g.nome AS gestor_nome`;
 
-async function buscarDuplicata(
+export async function buscarDuplicata(
   db: D1Database,
   params: {
     chaveAcesso?: string | null;
@@ -551,7 +828,7 @@ type PossivelFilial = {
   destinatario_id: string | null;
 };
 
-async function buscarPossivelFilial(
+export async function buscarPossivelFilial(
   db: D1Database,
   cnpjCompleto: string | null
 ): Promise<PossivelFilial | null> {
@@ -635,10 +912,34 @@ async function gerarAvisosCadastro(
     emitenteNome: string;
     cnpjJaExistia: boolean;
     possivelFilial: PossivelFilial | null;
+    /** Nome/apelido do fornecedor quando o estado é 'bloqueado' (Fase 1) */
+    fornecedorBloqueado: string | null;
   }
 ): Promise<void> {
   const { emitenteCnpj, emitenteNome, possivelFilial } = info;
   if (!emitenteCnpj) return;
+
+  // 0) Fornecedor BLOQUEADO (Fase 1): nota cadastrada mesmo assim (não é
+  // bloqueio de fluxo — é aviso alto), mas a Central registra na hora.
+  if (info.fornecedorBloqueado !== null) {
+    await criarAviso(env.DB, {
+      tipo: 'fornecedor_bloqueado',
+      severidade: 'atencao',
+      titulo: `Nota de fornecedor BLOQUEADO — ${info.fornecedorBloqueado}`,
+      descricao: `Uma nota de ${emitenteNome} (${fmtCnpjAviso(emitenteCnpj)}) foi cadastrada, mas este fornecedor está marcado como BLOQUEADO no cadastro. Confira antes de enviar pra aprovação.`,
+      chave: `fornecedor_bloqueado:${info.notaId}`,
+      payload: {
+        nota_id: info.notaId,
+        rotulo_a: 'Nota cadastrada',
+        rotulo_b: 'Cadastro do fornecedor',
+        comparacao: [
+          { campo: 'Emitente', a: emitenteNome, b: info.fornecedorBloqueado },
+          { campo: 'CNPJ', a: fmtCnpjAviso(emitenteCnpj), b: fmtCnpjAviso(emitenteCnpj) },
+          { campo: 'Estado do cadastro', a: null, b: 'bloqueado' },
+        ],
+      },
+    });
+  }
 
   // 1) Possível filial: CNPJ novo, raiz já conhecida (vale pra XML e manual)
   if (possivelFilial) {
@@ -775,8 +1076,10 @@ notasRouter.post('/analisar', async (c) => {
         emitente_cnpj: viaIa.emitente_cnpj,
         uf_emitente: viaIa.uf_emitente,
         valor: Math.round(viaIa.valor * 100),
+        valor_bruto: viaIa.valor_bruto !== null ? Math.round(viaIa.valor_bruto * 100) : null,
         natureza_operacao: null,
         data_emissao: viaIa.data_emissao,
+        vencimento: viaIa.vencimento,
       };
       avisos = avisosIa;
       placa = extrairPlacaDeTextos([textoXml]) ?? viaIa.placa;
@@ -820,7 +1123,7 @@ notasRouter.post('/analisar', async (c) => {
   // o de outra unidade do mesmo grupo (mesma raiz de CNPJ); por fim a regra
   // de UF (gestores de manutenção).
   let gestorSugeridoId = await sugerirPorFornecedor(c.env.DB, dados.emitente_cnpj);
-  let origemSugestao: 'fornecedor' | 'filial' | 'uf' | null = gestorSugeridoId
+  let origemSugestao: 'fornecedor' | 'filial' | 'uf' | 'regra' | null = gestorSugeridoId
     ? 'fornecedor'
     : null;
   if (!gestorSugeridoId && possivelFilial?.destinatario_id) {
@@ -851,6 +1154,92 @@ notasRouter.post('/analisar', async (c) => {
     numero: dados.numero,
   });
 
+  // Política do fornecedor (Fase 1): categoria padrão pré-classifica; o
+  // vencimento sugerido vem (1) EXPLÍCITO do documento (dup da NF-e ou
+  // vencimento escrito na NFS-e), senão (2) da condição de pagamento do
+  // fornecedor (emissão + prazo). Sem nada disso, fica manual — nunca inventa.
+  const politica = await politicaDoFornecedor(c.env.DB, dados.emitente_cnpj);
+  let categoriaSugerida = politica?.categoria_padrao ?? null;
+  let vencimentoSugerido: string | null = dados.vencimento ?? null;
+  let vencimentoOrigem: 'documento' | 'fornecedor' | 'regra' | null = vencimentoSugerido
+    ? 'documento'
+    : null;
+  if (!vencimentoSugerido && politica?.prazo_pagamento_dias && dados.data_emissao) {
+    vencimentoSugerido = somarDias(
+      dados.data_emissao.slice(0, 10),
+      politica.prazo_pagamento_dias
+    );
+    if (vencimentoSugerido) vencimentoOrigem = 'fornecedor';
+  }
+  const fornecedorBloqueado =
+    politica?.estado === 'bloqueado'
+      ? { nome: politica.apelido ?? politica.nome, estado: 'bloqueado' as const }
+      : null;
+  // A placa só é "esperada" em nota de manutenção (veículo/oficina). Avisa que
+  // faltou SÓ quando o destinatário sugerido é de manutenção E o fornecedor
+  // não está dispensado (item 3 — "placa não obrigatória"). Fornecedor sem
+  // veículo (energia, aluguel) e fornecedor dispensado NÃO geram esse aviso.
+  if (!placa && politica?.placa_dispensada !== 1 && gestorSugeridoId) {
+    const g = await c.env.DB.prepare('SELECT tipo FROM gestores WHERE id = ?')
+      .bind(gestorSugeridoId)
+      .first<{ tipo: string }>();
+    if (g?.tipo === 'manutencao') {
+      avisos.push('Falta a placa do veículo — nenhuma foi encontrada no documento');
+    }
+  }
+
+  // Motor de regras (Fase 4): a primeira regra ativa que casa vira SUGESTÃO no
+  // preview — aprovador da regra vence fornecedor/UF; categoria da regra vence
+  // a padrão do fornecedor; vencimento: documento > regra > prazo do fornecedor.
+  const regraCasada = escolherRegra(await carregarRegrasAtivas(c.env.DB), {
+    cnpj14: normalizarCnpj(dados.emitente_cnpj),
+    categoria: categoriaSugerida,
+    valor: dados.valor,
+  });
+  let regraAplicada: { id: string; nome: string; auto_aprovavel: boolean } | null = null;
+  if (regraCasada) {
+    if (regraCasada.entao_gestor_id) {
+      // Gestor pode ter sido desativado DEPOIS da criação da regra — só sugere ativo
+      const gestorRegraAtivo = await c.env.DB.prepare(
+        'SELECT id FROM gestores WHERE id = ? AND ativo = 1'
+      )
+        .bind(regraCasada.entao_gestor_id)
+        .first();
+      if (gestorRegraAtivo) {
+        gestorSugeridoId = regraCasada.entao_gestor_id;
+        origemSugestao = 'regra';
+      }
+    }
+    if (regraCasada.entao_categoria) {
+      categoriaSugerida = regraCasada.entao_categoria;
+    }
+    if (
+      vencimentoOrigem !== 'documento' &&
+      regraCasada.entao_vencimento_dias !== null &&
+      dados.data_emissao
+    ) {
+      const v = somarDias(dados.data_emissao.slice(0, 10), regraCasada.entao_vencimento_dias);
+      if (v) {
+        vencimentoSugerido = v;
+        vencimentoOrigem = 'regra';
+      }
+    }
+    // "auto_aprovavel" mostra o que VAI acontecer no cadastro: exige o teto da
+    // regra E o kill switch global ligado E nenhuma exceção de negócio
+    // (bloqueado/inativo/recusa parecida — mesmos freios do POST)
+    const cfg = await lerConfiguracoes(c.env.DB);
+    regraAplicada = {
+      id: regraCasada.id,
+      nome: regraCasada.nome,
+      auto_aprovavel:
+        cfg.auto_aprovacao_ativa &&
+        podeAutoAprovar(regraCasada, dados.valor) &&
+        !fornecedorBloqueado &&
+        politica?.estado !== 'inativo' &&
+        !alertaRecusa,
+    };
+  }
+
   return c.json({
     ok: true,
     dados,
@@ -863,6 +1252,17 @@ notasRouter.post('/analisar', async (c) => {
     placa,
     origem,
     alerta_recusa: alertaRecusa,
+    categoria_sugerida: categoriaSugerida,
+    vencimento_sugerido: vencimentoSugerido,
+    vencimento_origem: vencimentoOrigem,
+    fornecedor_bloqueado: fornecedorBloqueado,
+    regra_aplicada: regraAplicada,
+    // Item 3: fornecedor marcado "placa não obrigatória" — o preview/lote não
+    // mostra "⚠ sem placa" mesmo em destino de manutenção.
+    fornecedor_placa_dispensada: politica?.placa_dispensada === 1,
+    // Rota de estoque (0036): fornecedor cujo aprovador padrão é o Estoque — a
+    // nota vai pra fila do estoque (não pro gestor). O preview/lote avisa.
+    fornecedor_rota_estoque: politica?.rota_estoque === 1,
   });
 });
 
@@ -925,19 +1325,27 @@ notasRouter.post('/', async (c) => {
     return c.json({ ok: false, erro: "Tipo de nota inválido — use 'nfe', 'cte' ou 'nfse'." }, 400);
   }
 
+  // Rota de estoque por NOTA (0036): quando marcada, a nota vai pra fila do
+  // estoque (não pro gestor) — aí o gestor_id é OPCIONAL. Fora disso, gestor é
+  // obrigatório, como sempre foi.
+  const querRotaEstoque = dadosJson.rota_estoque === true;
+
   const gestorIdBruto = dadosJson.gestor_id;
-  if (typeof gestorIdBruto !== 'string' || gestorIdBruto.trim() === '') {
+  let gestorId: string | null = null;
+  let gestor: { id: string; tipo: string } | null = null;
+  if (typeof gestorIdBruto === 'string' && gestorIdBruto.trim() !== '') {
+    gestorId = gestorIdBruto.trim();
+    gestor = await c.env.DB.prepare('SELECT id, tipo FROM gestores WHERE id = ?')
+      .bind(gestorId)
+      .first<{ id: string; tipo: string }>();
+    if (!gestor) {
+      return c.json({ ok: false, erro: 'Gestor não encontrado.' }, 400);
+    }
+  } else if (!querRotaEstoque) {
     return c.json({ ok: false, erro: 'Informe o gestor responsável (gestor_id).' }, 400);
   }
-  const gestorId = gestorIdBruto.trim();
-  const gestor = await c.env.DB.prepare('SELECT id, tipo FROM gestores WHERE id = ?')
-    .bind(gestorId)
-    .first<{ id: string; tipo: string }>();
-  if (!gestor) {
-    return c.json({ ok: false, erro: 'Gestor não encontrado.' }, 400);
-  }
   // Nota de manutenção (Norte/Sul) sem placa ganha o aviso "falta a placa"
-  const gestorEhManutencao = gestor.tipo === 'manutencao';
+  const gestorEhManutencao = gestor?.tipo === 'manutencao';
 
   // --- metadados do boleto (opcionais) ---
   let boletoVencimento: string | null = null;
@@ -968,12 +1376,31 @@ notasRouter.post('/', async (c) => {
     boletoValor = boletoValorBruto;
   }
 
-  // --- conta recorrente (opcional): recorrente + periodicidade + categoria ---
+  // --- categoria (opcional): validada contra a lista EDITÁVEL da tabela
+  // `categorias` (Fase 1 — antes era uma lista fixa no código). Grava o nome
+  // canônico da tabela. Se não vier e o fornecedor tiver categoria padrão,
+  // ela entra sozinha mais abaixo (depois de resolver o CNPJ do emitente). ---
+  let categoria: string | null = null;
+  const catBruta = dadosJson.categoria;
+  if (typeof catBruta === 'string' && catBruta.trim() !== '') {
+    const cat = await c.env.DB.prepare('SELECT nome FROM categorias WHERE nome = ? COLLATE NOCASE')
+      .bind(catBruta.trim().toLowerCase())
+      .first<{ nome: string }>();
+    if (!cat) {
+      return c.json(
+        { ok: false, erro: `Categoria "${catBruta.trim()}" não está cadastrada — crie em Configurações ou escolha uma da lista.` },
+        400
+      );
+    }
+    categoria = cat.nome;
+  } else if (catBruta !== undefined && catBruta !== null && catBruta !== '') {
+    return c.json({ ok: false, erro: 'Categoria inválida — envie o nome da categoria.' }, 400);
+  }
+
+  // --- conta recorrente (opcional): recorrente + periodicidade ---
   const RECORRENCIAS = ['mensal', 'bimestral', 'trimestral', 'semestral', 'anual'];
-  const CATEGORIAS = ['energia', 'aluguel', 'seguro', 'gnre', 'outros'];
   const recorrente = dadosJson.recorrente === true ? 1 : 0;
   let recorrencia: string | null = null;
-  let categoria: string | null = null;
   if (recorrente === 1) {
     const rec = dadosJson.recorrencia;
     if (typeof rec !== 'string' || !RECORRENCIAS.includes(rec)) {
@@ -983,25 +1410,12 @@ notasRouter.post('/', async (c) => {
       );
     }
     recorrencia = rec;
-    const cat = dadosJson.categoria;
-    if (typeof cat === 'string' && CATEGORIAS.includes(cat)) {
-      categoria = cat;
-    } else if (cat !== undefined && cat !== null && cat !== '') {
-      return c.json(
-        { ok: false, erro: 'Categoria inválida — use energia, aluguel, seguro, gnre ou outros.' },
-        400
-      );
-    }
     if (!boletoVencimento) {
       return c.json(
         { ok: false, erro: 'Conta recorrente precisa do vencimento do boleto pra gerar os lembretes.' },
         400
       );
     }
-  } else {
-    // categoria pode ser informada mesmo sem recorrência (só pra classificar)
-    const cat = dadosJson.categoria;
-    if (typeof cat === 'string' && CATEGORIAS.includes(cat)) categoria = cat;
   }
 
   // --- bytes originais: lidos UMA vez e reusados em parse, hash, R2 e IA ---
@@ -1016,6 +1430,9 @@ notasRouter.post('/', async (c) => {
   let emitenteCnpj: string | null = null;
   let ufEmitente: string | null = null;
   let valor: number;
+  // Valor BRUTO (só NFS-e com retenção): fica != null quando é MAIOR que o
+  // líquido (`valor`). NULL = sem retenção / NF-e/CT-e. O gestor nunca vê isto.
+  let valorBrutoNota: number | null = null;
   let naturezaOperacao: string | null = null;
   let dataEmissao: string | null = null;
   // Matéria-prima da placa e do resumo de IA (Etapa A), conforme a origem
@@ -1025,11 +1442,17 @@ notasRouter.post('/', async (c) => {
   let itens: ItemNota[] = [];
   let infoComplementar: string | null = null;
   let textoDocumento: string | null = null;
+  // XML cru da NF-e (só quando o arquivo é XML) — pra gerar o DANFE em background
+  let xmlParaDanfe: string | null = null;
   // Como o documento foi lido (vai pra auditoria no evento de upload)
   let origemLeitura: 'xml' | 'texto' | 'ocr_ia' | 'manual' = 'manual';
   // Placa já resolvida pela análise em cache (PDF) — regex > IA
   let placaCacheada: string | null = null;
   let placaOrigemCacheada: 'regex' | 'ia' | null = null;
+  // Vencimento EXPLÍCITO do documento (Fase 1): dup da NF-e (XML) ou escrito
+  // na NFS-e (via cache da análise) — preenche o boleto_vencimento se o admin
+  // não informou um. Nunca calculado aqui.
+  let vencimentoDocumento: string | null = null;
 
   if (tipoInformado === 'nfe' || tipoInformado === 'cte') {
     // NF-e/CT-e: o servidor RE-PARSEIA o arquivo (XML ou PDF/DANFE) e usa os
@@ -1038,7 +1461,8 @@ notasRouter.post('/', async (c) => {
     // (o PDF é melhor esforço; o XML nunca precisa desse ajuste).
     let dados: DadosDocumentoFiscal | DadosDocumentoAmplo;
     if (ehXml(arquivo)) {
-      const resultado = parseDocumentoFiscal(new TextDecoder().decode(bytesArquivo));
+      const xmlTexto = new TextDecoder().decode(bytesArquivo);
+      const resultado = parseDocumentoFiscal(xmlTexto);
       if (!resultado.ok) {
         return c.json({ ok: false, erro: resultado.erro }, 400);
       }
@@ -1046,7 +1470,9 @@ notasRouter.post('/', async (c) => {
       itensDescricoes = resultado.dados.itens_descricoes;
       itens = resultado.dados.itens;
       infoComplementar = resultado.dados.info_complementar;
+      vencimentoDocumento = resultado.dados.vencimento;
       origemLeitura = 'xml';
+      xmlParaDanfe = xmlTexto; // NF-e: vira DANFE em background (CT-e é ignorado pelo montarDanfeNFe)
     } else if (ehPdf(arquivo)) {
       // Reaproveita a análise do preview via cache por SHA-256 (mesma função
       // do /analisar) — sem 2ª chamada de IA e sem confiar no navegador.
@@ -1112,14 +1538,28 @@ notasRouter.post('/', async (c) => {
     }
     emitenteNome = nomeBruto.trim();
 
-    const valorBruto = dadosJson.valor;
-    if (typeof valorBruto !== 'number' || !Number.isInteger(valorBruto) || valorBruto <= 0) {
+    const valorLiquidoInformado = dadosJson.valor;
+    if (typeof valorLiquidoInformado !== 'number' || !Number.isInteger(valorLiquidoInformado) || valorLiquidoInformado <= 0) {
       return c.json(
-        { ok: false, erro: 'Para NFS-e, informe o valor em centavos (número inteiro).' },
+        { ok: false, erro: 'Para NFS-e, informe o valor (líquido) em centavos (número inteiro).' },
         400
       );
     }
-    valor = valorBruto;
+    valor = valorLiquidoInformado;
+
+    // Valor BRUTO (opcional): só vale se for inteiro em centavos e MAIOR que o
+    // líquido (aí há retenção). Igual ou menor → ignora (sem retenção). O admin
+    // confere/edita na tela; nunca é calculado nem confia cegamente.
+    const brutoInformado = dadosJson.valor_bruto;
+    if (brutoInformado !== undefined && brutoInformado !== null) {
+      if (typeof brutoInformado !== 'number' || !Number.isInteger(brutoInformado) || brutoInformado <= 0) {
+        return c.json(
+          { ok: false, erro: 'Valor bruto inválido — informe em centavos (número inteiro).' },
+          400
+        );
+      }
+      valorBrutoNota = brutoInformado > valor ? brutoInformado : null;
+    }
 
     // CNPJ do prestador: normaliza (sem pontuação) e valida o dígito
     // verificador — era aqui que entrava CNPJ pontuado no banco, quebrando o
@@ -1168,6 +1608,51 @@ notasRouter.post('/', async (c) => {
     }
   }
 
+  // --- política do fornecedor (Fase 1): categoria padrão classifica sozinha,
+  // vencimento explícito do documento preenche o boleto, placa obrigatória
+  // entra na regra do placa_ausente e estado bloqueado vira aviso na Central ---
+  // Categoria explícita = o admin escolheu no formulário (a regra não sobrepõe)
+  const categoriaExplicita = categoria !== null;
+  const politica = await politicaDoFornecedor(c.env.DB, emitenteCnpj);
+  if (!categoria && politica?.categoria_padrao) {
+    categoria = politica.categoria_padrao;
+  }
+  if (!boletoVencimento && vencimentoDocumento) {
+    boletoVencimento = vencimentoDocumento;
+  }
+
+  // --- motor de regras (Fase 4): reavaliado AQUI no servidor (não confia no
+  // preview do navegador). A primeira regra ativa que casa aplica as ações
+  // não-conflitantes: categoria (se o admin não escolheu), vencimento
+  // (documento > regra > prazo do fornecedor — o dVenc já entrou acima),
+  // estoque (só LIGA) e, mais adiante, a AUTO-aprovação com os freios. O
+  // aprovador da regra NÃO sobrepõe aqui: o gestor_id do corpo já veio do
+  // preview (que reflete a regra) ou de escolha explícita do admin. ---
+  const regraNota = escolherRegra(await carregarRegrasAtivas(c.env.DB), {
+    cnpj14: normalizarCnpj(emitenteCnpj),
+    categoria,
+    valor,
+  });
+  const acoesRegra: string[] = [];
+  let estoquePorRegra = 0;
+  if (regraNota) {
+    if (regraNota.entao_categoria && !categoriaExplicita) {
+      categoria = regraNota.entao_categoria;
+      acoesRegra.push('categoria');
+    }
+    if (!boletoVencimento && regraNota.entao_vencimento_dias !== null && dataEmissao) {
+      const v = somarDias(dataEmissao.slice(0, 10), regraNota.entao_vencimento_dias);
+      if (v) {
+        boletoVencimento = v;
+        acoesRegra.push('vencimento');
+      }
+    }
+    if (regraNota.entao_estoque === 1) {
+      estoquePorRegra = 1;
+      acoesRegra.push('estoque');
+    }
+  }
+
   // --- placa (Etapa A3): regex sobre itens + infCpl do XML ou texto do PDF;
   // pra NFS-e, a sugestão da IA (vinda da análise, validada de novo aqui)
   // cobre grafias que a regex não pega ---
@@ -1186,7 +1671,17 @@ notasRouter.post('/', async (c) => {
       placaOrigem = 'ia';
     }
   }
-  const placaAusente = placa === null && gestorEhManutencao ? 1 : 0;
+  // "⚠ falta a placa": só em nota de MANUTENÇÃO (veículo) sem placa, e nunca
+  // quando o fornecedor está dispensado (item 3 — "placa não obrigatória").
+  // Nunca trava o cadastro nem a autorização — é só um aviso.
+  const placaAusente =
+    placa === null && gestorEhManutencao && politica?.placa_dispensada !== 1 ? 1 : 0;
+
+  // Item 6 — resumo padrão do fornecedor: quando o cadastro tem um resumo
+  // padrão, a nota nova já nasce com ele (o gestor vê esse texto). A IA em
+  // background não sobrescreve (UPDATE ... WHERE resumo_ia IS NULL); o admin
+  // ainda pode ajustar por nota (item 4). null = deixa a IA gerar.
+  const resumoInicial = politica?.resumo_padrao?.trim() || null;
 
   // Itens/serviços com valor (Etapa B) — null quando não há (PDF, NFS-e manual)
   const itensJson = itens.length > 0 ? JSON.stringify(itens) : null;
@@ -1227,11 +1722,11 @@ notasRouter.post('/', async (c) => {
     await c.env.DB.prepare(
       `INSERT INTO notas (
          id, tipo, chave_acesso, numero, serie, emitente_nome, emitente_cnpj, uf_emitente,
-         valor, natureza_operacao, data_emissao, arquivo_r2_key, boleto_r2_key,
+         valor, valor_bruto, natureza_operacao, data_emissao, arquivo_r2_key, boleto_r2_key,
          boleto_vencimento, boleto_valor, gestor_id, recorrente, recorrencia, categoria,
-         snapshot_hash, snapshot_r2_key, snapshot_criado_em, placa, placa_origem, placa_ausente,
-         itens_json, status, criada_em, atualizada_em
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'recebida', ?, ?)`
+         snapshot_hash, snapshot_r2_key, snapshot_criado_em, placa, placas, placa_origem, placa_ausente,
+         estoque, rota_estoque, itens_json, resumo_ia, status, criada_em, atualizada_em
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'recebida', ?, ?)`
     )
       .bind(
         id,
@@ -1243,6 +1738,7 @@ notasRouter.post('/', async (c) => {
         emitenteCnpj,
         ufEmitente,
         valor,
+        valorBrutoNota,
         naturezaOperacao,
         dataEmissao,
         arquivoKey,
@@ -1257,9 +1753,13 @@ notasRouter.post('/', async (c) => {
         snapshotKey,
         agora,
         placa,
+        placa ? JSON.stringify([placa]) : null,
         placaOrigem,
         placaAusente,
+        estoquePorRegra,
+        querRotaEstoque ? 1 : 0,
         itensJson,
+        resumoInicial,
         agora,
         agora
       )
@@ -1302,6 +1802,104 @@ notasRouter.post('/', async (c) => {
     )
     .run();
 
+  // --- regra aplicada (Fase 4): auditoria + AUTO-aprovação com os freios ---
+  let autoAprovada = false;
+  if (regraNota) {
+    // Freio 3: fica registrado QUAL regra agiu nesta nota (mesmo sem auto)
+    await c.env.DB.prepare(
+      `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+       VALUES (?, ?, 'regra_aplicada', ?, ?, ?, ?)`
+    )
+      .bind(
+        crypto.randomUUID(),
+        id,
+        JSON.stringify({ regra_id: regraNota.id, regra_nome: regraNota.nome, acoes: acoesRegra }),
+        c.req.header('cf-connecting-ip') ?? null,
+        c.req.header('user-agent') ?? null,
+        agora
+      )
+      .run();
+
+    // AUTO-aprovação: todos os freios precisam passar —
+    //  1 teto duro da regra (podeAutoAprovar) · 2 opt-in da regra ·
+    //  4 kill switch global LIGADO · e exceções de negócio: fornecedor
+    //  bloqueado/inativo NUNCA auto-aprova; nota parecida com uma já RECUSADA
+    //  (C3) também não (exceção é pra humano decidir).
+    //
+    //  Freios extras (revisão adversarial 09/07):
+    //  a) O teto vale também pro BOLETO — a fila a pagar soma boleto_valor ??
+    //     valor; sem isso, nota de R$500 com boleto digitado R$50.000 entraria
+    //     na fila sem nenhum olho humano.
+    //  b) DUPLO-CHECK anti-cascata: a mesma regra precisa casar TAMBÉM
+    //     avaliando com a categoria da POLÍTICA do fornecedor (ignorando a do
+    //     corpo). Sem isso, a regra A (reclassifica) no preview alimentava o
+    //     form, e no cadastro a regra B (auto) casava com a categoria nova —
+    //     auto-aprovação que o preview nunca mostrou. Conservador: se as duas
+    //     avaliações divergem, NÃO auto-aprova (a nota fica pro humano).
+    const boletoDentroDoTeto =
+      boletoValor === null ||
+      (regraNota.entao_auto_teto !== null && boletoValor <= regraNota.entao_auto_teto);
+    const regraCheck = escolherRegra(await carregarRegrasAtivas(c.env.DB), {
+      cnpj14: normalizarCnpj(emitenteCnpj),
+      categoria: politica?.categoria_padrao ?? null,
+      valor,
+    });
+    if (podeAutoAprovar(regraNota, valor) && boletoDentroDoTeto && regraCheck?.id === regraNota.id) {
+      try {
+        const cfg = await lerConfiguracoes(c.env.DB);
+        const fornecedorOk = politica?.estado !== 'bloqueado' && politica?.estado !== 'inativo';
+        const recusaParecida = cfg.auto_aprovacao_ativa
+          ? await buscarRecusaSemelhante(c.env.DB, {
+              emitenteCnpj,
+              valor,
+              numero,
+              excluirNotaId: id,
+            })
+          : null;
+        if (cfg.auto_aprovacao_ativa && fornecedorOk && !recusaParecida) {
+          // Transição atômica: só de 'recebida' (recém-criada) pra 'autorizada'.
+          // UPDATE guardado + evento no MESMO batch (all-or-nothing) — nota
+          // auto-aprovada sem trilha seria invisível no relatório (freio 5).
+          // NÃO grava respondida_em/ressalva (mesma lição do autorizar-admin:
+          // SLA e score medem GESTOR, não robô).
+          const agoraAuto = new Date().toISOString();
+          // O INSERT do evento é CONDICIONADO (WHERE EXISTS status='autorizada')
+          // — se o UPDATE guardado casar 0 linhas, o evento também não entra
+          // (batch é atômico contra falha, mas não aborta por changes=0).
+          const [t] = await c.env.DB.batch([
+            c.env.DB.prepare(
+              `UPDATE notas SET status = 'autorizada', atualizada_em = ? WHERE id = ? AND status = 'recebida'`
+            ).bind(agoraAuto, id),
+            c.env.DB.prepare(
+              `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+               SELECT ?, ?, 'autorizada', ?, ?, ?, ?
+               WHERE EXISTS (SELECT 1 FROM notas WHERE id = ? AND status = 'autorizada')`
+            ).bind(
+              crypto.randomUUID(),
+              id,
+              JSON.stringify({
+                origem: 'auto',
+                regra_id: regraNota.id,
+                regra_nome: regraNota.nome,
+                teto: regraNota.entao_auto_teto,
+              }),
+              c.req.header('cf-connecting-ip') ?? null,
+              c.req.header('user-agent') ?? null,
+              agoraAuto,
+              id
+            ),
+          ]);
+          if (t.meta.changes === 1) {
+            autoAprovada = true;
+          }
+        }
+      } catch (erro) {
+        // Auto-aprovação NUNCA derruba o cadastro — na dúvida, fica pro humano
+        console.error('Auto-aprovação falhou (nota segue recebida):', erro);
+      }
+    }
+  }
+
   // Estado do fornecedor ANTES de memorizar (que cria o cadastro deste CNPJ) —
   // os avisos de filial/nome-parecido/divergência precisam saber se o CNPJ já
   // existia. Feito aqui, não no background, porque memorizarFornecedor logo
@@ -1336,6 +1934,8 @@ notasRouter.post('/', async (c) => {
     emitenteNome,
     cnpjJaExistia,
     possivelFilial: possivelFilialCadastro,
+    fornecedorBloqueado:
+      politica?.estado === 'bloqueado' ? politica.apelido ?? politica.nome ?? '(sem nome)' : null,
   });
   try {
     c.executionCtx.waitUntil(avisosCadastro);
@@ -1366,8 +1966,23 @@ notasRouter.post('/', async (c) => {
     void enriquecimento;
   }
 
+  // DANFE (documento auxiliar) a partir do XML de NF-e — em background, não
+  // trava a resposta nem a importação em lote. montarDanfeNFe devolve null
+  // pra CT-e (o DACTE fica pra depois), então isso só age em NF-e.
+  if (tipo === 'nfe' && xmlParaDanfe) {
+    const gerarDanfe = gerarEGuardarDanfe(c.env, id, xmlParaDanfe).catch((erro) => {
+      console.error('Geração do DANFE falhou (não bloqueia a nota):', erro);
+      return null;
+    });
+    try {
+      c.executionCtx.waitUntil(gerarDanfe);
+    } catch {
+      void gerarDanfe;
+    }
+  }
+
   const nota = await montarNotaDetalhe(c.env.DB, id);
-  return c.json({ ok: true, nota }, 201);
+  return c.json({ ok: true, nota, auto_aprovada: autoAprovada }, 201);
 });
 
 // GET /api/notas — listagem com filtros; contadores ignoram os filtros
@@ -1379,7 +1994,12 @@ notasRouter.get('/', async (c) => {
 
   // Condições fixas (whitelist) — os VALORES sempre vão por bind
   const condicoes: string[] = [];
-  const parametros: string[] = [];
+  const parametros: (string | number)[] = [];
+  // Descarte (0037): por padrão a lista NÃO mostra descartadas; ?descartada=1
+  // mostra só as descartadas (a área "Descartadas").
+  const verDescartadas = c.req.query('descartada') === '1';
+  condicoes.push('n.descartada = ?');
+  parametros.push(verDescartadas ? 1 : 0);
   if (status) {
     condicoes.push('n.status = ?');
     parametros.push(status);
@@ -1401,32 +2021,63 @@ notasRouter.get('/', async (c) => {
   }
   const where = condicoes.length > 0 ? `WHERE ${condicoes.join(' AND ')}` : '';
 
-  const { results } = await c.env.DB.prepare(
-    `SELECT n.id, n.tipo, n.numero, n.serie, n.emitente_nome, n.emitente_cnpj,
+  // Paginação (Fase 1): parâmetros opcionais. Sem eles, comportamento antigo
+  // (traz tudo) — preserva quem consome a rota sem paginar.
+  const pag = lerPaginacao(c.req.query('pagina'), c.req.query('por_pagina'));
+
+  // COUNT sem o JOIN de gestores — o WHERE só usa colunas de `n`, mais barato.
+  const stmtTotal = c.env.DB.prepare(`SELECT COUNT(*) AS total FROM notas n ${where}`).bind(
+    ...parametros
+  );
+
+  const sqlLista = `SELECT n.id, n.tipo, n.numero, n.serie, n.emitente_nome, n.emitente_cnpj,
             n.uf_emitente, n.valor, n.status, n.data_emissao, n.criada_em,
             n.gestor_id, g.nome AS gestor_nome, n.boleto_vencimento,
-            n.placa, n.placa_ausente, n.estoque
+            n.placa, n.placa_ausente, n.estoque,
+            COALESCE(f.placa_dispensada, 0) AS fornecedor_placa_dispensada
      FROM notas n
      LEFT JOIN gestores g ON g.id = n.gestor_id
+     LEFT JOIN fornecedores f ON f.cnpj = n.emitente_cnpj
      ${where}
-     ORDER BY n.criada_em DESC`
-  )
-    .bind(...parametros)
-    .all<LinhaNota>();
+     ORDER BY n.criada_em DESC`;
 
-  // Contadores sobre TODAS as notas (ignoram os filtros da listagem)
-  const contadores = await c.env.DB.prepare(
+  const stmtLista = pag.paginado
+    ? c.env.DB.prepare(`${sqlLista} LIMIT ? OFFSET ?`).bind(...parametros, pag.porPagina, pag.offset)
+    : c.env.DB.prepare(sqlLista).bind(...parametros);
+
+  // Contadores sobre TODAS as notas (ignoram os filtros da listagem E a página)
+  const stmtContadores = c.env.DB.prepare(
     `SELECT
        COALESCE(SUM(CASE WHEN status = 'enviada_gestor' THEN 1 ELSE 0 END), 0) AS aguardando_gestor,
        COALESCE(SUM(CASE WHEN status IN ('autorizada', 'enviada_financeiro') THEN 1 ELSE 0 END), 0) AS autorizadas,
        COALESCE(SUM(CASE WHEN status = 'autorizada' THEN 1 ELSE 0 END), 0) AS a_pagar
-     FROM notas`
-  ).first<{ aguardando_gestor: number; autorizadas: number; a_pagar: number }>();
+     FROM notas WHERE descartada = 0`
+  );
+
+  // PERFORMANCE: total + lista + contadores numa viagem só ao banco (D1 nos EUA).
+  const [totalRes, listaRes, contadoresRes] = await c.env.DB.batch([
+    stmtTotal,
+    stmtLista,
+    stmtContadores,
+  ]);
+  const total = (totalRes.results[0] as { total: number } | undefined)?.total ?? 0;
+  const results = listaRes.results as (LinhaNota & { fornecedor_placa_dispensada: number })[];
+  const contadores =
+    (contadoresRes.results[0] as
+      | { aguardando_gestor: number; autorizadas: number; a_pagar: number }
+      | undefined) ?? null;
 
   return c.json({
     ok: true,
-    notas: results.map(paraResumo),
+    notas: results.map((n) => ({
+      ...paraResumo(n),
+      // Item 3: pro admin ver "placa não obrigatória" no lugar de "⚠ sem placa"
+      fornecedor_placa_dispensada: n.fornecedor_placa_dispensada === 1,
+    })),
     contadores: contadores ?? { aguardando_gestor: 0, autorizadas: 0, a_pagar: 0 },
+    paginacao: pag.paginado
+      ? respostaPaginacao(pag.pagina, pag.porPagina, total)
+      : paginacaoTudoNumaPagina(total),
   });
 });
 
@@ -1470,38 +2121,16 @@ notasRouter.get('/a-pagar', async (c) => {
 // PRÓXIMO vencimento projetado a partir do vencimento base + periodicidade.
 // Registrada ANTES de /:id pra rota estática ter prioridade.
 notasRouter.get('/recorrentes', async (c) => {
-  const MESES: Record<string, number> = {
-    mensal: 1, bimestral: 2, trimestral: 3, semestral: 6, anual: 12,
-  };
-  const pad = (n: number) => String(n).padStart(2, '0');
   const hoje = new Date().toISOString().slice(0, 10);
-
-  // Projeta o próximo vencimento >= hoje, respeitando fim de mês (dia 31 -> 30/28)
-  function proximoVencimento(base: string, periodoMeses: number): string {
-    const [a, m, d] = base.split('-').map(Number);
-    if (!a || !m || !d) return base;
-    const montar = (ano: number, mes: number, diaAlvo: number) => {
-      const ultimoDia = new Date(Date.UTC(ano, mes, 0)).getUTCDate();
-      return `${ano}-${pad(mes)}-${pad(Math.min(diaAlvo, ultimoDia))}`;
-    };
-    let ano = a, mes = m;
-    let cand = montar(ano, mes, d);
-    let guarda = 0;
-    while (cand < hoje && guarda < 600) {
-      mes += periodoMeses;
-      while (mes > 12) { mes -= 12; ano++; }
-      cand = montar(ano, mes, d);
-      guarda++;
-    }
-    return cand;
-  }
 
   const { results } = await c.env.DB.prepare(
     `SELECT n.id, n.tipo, n.emitente_nome, n.categoria, n.recorrencia,
             n.valor, n.boleto_valor, n.boleto_vencimento, n.boleto_r2_key,
-            g.nome AS gestor_nome
+            g.nome AS gestor_nome,
+            a.dias_antes, a.repeticoes, a.proximo_vencimento AS venc_manual, a.programado
      FROM notas n
      LEFT JOIN gestores g ON g.id = n.gestor_id
+     LEFT JOIN conta_recorrente_alerta a ON a.nota_id = n.id
      WHERE n.recorrente = 1
      ORDER BY n.emitente_nome`
   ).all<{
@@ -1515,13 +2144,30 @@ notasRouter.get('/recorrentes', async (c) => {
     boleto_vencimento: string | null;
     boleto_r2_key: string | null;
     gestor_nome: string | null;
+    dias_antes: number | null;
+    repeticoes: number | null;
+    venc_manual: string | null;
+    programado: number | null;
   }>();
 
   const contas = results.map((n) => {
-    const periodo = n.recorrencia ? MESES[n.recorrencia] ?? 1 : 1;
+    // vencimento do próximo mês escolhido à mão tem prioridade; senão projeta
     const proximo =
-      n.boleto_vencimento ? proximoVencimento(n.boleto_vencimento, periodo) : null;
-    return { ...n, proximo_vencimento: proximo };
+      n.venc_manual ??
+      (n.boleto_vencimento ? proximoVencimento(n.boleto_vencimento, n.recorrencia, hoje) : null);
+    return {
+      ...n,
+      proximo_vencimento: proximo,
+      // config de alerta (null quando nunca configurada)
+      alerta: n.dias_antes != null
+        ? {
+            dias_antes: n.dias_antes,
+            repeticoes: n.repeticoes ?? 1,
+            proximo_vencimento_manual: n.venc_manual,
+            programado: n.programado === 1,
+          }
+        : null,
+    };
   });
   // Ordena pelos vencimentos mais próximos (sem vencimento no fim)
   contas.sort((x, y) => {
@@ -1531,6 +2177,90 @@ notasRouter.get('/recorrentes', async (c) => {
   });
 
   return c.json({ ok: true, contas });
+});
+
+// PUT /api/notas/:id/alerta-recorrente — configura o lembrete no sino de uma
+// conta recorrente. { dias_antes, repeticoes, proximo_vencimento?, programado? }.
+// Registrada ANTES de /:id.
+notasRouter.put('/:id/alerta-recorrente', async (c) => {
+  const id = c.req.param('id');
+  let corpo: {
+    dias_antes?: unknown;
+    repeticoes?: unknown;
+    proximo_vencimento?: unknown;
+    programado?: unknown;
+  };
+  try {
+    corpo = await c.req.json();
+  } catch {
+    return c.json({ ok: false, erro: 'Envie os dados em JSON.' }, 400);
+  }
+
+  const nota = await c.env.DB.prepare('SELECT id, recorrente FROM notas WHERE id = ?')
+    .bind(id)
+    .first<{ id: string; recorrente: number }>();
+  if (!nota) return c.json({ ok: false, erro: 'Nota não encontrada.' }, 404);
+  if (nota.recorrente !== 1) {
+    return c.json({ ok: false, erro: 'Só conta recorrente tem alerta de vencimento.' }, 400);
+  }
+
+  const diasAntes = Number(corpo.dias_antes);
+  if (!Number.isInteger(diasAntes) || diasAntes < 0 || diasAntes > 60) {
+    return c.json({ ok: false, erro: 'Dias antes deve ser um número de 0 a 60.' }, 400);
+  }
+  const repeticoes = Number(corpo.repeticoes);
+  if (!Number.isInteger(repeticoes) || repeticoes < 1 || repeticoes > 30) {
+    return c.json({ ok: false, erro: 'Repetições deve ser um número de 1 a 30.' }, 400);
+  }
+  let vencManual: string | null = null;
+  if (corpo.proximo_vencimento != null && corpo.proximo_vencimento !== '') {
+    if (typeof corpo.proximo_vencimento !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(corpo.proximo_vencimento)) {
+      return c.json({ ok: false, erro: 'Vencimento do próximo mês inválido (AAAA-MM-DD).' }, 400);
+    }
+    vencManual = corpo.proximo_vencimento;
+  }
+  const programado = corpo.programado === true ? 1 : 0;
+
+  const agora = new Date().toISOString();
+  await c.env.DB.prepare(
+    `INSERT INTO conta_recorrente_alerta (nota_id, dias_antes, repeticoes, proximo_vencimento, programado, criado_em, atualizado_em)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(nota_id) DO UPDATE SET
+       dias_antes = excluded.dias_antes,
+       repeticoes = excluded.repeticoes,
+       proximo_vencimento = excluded.proximo_vencimento,
+       programado = excluded.programado,
+       atualizado_em = excluded.atualizado_em`
+  )
+    .bind(id, diasAntes, repeticoes, vencManual, programado, agora, agora)
+    .run();
+
+  // Quando marca "programado", tira da frente qualquer aviso ainda aberto dela
+  if (programado === 1) {
+    await c.env.DB.prepare(
+      `UPDATE avisos SET status = 'ignorado', lido = 1, atualizado_em = ?
+       WHERE tipo = 'conta_recorrente' AND status = 'aberto'
+         AND chave LIKE ?`
+    )
+      .bind(agora, `conta_recorrente:${id}:%`)
+      .run();
+  }
+
+  await c.env.DB.prepare(
+    `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+     VALUES (?, ?, 'alerta_recorrente_config', ?, ?, ?, ?)`
+  )
+    .bind(
+      crypto.randomUUID(),
+      id,
+      JSON.stringify({ dias_antes: diasAntes, repeticoes, proximo_vencimento: vencManual, programado: programado === 1 }),
+      c.req.header('cf-connecting-ip') ?? null,
+      c.req.header('user-agent') ?? null,
+      agora
+    )
+    .run();
+
+  return c.json({ ok: true });
 });
 
 // GET /api/notas/sla?dias=30|90|tudo — desempenho dos gestores (D1): tempo de
@@ -1650,6 +2380,592 @@ notasRouter.post('/:id/desfazer-financeiro', async (c) => {
   return c.json({ ok: true, nota: await montarNotaDetalhe(c.env.DB, id) });
 });
 
+// POST /api/notas/:id/autorizar-admin — { observacao? } — o ADMIN autoriza a
+// nota ele mesmo, quando já tem ciência do serviço (Fase 3). Vale de recebida/
+// enviada_gestor/recusada; a nota entra na fila a pagar como qualquer
+// autorizada. Fica registrado como origem 'admin' (distinto da aprovação do
+// gestor pelo link). Invalida tokens ativos — a decisão já foi tomada, o link
+// não deve mais permitir que o gestor responda também.
+notasRouter.post('/:id/autorizar-admin', async (c) => {
+  const id = c.req.param('id');
+  let corpo: { observacao?: unknown } = {};
+  try {
+    corpo = await c.req.json();
+  } catch {
+    // corpo vazio é aceito — a observação é opcional
+  }
+  const observacao =
+    typeof corpo.observacao === 'string' && corpo.observacao.trim() !== ''
+      ? corpo.observacao.trim().slice(0, 500)
+      : null;
+  const agora = new Date().toISOString();
+
+  // Transição atômica: só autoriza se ainda não foi decidida/paga.
+  // DE PROPÓSITO NÃO mexe em respondida_em nem ressalva:
+  //  - respondida_em ficaria atribuído ao GESTOR na tela Desempenho/SLA (o
+  //    tempo do link até agora), fingindo que o gestor demorou — mas quem
+  //    decidiu foi o admin. Deixando null, o SLA (que filtra
+  //    respondida_em IS NOT NULL) simplesmente ignora esta nota (correto).
+  //  - ressalva é "observação DO GESTOR" (aciona selo + penaliza o score do
+  //    fornecedor). A observação do admin vai só pra AUDITORIA abaixo.
+  const resultado = await c.env.DB.prepare(
+    `UPDATE notas SET status = 'autorizada', motivo_recusa = NULL, atualizada_em = ?
+      WHERE id = ? AND status IN ('recebida', 'enviada_gestor', 'recusada')`
+  )
+    .bind(agora, id)
+    .run();
+  if (resultado.meta.changes !== 1) {
+    const existe = await c.env.DB.prepare('SELECT status FROM notas WHERE id = ?')
+      .bind(id)
+      .first<{ status: string }>();
+    if (!existe) return c.json({ ok: false, erro: 'Nota não encontrada' }, 404);
+    return c.json(
+      { ok: false, erro: 'Esta nota já foi autorizada ou enviada ao financeiro.' },
+      409
+    );
+  }
+
+  const detalhes: Record<string, unknown> = { origem: 'admin' };
+  if (observacao) detalhes.observacao = observacao;
+  await c.env.DB.batch([
+    // A decisão foi tomada — mata qualquer link ativo do gestor
+    c.env.DB.prepare(`UPDATE tokens SET status = 'invalidado' WHERE nota_id = ? AND status = 'ativo'`).bind(id),
+    c.env.DB.prepare(
+      `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+       VALUES (?, ?, 'autorizada', ?, ?, ?, ?)`
+    ).bind(
+      crypto.randomUUID(),
+      id,
+      JSON.stringify(detalhes),
+      c.req.header('cf-connecting-ip') ?? null,
+      c.req.header('user-agent') ?? null,
+      agora
+    ),
+  ]);
+
+  return c.json({ ok: true, nota: await montarNotaDetalhe(c.env.DB, id) });
+});
+
+// POST /api/notas/:id/reabrir — desfaz uma DECISÃO (autorizada/recusada) e volta
+// a nota pra 'recebida', pra corrigir/reenviar (Fase 3). Reversível e auditado.
+// Bloqueado se já foi ao financeiro (desfaça isso antes) ou se está numa guia de
+// pagamento ATIVA (a guia congelou o valor — reabrir e editar deixaria a guia
+// mentindo; mesma proteção da exclusão). Invalida tokens ativos.
+notasRouter.post('/:id/reabrir', async (c) => {
+  const id = c.req.param('id');
+  const nota = await c.env.DB.prepare('SELECT id, status FROM notas WHERE id = ?')
+    .bind(id)
+    .first<{ id: string; status: string }>();
+  if (!nota) return c.json({ ok: false, erro: 'Nota não encontrada' }, 404);
+  if (nota.status === 'enviada_financeiro') {
+    return c.json(
+      { ok: false, erro: 'Esta nota já foi enviada ao financeiro — desfaça esse envio antes de reabrir.' },
+      400
+    );
+  }
+  if (nota.status !== 'autorizada') {
+    return c.json(
+      { ok: false, erro: 'Só dá pra reabrir uma nota já autorizada. (Recusada já dá pra editar e reenviar direto.)' },
+      400
+    );
+  }
+  const guiaAtiva = await c.env.DB.prepare(
+    `SELECT g.numero FROM guia_notas gn JOIN guias_pagamento g ON g.id = gn.guia_id
+      WHERE gn.nota_id = ? AND g.status = 'ativa' LIMIT 1`
+  )
+    .bind(id)
+    .first<{ numero: string }>();
+  if (guiaAtiva) {
+    return c.json(
+      { ok: false, erro: `Esta nota está na guia de pagamento ${guiaAtiva.numero}. Gere a guia de novo sem ela antes de reabrir.` },
+      400
+    );
+  }
+
+  const agora = new Date().toISOString();
+  // Transição atômica: o WHERE status='autorizada' fecha a corrida (ex.: alguém
+  // envia ao financeiro no mesmo instante). Limpa a decisão anterior.
+  const resultado = await c.env.DB.prepare(
+    `UPDATE notas SET status = 'recebida', motivo_recusa = NULL, ressalva = NULL, respondida_em = NULL, atualizada_em = ?
+      WHERE id = ? AND status = 'autorizada'`
+  )
+    .bind(agora, id)
+    .run();
+  if (resultado.meta.changes !== 1) {
+    return c.json(
+      { ok: false, erro: 'A nota mudou de situação enquanto você reabria. Recarregue a página.' },
+      409
+    );
+  }
+
+  await c.env.DB.batch([
+    c.env.DB.prepare(`UPDATE tokens SET status = 'invalidado' WHERE nota_id = ? AND status = 'ativo'`).bind(id),
+    c.env.DB.prepare(
+      `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+       VALUES (?, ?, 'nota_reaberta', ?, ?, ?, ?)`
+    ).bind(
+      crypto.randomUUID(),
+      id,
+      JSON.stringify({ status_anterior: nota.status }),
+      c.req.header('cf-connecting-ip') ?? null,
+      c.req.header('user-agent') ?? null,
+      agora
+    ),
+  ]);
+
+  return c.json({ ok: true, nota: await montarNotaDetalhe(c.env.DB, id) });
+});
+
+// POST /api/notas/:id/descartar-fornecedor — marca o FORNECEDOR desta nota pra
+// "descartar na importação" (as próximas dele entram arquivadas) e arquiva esta
+// nota + as outras pendentes (status recebida, não descartadas) do mesmo CNPJ.
+// Nada é apagado — dá pra recuperar depois. (Descarte por fornecedor, 0037.)
+notasRouter.post('/:id/descartar-fornecedor', async (c) => {
+  const id = c.req.param('id');
+  const nota = await c.env.DB.prepare('SELECT id, emitente_cnpj FROM notas WHERE id = ?')
+    .bind(id)
+    .first<{ id: string; emitente_cnpj: string | null }>();
+  if (!nota) return c.json({ ok: false, erro: 'Nota não encontrada' }, 404);
+
+  const cnpj = normalizarCnpj(nota.emitente_cnpj);
+  const agora = new Date().toISOString();
+
+  // Marca o fornecedor (quando há cadastro por CNPJ) pra descartar os próximos.
+  if (cnpj) {
+    await c.env.DB.prepare(
+      'UPDATE fornecedores SET descartar_importacao = 1, atualizado_em = ? WHERE cnpj = ?'
+    )
+      .bind(agora, cnpj)
+      .run();
+  }
+
+  // Arquiva as pendentes do mesmo CNPJ (só status 'recebida' e ainda não
+  // descartadas — não mexe no que já foi enviado/decidido). Sem CNPJ, só esta.
+  const filtro = cnpj
+    ? { sql: 'emitente_cnpj = ?', bind: cnpj }
+    : { sql: 'id = ?', bind: id };
+  const r = await c.env.DB.prepare(
+    `UPDATE notas SET descartada = 1, descartada_em = ?, atualizada_em = ?
+     WHERE ${filtro.sql} AND descartada = 0 AND status = 'recebida'`
+  )
+    .bind(agora, agora, filtro.bind)
+    .run();
+  const arquivadas = r.meta.changes ?? 0;
+
+  await c.env.DB.prepare(
+    `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+     VALUES (?, ?, 'fornecedor_descartado', ?, ?, ?, ?)`
+  )
+    .bind(
+      crypto.randomUUID(),
+      id,
+      JSON.stringify({ cnpj, arquivadas }),
+      c.req.header('cf-connecting-ip') ?? null,
+      c.req.header('user-agent') ?? null,
+      agora
+    )
+    .run();
+
+  return c.json({ ok: true, arquivadas });
+});
+
+// POST /api/notas/:id/recuperar — tira a nota do arquivo (descartada -> volta
+// pra fila como 'recebida'). Não mexe no flag do fornecedor (isso é na tela
+// Fornecedores) — recuperar uma nota não "desliga" o descarte do fornecedor.
+notasRouter.post('/:id/recuperar', async (c) => {
+  const id = c.req.param('id');
+  const agora = new Date().toISOString();
+  const r = await c.env.DB.prepare(
+    'UPDATE notas SET descartada = 0, descartada_em = NULL, atualizada_em = ? WHERE id = ? AND descartada = 1'
+  )
+    .bind(agora, id)
+    .run();
+  if ((r.meta.changes ?? 0) === 0) {
+    return c.json({ ok: false, erro: 'Nota não encontrada ou não está descartada.' }, 400);
+  }
+  await c.env.DB.prepare(
+    `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+     VALUES (?, ?, 'nota_recuperada', '{}', ?, ?, ?)`
+  )
+    .bind(crypto.randomUUID(), id, c.req.header('cf-connecting-ip') ?? null, c.req.header('user-agent') ?? null, agora)
+    .run();
+  return c.json({ ok: true, nota: await montarNotaDetalhe(c.env.DB, id) });
+});
+
+// POST /api/notas/:id/comentarios — { texto } — adiciona uma observação
+// interna do time fiscal (Fase 3B). Thread separada da ressalva/motivo do
+// gestor; não muda status nem métricas. Vale em qualquer status.
+notasRouter.post('/:id/comentarios', async (c) => {
+  const id = c.req.param('id');
+  let corpo: { texto?: unknown };
+  try {
+    corpo = await c.req.json();
+  } catch {
+    return c.json({ ok: false, erro: 'Envie os dados em JSON.' }, 400);
+  }
+  const texto = typeof corpo.texto === 'string' ? corpo.texto.trim() : '';
+  if (texto === '') return c.json({ ok: false, erro: 'Escreva a observação.' }, 400);
+  if (texto.length > 1000) return c.json({ ok: false, erro: 'A observação pode ter até 1000 caracteres.' }, 400);
+
+  const nota = await c.env.DB.prepare('SELECT id FROM notas WHERE id = ?').bind(id).first();
+  if (!nota) return c.json({ ok: false, erro: 'Nota não encontrada' }, 404);
+
+  await c.env.DB.prepare(
+    'INSERT INTO nota_comentarios (id, nota_id, texto, criado_em) VALUES (?, ?, ?, ?)'
+  )
+    .bind(crypto.randomUUID(), id, texto, new Date().toISOString())
+    .run();
+
+  return c.json({ ok: true, nota: await montarNotaDetalhe(c.env.DB, id) });
+});
+
+// DELETE /api/notas/:id/comentarios/:comentarioId — remove uma observação interna
+notasRouter.delete('/:id/comentarios/:comentarioId', async (c) => {
+  const id = c.req.param('id');
+  const comentarioId = c.req.param('comentarioId');
+  const resultado = await c.env.DB.prepare(
+    'DELETE FROM nota_comentarios WHERE id = ? AND nota_id = ?'
+  )
+    .bind(comentarioId, id)
+    .run();
+  if (resultado.meta.changes !== 1) {
+    return c.json({ ok: false, erro: 'Observação não encontrada.' }, 404);
+  }
+  return c.json({ ok: true, nota: await montarNotaDetalhe(c.env.DB, id) });
+});
+
+// PUT /api/notas/:id/tags — { tags: string[] } — substitui as etiquetas da nota
+notasRouter.put('/:id/tags', async (c) => {
+  const id = c.req.param('id');
+  let corpo: { tags?: unknown };
+  try {
+    corpo = await c.req.json();
+  } catch {
+    return c.json({ ok: false, erro: 'Envie os dados em JSON.' }, 400);
+  }
+  const norm = normalizarTags(corpo.tags);
+  if (!norm.ok) return c.json({ ok: false, erro: norm.erro }, 400);
+
+  const resultado = await c.env.DB.prepare(
+    'UPDATE notas SET tags = ?, atualizada_em = ? WHERE id = ?'
+  )
+    .bind(norm.tags.length > 0 ? JSON.stringify(norm.tags) : null, new Date().toISOString(), id)
+    .run();
+  if (resultado.meta.changes !== 1) {
+    return c.json({ ok: false, erro: 'Nota não encontrada' }, 404);
+  }
+  return c.json({ ok: true, nota: await montarNotaDetalhe(c.env.DB, id) });
+});
+
+// PUT /api/notas/:id/resumo — { resumo: string | null } — edita a frase que o
+// gestor vê no topo do card (item 4). A frase é gerada por IA em background
+// (Etapa A2), mas o admin pode revisar/corrigir/limpar ANTES de mandar pro
+// gestor (ou até enquanto a nota está na fila — a fila lê resumo_ia ao vivo).
+// Vazio = null = sem resumo próprio (a fila cai no resumo padrão do
+// fornecedor, item 6, se ele tiver um). Auditado.
+notasRouter.put('/:id/resumo', async (c) => {
+  const id = c.req.param('id');
+  let corpo: { resumo?: unknown };
+  try {
+    corpo = await c.req.json();
+  } catch {
+    return c.json({ ok: false, erro: 'Envie os dados em JSON.' }, 400);
+  }
+  const bruto = corpo.resumo;
+  if (bruto !== null && bruto !== undefined && typeof bruto !== 'string') {
+    return c.json({ ok: false, erro: 'O resumo deve ser texto (ou vazio pra limpar).' }, 400);
+  }
+  const texto = typeof bruto === 'string' ? bruto.trim().slice(0, 500) : '';
+  const novo = texto === '' ? null : texto;
+
+  const nota = await c.env.DB.prepare('SELECT resumo_ia FROM notas WHERE id = ?')
+    .bind(id)
+    .first<{ resumo_ia: string | null }>();
+  if (!nota) return c.json({ ok: false, erro: 'Nota não encontrada' }, 404);
+  if (novo === nota.resumo_ia) {
+    // Nada mudou: não audita à toa, só devolve o detalhe atual.
+    return c.json({ ok: true, nota: await montarNotaDetalhe(c.env.DB, id) });
+  }
+
+  const agora = new Date().toISOString();
+  await c.env.DB.batch([
+    c.env.DB.prepare('UPDATE notas SET resumo_ia = ?, atualizada_em = ? WHERE id = ?').bind(
+      novo,
+      agora,
+      id
+    ),
+    c.env.DB.prepare(
+      `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+       VALUES (?, ?, 'resumo_editado', ?, ?, ?, ?)`
+    ).bind(
+      crypto.randomUUID(),
+      id,
+      JSON.stringify({ antes: nota.resumo_ia, depois: novo }),
+      c.req.header('cf-connecting-ip') ?? null,
+      c.req.header('user-agent') ?? null,
+      agora
+    ),
+  ]);
+  return c.json({ ok: true, nota: await montarNotaDetalhe(c.env.DB, id) });
+});
+
+// PUT /api/notas/:id/rateio — { rateio: [{rotulo, valor_centavos}] } — substitui
+// TODO o rateio da nota (Fase 3D). O rateio é informativo/contábil (dividir o
+// custo entre veículos/setores) e não precisa somar exatamente o valor da nota
+// — o front avisa quando não bate, mas o servidor aceita rateio parcial.
+notasRouter.put('/:id/rateio', async (c) => {
+  const id = c.req.param('id');
+  let corpo: { rateio?: unknown };
+  try {
+    corpo = await c.req.json();
+  } catch {
+    return c.json({ ok: false, erro: 'Envie os dados em JSON.' }, 400);
+  }
+  const norm = normalizarRateio(corpo.rateio);
+  if (!norm.ok) return c.json({ ok: false, erro: norm.erro }, 400);
+
+  const nota = await c.env.DB.prepare('SELECT id FROM notas WHERE id = ?').bind(id).first();
+  if (!nota) return c.json({ ok: false, erro: 'Nota não encontrada' }, 404);
+
+  const agora = new Date().toISOString();
+  // Substitui tudo: apaga o rateio atual e insere o novo, num batch só.
+  const comandos = [c.env.DB.prepare('DELETE FROM nota_rateio WHERE nota_id = ?').bind(id)];
+  for (const item of norm.itens) {
+    comandos.push(
+      c.env.DB.prepare(
+        'INSERT INTO nota_rateio (id, nota_id, rotulo, valor_centavos, criado_em) VALUES (?, ?, ?, ?, ?)'
+      ).bind(crypto.randomUUID(), id, item.rotulo, item.valor_centavos, agora)
+    );
+  }
+  comandos.push(
+    c.env.DB.prepare(
+      `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+       VALUES (?, ?, 'rateio_alterado', ?, ?, ?, ?)`
+    ).bind(
+      crypto.randomUUID(),
+      id,
+      JSON.stringify({ linhas: norm.itens.length, total: norm.itens.reduce((s, i) => s + i.valor_centavos, 0) }),
+      c.req.header('cf-connecting-ip') ?? null,
+      c.req.header('user-agent') ?? null,
+      agora
+    )
+  );
+  await c.env.DB.batch(comandos);
+
+  return c.json({ ok: true, nota: await montarNotaDetalhe(c.env.DB, id) });
+});
+
+// ---- Anexos da nota (Fase 3E): Ordens de Serviço e outros arquivos ----
+
+/** Tipos de anexo aceitos (PDF e fotos — a OS costuma ser um dos dois). */
+const ANEXO_TIPOS_OK = new Set(['application/pdf', 'image/jpeg', 'image/png', 'image/webp']);
+
+/** Resolve o content-type do anexo pelo tipo do arquivo OU pela extensão. */
+function contentTypeAnexo(arquivo: File): string | null {
+  const tipo = (arquivo.type || '').toLowerCase().split(';')[0].trim();
+  if (ANEXO_TIPOS_OK.has(tipo)) return tipo;
+  const nome = arquivo.name.toLowerCase();
+  if (nome.endsWith('.pdf')) return 'application/pdf';
+  if (nome.endsWith('.jpg') || nome.endsWith('.jpeg')) return 'image/jpeg';
+  if (nome.endsWith('.png')) return 'image/png';
+  if (nome.endsWith('.webp')) return 'image/webp';
+  return null;
+}
+
+/** Nome de arquivo seguro pra compor a chave do R2 (sem path/caracteres soltos). */
+function nomeSeguroAnexo(nome: string): string {
+  const semCaminho = nome.split(/[\\/]/).pop() ?? 'anexo';
+  const limpo = semCaminho.replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^_+|_+$/g, '');
+  return (limpo || 'anexo').slice(0, 80);
+}
+
+// POST /api/notas/:id/anexos — multipart { arquivo, tipo? ('os'|'outro') }.
+// Salva no R2 (anexos/{nota_id}/...), grava a linha e audita. Se for uma OS
+// (e houver ANTHROPIC_API_KEY), um RESUMO por IA roda em background — texto do
+// PDF quando há camada de texto; senão o próprio arquivo (escaneado/foto) vai
+// como imagem pro modelo. Falha da IA nunca afeta o upload.
+notasRouter.post('/:id/anexos', async (c) => {
+  const id = c.req.param('id');
+
+  let corpo: Record<string, string | File>;
+  try {
+    corpo = (await c.req.parseBody()) as Record<string, string | File>;
+  } catch {
+    return c.json(
+      { ok: false, erro: "Envie o arquivo como multipart/form-data no campo 'arquivo'." },
+      400
+    );
+  }
+  const arquivo = corpo['arquivo'];
+  if (!(arquivo instanceof File)) {
+    return c.json({ ok: false, erro: "Envie o anexo no campo 'arquivo'." }, 400);
+  }
+  if (arquivo.size > TAMANHO_MAXIMO) {
+    return c.json({ ok: false, erro: 'O anexo é grande demais — o limite é 10 MB.' }, 400);
+  }
+  const contentType = contentTypeAnexo(arquivo);
+  if (!contentType) {
+    return c.json(
+      { ok: false, erro: 'Tipo de anexo não aceito — envie PDF ou foto (JPG/PNG/WebP).' },
+      400
+    );
+  }
+  const tipo = corpo['tipo'] === 'os' ? 'os' : 'outro';
+  // Estágio 5: a leitura por IA da OS agora é OPT-IN — só roda quando o admin
+  // escolhe "Anexar e ler com IA" (ler_ia='sim'). "Apenas anexar" = sem IA.
+  const lerIa = corpo['ler_ia'] === 'sim';
+
+  const nota = await c.env.DB.prepare('SELECT id, placas, placa FROM notas WHERE id = ?')
+    .bind(id)
+    .first<{ id: string; placas: string | null; placa: string | null }>();
+  if (!nota) return c.json({ ok: false, erro: 'Nota não encontrada' }, 404);
+
+  const quantos = await c.env.DB.prepare(
+    'SELECT COUNT(*) AS n FROM nota_anexos WHERE nota_id = ?'
+  )
+    .bind(id)
+    .first<{ n: number }>();
+  if ((quantos?.n ?? 0) >= 10) {
+    return c.json({ ok: false, erro: 'No máximo 10 anexos por nota.' }, 400);
+  }
+
+  const anexoId = crypto.randomUUID();
+  const agora = new Date().toISOString();
+  const nomeOriginal = nomeSeguroAnexo(arquivo.name);
+  const r2Key = `anexos/${id}/${anexoId.slice(0, 8)}-${nomeOriginal}`;
+  const bytes = await arquivo.arrayBuffer();
+
+  await c.env.STORAGE.put(r2Key, bytes, { httpMetadata: { contentType } });
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `INSERT INTO nota_anexos (id, nota_id, tipo, nome, r2_key, content_type, tamanho, criado_em)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(anexoId, id, tipo, nomeOriginal, r2Key, contentType, arquivo.size, agora),
+    c.env.DB.prepare(
+      `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+       VALUES (?, ?, 'anexo_adicionado', ?, ?, ?, ?)`
+    ).bind(
+      crypto.randomUUID(),
+      id,
+      JSON.stringify({ anexo_id: anexoId, tipo, nome: nomeOriginal, tamanho: arquivo.size }),
+      c.req.header('cf-connecting-ip') ?? null,
+      c.req.header('user-agent') ?? null,
+      agora
+    ),
+  ]);
+
+  // Resumo por IA (só pra OS E quando pedido): em background, nunca trava a
+  // resposta. Sem ler_ia='sim' NENHUMA chamada de IA acontece (economia real).
+  const apiKey = c.env.ANTHROPIC_API_KEY;
+  if (tipo === 'os' && lerIa && apiKey) {
+    const placasDaNota = lerPlacas(nota.placas, nota.placa);
+    const resumoEmSegundoPlano = (async () => {
+      try {
+        let texto: string | null = null;
+        if (contentType === 'application/pdf') {
+          // extrairTextoPdf DETACHA o buffer que recebe — passa uma CÓPIA
+          texto = await extrairTextoPdf(bytes.slice(0));
+        }
+        const resultado = await gerarResumoOs(
+          {
+            nome: nomeOriginal,
+            texto,
+            base64: texto ? null : arrayBufferParaBase64(bytes),
+            contentType,
+            placasDaNota,
+          },
+          apiKey
+        );
+        if (resultado?.resumo) {
+          let resumo = resultado.resumo;
+          // Placa achada na OS e ainda não vinculada à nota → aparece no resumo
+          // (só informativo — vincular de verdade é decisão do admin)
+          if (resultado.placa && !placasDaNota.includes(resultado.placa)) {
+            resumo = `${resumo} (placa ${resultado.placa})`;
+          }
+          await c.env.DB.prepare(
+            `UPDATE nota_anexos SET resumo_ia = ? WHERE id = ? AND resumo_ia IS NULL`
+          )
+            .bind(resumo.slice(0, 220), anexoId)
+            .run();
+        }
+      } catch (erro) {
+        console.error('Resumo da OS falhou (ignorado — anexo já está salvo):', erro);
+      }
+    })();
+    try {
+      c.executionCtx.waitUntil(resumoEmSegundoPlano);
+    } catch {
+      // Ambiente sem waitUntil (teste local fora do Workers): roda solto mesmo
+      void resumoEmSegundoPlano;
+    }
+  }
+
+  return c.json({ ok: true, nota: await montarNotaDetalhe(c.env.DB, id) }, 201);
+});
+
+// DELETE /api/notas/:id/anexos/:anexoId — remove um anexo (linha + objeto R2)
+notasRouter.delete('/:id/anexos/:anexoId', async (c) => {
+  const id = c.req.param('id');
+  const anexoId = c.req.param('anexoId');
+  const anexo = await c.env.DB.prepare(
+    'SELECT id, r2_key, nome, tipo FROM nota_anexos WHERE id = ? AND nota_id = ?'
+  )
+    .bind(anexoId, id)
+    .first<{ id: string; r2_key: string; nome: string; tipo: string }>();
+  if (!anexo) return c.json({ ok: false, erro: 'Anexo não encontrado.' }, 404);
+
+  const agora = new Date().toISOString();
+  await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM nota_anexos WHERE id = ? AND nota_id = ?').bind(anexoId, id),
+    c.env.DB.prepare(
+      `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+       VALUES (?, ?, 'anexo_removido', ?, ?, ?, ?)`
+    ).bind(
+      crypto.randomUUID(),
+      id,
+      JSON.stringify({ anexo_id: anexoId, tipo: anexo.tipo, nome: anexo.nome }),
+      c.req.header('cf-connecting-ip') ?? null,
+      c.req.header('user-agent') ?? null,
+      agora
+    ),
+  ]);
+  // R2 depois do banco — falha aqui não desfaz a remoção (objeto órfão só custa)
+  try {
+    await c.env.STORAGE.delete(anexo.r2_key);
+  } catch (erro) {
+    console.error('Falha ao apagar anexo do R2 (ignorada):', anexo.r2_key, erro);
+  }
+
+  return c.json({ ok: true, nota: await montarNotaDetalhe(c.env.DB, id) });
+});
+
+// GET /api/notas/:id/anexos/:anexoId/arquivo — serve o anexo pro admin
+// (fetch autenticado + blob no front, como os outros downloads). A chave é
+// validada por prefixo — não dá pra pedir arquivo arbitrário do bucket.
+notasRouter.get('/:id/anexos/:anexoId/arquivo', async (c) => {
+  const id = c.req.param('id');
+  const anexoId = c.req.param('anexoId');
+  const anexo = await c.env.DB.prepare(
+    'SELECT r2_key, nome, content_type FROM nota_anexos WHERE id = ? AND nota_id = ?'
+  )
+    .bind(anexoId, id)
+    .first<{ r2_key: string; nome: string; content_type: string | null }>();
+  if (!anexo || !anexo.r2_key.startsWith(`anexos/${id}/`)) {
+    return c.json({ ok: false, erro: 'Anexo não encontrado.' }, 404);
+  }
+  const objeto = await c.env.STORAGE.get(anexo.r2_key);
+  if (!objeto) return c.json({ ok: false, erro: 'Anexo não encontrado.' }, 404);
+  return new Response(objeto.body, {
+    status: 200,
+    headers: {
+      'Content-Type': anexo.content_type ?? 'application/octet-stream',
+      'Content-Disposition': `inline; filename="${anexo.nome}"`,
+      'X-Content-Type-Options': 'nosniff',
+    },
+  });
+});
+
 // GET /api/notas/:id — detalhe completo com a trilha de eventos
 notasRouter.get('/:id', async (c) => {
   const nota = await montarNotaDetalhe(c.env.DB, c.req.param('id'));
@@ -1659,60 +2975,89 @@ notasRouter.get('/:id', async (c) => {
   return c.json({ ok: true, nota });
 });
 
-// PUT /api/notas/:id/placa — o admin corrige/preenche/remove a placa.
-// { placa: "ABC1D23" } grava; { placa: null } (ou "") remove. Tudo auditado.
+// PUT /api/notas/:id/placa — o admin corrige/preenche/remove a(s) placa(s).
+// Fase 3C: aceita { placas: ["ABC1D23","XYZ4E56"] } (lista) OU, retrocompat,
+// { placa: "ABC1D23" } / { placa: null } (uma só / remover). Escrita dupla:
+// grava a lista canônica em notas.placas e a 1ª em notas.placa. Tudo auditado.
 notasRouter.put('/:id/placa', async (c) => {
   const id = c.req.param('id');
 
-  let corpo: { placa?: unknown };
+  let corpo: { placa?: unknown; placas?: unknown };
   try {
     corpo = await c.req.json();
   } catch {
     return c.json({ ok: false, erro: 'Envie os dados em JSON.' }, 400);
   }
 
-  const bruto = corpo.placa;
-  let placa: string | null = null;
-  if (bruto !== null && bruto !== undefined && bruto !== '') {
-    if (typeof bruto !== 'string') {
-      return c.json({ ok: false, erro: 'Placa inválida — envie um texto.' }, 400);
-    }
-    placa = normalizarPlaca(bruto);
-    if (!placa) {
+  // Resolve a lista de placas a partir de `placas` (preferido) ou `placa`.
+  let placas: string[];
+  if (Array.isArray(corpo.placas)) {
+    const brutas = corpo.placas.filter(
+      (x): x is string => typeof x === 'string' && x.trim() !== ''
+    );
+    placas = normalizarPlacas(brutas);
+    if (brutas.length > 0 && placas.length === 0) {
       return c.json(
-        { ok: false, erro: 'Placa inválida — use o formato ABC1234 ou ABC1D23.' },
+        { ok: false, erro: 'Placa(s) inválida(s) — use o formato ABC1234 ou ABC1D23.' },
         400
       );
+    }
+    if (placas.length > 10) {
+      return c.json({ ok: false, erro: 'No máximo 10 placas por nota.' }, 400);
+    }
+  } else {
+    const bruto = corpo.placa;
+    if (bruto === null || bruto === undefined || bruto === '') {
+      placas = [];
+    } else if (typeof bruto !== 'string') {
+      return c.json({ ok: false, erro: 'Placa inválida — envie um texto.' }, 400);
+    } else {
+      const p = normalizarPlaca(bruto);
+      if (!p) {
+        return c.json(
+          { ok: false, erro: 'Placa inválida — use o formato ABC1234 ou ABC1D23.' },
+          400
+        );
+      }
+      placas = [p];
     }
   }
 
   const nota = await c.env.DB.prepare(
-    `SELECT n.placa, g.tipo AS gestor_tipo
+    `SELECT n.placa, n.emitente_cnpj, g.tipo AS gestor_tipo
      FROM notas n
      LEFT JOIN gestores g ON g.id = n.gestor_id
      WHERE n.id = ?`
   )
     .bind(id)
-    .first<{ placa: string | null; gestor_tipo: string | null }>();
+    .first<{ placa: string | null; emitente_cnpj: string | null; gestor_tipo: string | null }>();
   if (!nota) {
     return c.json({ ok: false, erro: 'Nota não encontrada' }, 404);
   }
 
   const agora = new Date().toISOString();
-  // Removeu a placa de nota de manutenção → volta o aviso "falta a placa"
-  const placaAusente = placa === null && nota.gestor_tipo === 'manutencao' ? 1 : 0;
+  const { placa, placasJson } = valoresPlacas(placas);
+  // Sem nenhuma placa → aviso "falta a placa" SÓ em nota de manutenção e se o
+  // fornecedor não estiver dispensado (item 3 — "placa não obrigatória").
+  const politicaPlaca = await politicaDoFornecedor(c.env.DB, nota.emitente_cnpj);
+  const placaAusente =
+    placas.length === 0 &&
+    nota.gestor_tipo === 'manutencao' &&
+    politicaPlaca?.placa_dispensada !== 1
+      ? 1
+      : 0;
 
   await c.env.DB.batch([
     c.env.DB.prepare(
-      `UPDATE notas SET placa = ?, placa_origem = ?, placa_ausente = ?, atualizada_em = ? WHERE id = ?`
-    ).bind(placa, placa ? 'manual' : null, placaAusente, agora, id),
+      `UPDATE notas SET placa = ?, placas = ?, placa_origem = ?, placa_ausente = ?, atualizada_em = ? WHERE id = ?`
+    ).bind(placa, placasJson, placas.length > 0 ? 'manual' : null, placaAusente, agora, id),
     c.env.DB.prepare(
       `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
        VALUES (?, ?, 'placa_editada', ?, ?, ?, ?)`
     ).bind(
       crypto.randomUUID(),
       id,
-      JSON.stringify({ antes: nota.placa, depois: placa, origem: 'admin' }),
+      JSON.stringify({ antes: nota.placa, depois: placa, placas, origem: 'admin' }),
       c.req.header('cf-connecting-ip') ?? null,
       c.req.header('user-agent') ?? null,
       agora
@@ -1796,6 +3141,44 @@ notasRouter.put('/:id', async (c) => {
     if (v !== nota.valor) mudou('valor', v, nota.valor);
   }
 
+  // Valor BRUTO (NFS-e com retenção). A invariante do sistema é `bruto >
+  // líquido` — é ela que SIGNIFICA "há retenção". Duas coisas acontecem aqui:
+  //  1. bruto enviado explicitamente igual/menor que o líquido = engano do
+  //     admin → 400 (melhor avisar que descartar calado);
+  //  2. o admin baixa só o LÍQUIDO e o bruto antigo deixa de fazer sentido →
+  //     zeramos o bruto (senão a tela mostraria retenção negativa). Vai pro
+  //     antes/depois da auditoria como qualquer outra mudança.
+  const valorFinal = 'valor' in corpo && typeof corpo.valor === 'number' ? corpo.valor : nota.valor;
+  if ('valor_bruto' in corpo) {
+    const v = corpo.valor_bruto;
+    let novo: number | null = null;
+    if (v !== null && v !== undefined) {
+      if (typeof v !== 'number' || !Number.isInteger(v) || v <= 0) {
+        return c.json(
+          { ok: false, erro: 'Valor bruto inválido — envie em centavos (número inteiro).' },
+          400
+        );
+      }
+      if (valorFinal !== null && v <= valorFinal) {
+        return c.json(
+          {
+            ok: false,
+            erro: 'O valor bruto precisa ser MAIOR que o líquido. Se não houve retenção, envie o bruto como nulo.',
+          },
+          400
+        );
+      }
+      novo = v;
+    }
+    if (novo !== nota.valor_bruto) mudou('valor_bruto', novo, nota.valor_bruto);
+  } else if (
+    nota.valor_bruto !== null &&
+    valorFinal !== null &&
+    nota.valor_bruto <= valorFinal
+  ) {
+    mudou('valor_bruto', null, nota.valor_bruto);
+  }
+
   if ('numero' in corpo) {
     const novo = textoOuNull(corpo.numero);
     if (novo !== nota.numero) mudou('numero', novo, nota.numero);
@@ -1862,12 +3245,32 @@ notasRouter.put('/:id', async (c) => {
     if (v.trim() !== nota.gestor_id) mudou('gestor_id', v.trim(), nota.gestor_id);
   }
 
-  // placa_ausente é derivado (placa vazia + gestor de manutenção). Recalcula
-  // sem auditar (é flag interno, não um campo que o admin editou "à mão").
-  const placaAusenteNovo = nota.placa === null && gestorTipo === 'manutencao' ? 1 : 0;
+  // placa_ausente é derivado (placa vazia + nota de MANUTENÇÃO + fornecedor NÃO
+  // dispensado — item 3). Recalcula sem auditar (é flag interno). Usa o CNPJ
+  // FINAL e o gestor FINAL (ambos podem ter sido editados).
+  const cnpjFinal = ('emitente_cnpj' in depois ? depois.emitente_cnpj : nota.emitente_cnpj) as
+    | string
+    | null;
+  const politicaEdicao = await politicaDoFornecedor(c.env.DB, cnpjFinal);
+  const placaAusenteNovo =
+    nota.placa === null && gestorTipo === 'manutencao' && politicaEdicao?.placa_dispensada !== 1
+      ? 1
+      : 0;
   if (placaAusenteNovo !== nota.placa_ausente) {
     sets.push('placa_ausente = ?');
     binds.push(placaAusenteNovo);
+  }
+
+  // Trocar o destinatário faz o link (token) da nota resolver pro NOVO gestor —
+  // e o token dá acesso à FILA INTEIRA dele. Um token ativo emitido pro gestor
+  // ANTIGO passaria a abrir a fila do novo (e, sem PIN, aprovar as notas dele).
+  // Então, ao trocar, invalida os tokens ativos da nota (abaixo, no batch); se
+  // ela estava aguardando aprovação, volta pra 'recebida' — o admin reenvia pro
+  // novo destinatário, gerando um link novo. Ver análise 08/07/2026.
+  const trocouDestinatario = 'gestor_id' in depois;
+  const reverterParaRecebida = trocouDestinatario && nota.status === 'enviada_gestor';
+  if (reverterParaRecebida) {
+    sets.push(`status = 'recebida'`);
   }
 
   if (sets.length === 0) {
@@ -1879,29 +3282,19 @@ notasRouter.put('/:id', async (c) => {
   sets.push('atualizada_em = ?');
   binds.push(agora);
   binds.push(id);
+  // Guarda de status: o UPDATE só aplica se a nota ainda está no status lido
+  // lá em cima. Fecha a corrida com a aprovação pelo link (o gestor autoriza
+  // enquanto o admin edita) — sem isso, o revert pra 'recebida' da troca de
+  // destinatário podia DESCARTAR uma autorização. Ver análise 08/07/2026.
+  binds.push(nota.status);
 
-  const comandos = [
-    c.env.DB.prepare(`UPDATE notas SET ${sets.join(', ')} WHERE id = ?`).bind(...binds),
-  ];
-  // Só registra evento se um campo VISÍVEL mudou (não polui a trilha quando só
-  // o flag interno placa_ausente foi recalculado)
-  if (Object.keys(depois).length > 0) {
-    comandos.push(
-      c.env.DB.prepare(
-        `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
-         VALUES (?, ?, 'nota_editada', ?, ?, ?, ?)`
-      ).bind(
-        crypto.randomUUID(),
-        id,
-        JSON.stringify({ antes, depois }),
-        c.req.header('cf-connecting-ip') ?? null,
-        c.req.header('user-agent') ?? null,
-        agora
-      )
-    );
-  }
+  let atualizacao: D1Result;
   try {
-    await c.env.DB.batch(comandos);
+    atualizacao = await c.env.DB.prepare(
+      `UPDATE notas SET ${sets.join(', ')} WHERE id = ? AND status = ?`
+    )
+      .bind(...binds)
+      .run();
   } catch (erro) {
     // Edição que faria a nota colidir com outra (constraint da 0011:
     // CNPJ + número + série de nota sem chave)
@@ -1923,6 +3316,63 @@ notasRouter.put('/:id', async (c) => {
     }
     throw erro;
   }
+  if (atualizacao.meta.changes !== 1) {
+    return c.json(
+      {
+        ok: false,
+        erro: 'A nota mudou de situação enquanto você editava (provavelmente foi respondida pelo gestor). Recarregue a página e confira.',
+      },
+      409
+    );
+  }
+
+  // Auditoria + invalidação de link só DEPOIS da edição confirmada (senão a
+  // trilha registraria uma edição que a guarda de status rejeitou).
+  const comandos: D1PreparedStatement[] = [];
+  // Só registra evento se um campo VISÍVEL mudou (não polui a trilha quando só
+  // o flag interno placa_ausente foi recalculado)
+  if (Object.keys(depois).length > 0) {
+    comandos.push(
+      c.env.DB.prepare(
+        `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+         VALUES (?, ?, 'nota_editada', ?, ?, ?, ?)`
+      ).bind(
+        crypto.randomUUID(),
+        id,
+        JSON.stringify({ antes, depois }),
+        c.req.header('cf-connecting-ip') ?? null,
+        c.req.header('user-agent') ?? null,
+        agora
+      )
+    );
+  }
+  // Mata o link antigo quando o destinatário muda (ver comentário acima).
+  if (trocouDestinatario) {
+    comandos.push(
+      c.env.DB.prepare(
+        `UPDATE tokens SET status = 'invalidado' WHERE nota_id = ? AND status = 'ativo'`
+      ).bind(id),
+      c.env.DB.prepare(
+        `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+         VALUES (?, ?, 'link_invalidado', ?, ?, ?, ?)`
+      ).bind(
+        crypto.randomUUID(),
+        id,
+        JSON.stringify({
+          motivo: 'troca de destinatário na edição',
+          gestor_anterior: nota.gestor_id,
+          gestor_novo: depois.gestor_id,
+          voltou_para_recebida: reverterParaRecebida,
+        }),
+        c.req.header('cf-connecting-ip') ?? null,
+        c.req.header('user-agent') ?? null,
+        agora
+      )
+    );
+  }
+  if (comandos.length > 0) {
+    await c.env.DB.batch(comandos);
+  }
 
   return c.json({ ok: true, nota: await montarNotaDetalhe(c.env.DB, id) });
 });
@@ -1935,7 +3385,7 @@ notasRouter.put('/:id', async (c) => {
 notasRouter.delete('/:id', async (c) => {
   const id = c.req.param('id');
   const nota = await c.env.DB.prepare(
-    `SELECT id, status, emitente_nome, valor, arquivo_r2_key, boleto_r2_key, snapshot_r2_key
+    `SELECT id, status, emitente_nome, valor, arquivo_r2_key, boleto_r2_key, snapshot_r2_key, danfe_r2_key
      FROM notas WHERE id = ?`
   )
     .bind(id)
@@ -1947,13 +3397,46 @@ notasRouter.delete('/:id', async (c) => {
       arquivo_r2_key: string | null;
       boleto_r2_key: string | null;
       snapshot_r2_key: string | null;
+      danfe_r2_key: string | null;
     }>();
   if (!nota) return c.json({ ok: false, erro: 'Nota não encontrada' }, 404);
   if (nota.status === 'autorizada' || nota.status === 'enviada_financeiro') {
     return c.json({ ok: false, erro: 'Nota já autorizada não pode ser excluída.' }, 400);
   }
 
+  // Nota dentro de uma guia de pagamento ATIVA não pode sair: a guia congelou
+  // o valor_total e o PDF no R2 lista a nota — excluir deixaria os dois
+  // mentindo (total maior que a soma real, nota fantasma no PDF). E a guia
+  // PODE conter nota ainda não autorizada (decisão de 08/07: gerar guia antes
+  // da aprovação é permitido), então o bloqueio de status acima não cobre.
+  // Caminho: gerar a guia de novo sem esta nota (a atual vira 'substituida',
+  // que não bloqueia) e aí excluir. Ver análise 08/07/2026.
+  const guiaAtiva = await c.env.DB.prepare(
+    `SELECT g.numero FROM guia_notas gn
+      JOIN guias_pagamento g ON g.id = gn.guia_id
+     WHERE gn.nota_id = ? AND g.status = 'ativa'
+     LIMIT 1`
+  )
+    .bind(id)
+    .first<{ numero: string }>();
+  if (guiaAtiva) {
+    return c.json(
+      {
+        ok: false,
+        erro: `Esta nota está na guia de pagamento ${guiaAtiva.numero}. Gere a guia de novo sem esta nota (a atual vira "substituída") e depois exclua.`,
+      },
+      400
+    );
+  }
+
   const agora = new Date().toISOString();
+  // Chaves dos anexos (Fase 3E) ANTES do batch — depois as linhas já eram
+  const { results: anexosParaApagar } = await c.env.DB.prepare(
+    'SELECT r2_key FROM nota_anexos WHERE nota_id = ?'
+  )
+    .bind(id)
+    .all<{ r2_key: string }>();
+
   // Ordem importa: o D1 confere as FKs no fim do lote, então apagamos os
   // filhos (eventos, tokens) antes da nota. O breadcrumb tem nota_id NULL, então
   // sobrevive ao DELETE de eventos_auditoria WHERE nota_id = id.
@@ -1975,14 +3458,42 @@ notasRouter.delete('/:id', async (c) => {
     ),
     c.env.DB.prepare('DELETE FROM eventos_auditoria WHERE nota_id = ?').bind(id),
     c.env.DB.prepare('DELETE FROM tokens WHERE nota_id = ?').bind(id),
-    // Cinto de segurança da FK: nota em guia é sempre autorizada (bloqueada
-    // acima), mas se a regra mudar um dia o vínculo não pode sobrar órfão
+    // Observações (3B), rateio (3D) e anexos (3E) — sem FK, limpam junto
+    c.env.DB.prepare('DELETE FROM nota_comentarios WHERE nota_id = ?').bind(id),
+    c.env.DB.prepare('DELETE FROM nota_rateio WHERE nota_id = ?').bind(id),
+    c.env.DB.prepare('DELETE FROM nota_anexos WHERE nota_id = ?').bind(id),
+    // Só sobram vínculos de guia SUBSTITUÍDA (guia ativa bloqueia a exclusão
+    // acima) — limpa pra FK não sobrar órfã
     c.env.DB.prepare('DELETE FROM guia_notas WHERE nota_id = ?').bind(id),
     c.env.DB.prepare('DELETE FROM notas WHERE id = ?').bind(id),
   ]);
 
+  // Avisos órfãos: qualquer aviso ABERTO da Central que apontava pra esta nota
+  // (nota_id OU nota_existente_id no payload) vira 'ignorado' — senão sobra um
+  // aviso com botão "Abrir nota" quebrado. Não pode travar a exclusão (mesma
+  // regra de ouro do lib/avisos.ts): erro aqui só é logado, a nota já saiu.
+  try {
+    await c.env.DB.prepare(
+      `UPDATE avisos
+          SET status = 'ignorado', lido = 1, atualizado_em = ?
+        WHERE status = 'aberto'
+          AND (json_extract(payload, '$.nota_id') = ?
+            OR json_extract(payload, '$.nota_existente_id') = ?)`
+    )
+      .bind(agora, id, id)
+      .run();
+  } catch (erro) {
+    console.error('Falha ao arquivar avisos da nota excluída (ignorada):', erro);
+  }
+
   // Arquivos do R2 (fora do lote do D1) — falha aqui não desfaz a exclusão
-  for (const chave of [nota.arquivo_r2_key, nota.boleto_r2_key, nota.snapshot_r2_key]) {
+  for (const chave of [
+    nota.arquivo_r2_key,
+    nota.boleto_r2_key,
+    nota.snapshot_r2_key,
+    nota.danfe_r2_key,
+    ...anexosParaApagar.map((a) => a.r2_key),
+  ]) {
     if (chave) {
       try {
         await c.env.STORAGE.delete(chave);
@@ -2004,12 +3515,27 @@ notasRouter.post('/:id/enviar-whatsapp', async (c) => {
     return c.json({ ok: false, erro: 'Erro interno do servidor.' }, 500);
   }
 
+  // Trava do "link sempre válido": valida a base do magic link ANTES de mexer
+  // em qualquer nota. Base torta = envio barrado, nunca um link quebrado no zap.
+  let baseUrl: string;
+  try {
+    baseUrl = normalizarBaseUrl(c.env.PUBLIC_BASE_URL);
+  } catch (erro) {
+    console.error('PUBLIC_BASE_URL inválida — envio barrado:', erro);
+    return c.json(
+      { ok: false, erro: 'Configuração do link do sistema está inválida — nada foi enviado. Avise o suporte.' },
+      500
+    );
+  }
+
   const id = c.req.param('id');
   const nota = await c.env.DB.prepare(
-    `SELECT n.id, n.status, n.numero, n.emitente_nome, n.valor, n.data_emissao,
+    `SELECT n.id, n.status, n.numero, n.emitente_nome, n.valor, n.data_emissao, n.descartada,
+            (n.rota_estoque = 1 OR COALESCE(f.rota_estoque, 0) = 1) AS eh_estoque,
             g.id AS gestor_id, g.nome AS gestor_nome, g.whatsapp AS gestor_whatsapp
      FROM notas n
      LEFT JOIN gestores g ON g.id = n.gestor_id
+     LEFT JOIN fornecedores f ON f.cnpj = n.emitente_cnpj
      WHERE n.id = ?`
   )
     .bind(id)
@@ -2020,6 +3546,8 @@ notasRouter.post('/:id/enviar-whatsapp', async (c) => {
       emitente_nome: string | null;
       valor: number | null;
       data_emissao: string | null;
+      descartada: number;
+      eh_estoque: number;
       gestor_id: string | null;
       gestor_nome: string | null;
       gestor_whatsapp: string | null;
@@ -2027,6 +3555,18 @@ notasRouter.post('/:id/enviar-whatsapp', async (c) => {
 
   if (!nota) {
     return c.json({ ok: false, erro: 'Nota não encontrada' }, 404);
+  }
+  // Nota descartada (fornecedor filtrado) não vai pro gestor — recupere antes.
+  if (nota.descartada === 1) {
+    return c.json({ ok: false, erro: 'Esta nota está descartada — recupere-a antes de enviar.' }, 400);
+  }
+  // Nota de estoque não vai pro gestor regional — quem decide é o pessoal do
+  // estoque, na área deles. Ela fica na fila do estoque até ser autorizada.
+  if (nota.eh_estoque === 1) {
+    return c.json(
+      { ok: false, erro: 'Esta é uma nota de estoque — ela é conferida pelo pessoal do estoque, não vai pro gestor.' },
+      400
+    );
   }
   if (!nota.gestor_id || !nota.gestor_whatsapp || !nota.gestor_nome) {
     return c.json({ ok: false, erro: 'A nota não tem gestor definido.' }, 400);
@@ -2051,11 +3591,45 @@ notasRouter.post('/:id/enviar-whatsapp', async (c) => {
   const ip = c.req.header('cf-connecting-ip') ?? null;
   const userAgent = c.req.header('user-agent') ?? null;
 
+  // Delegação (Fase 2): se o gestor da nota está em delegação vigente, a nota é
+  // REATRIBUÍDA ao suplente neste envio — o link vai pro WhatsApp dele, o PIN e
+  // a fila passam a ser dele. gestor_id muda de verdade (auditado), como no
+  // override do lote. Uma hop só; suplente inativo é ignorado (resolver exige
+  // ativo).
+  const delegacao = await resolverDelegacaoVigente(c.env.DB, nota.gestor_id, hojeYmd(new Date()));
+  const destinoNome = delegacao ? delegacao.suplente_nome : nota.gestor_nome;
+  const destinoWhatsapp = delegacao ? delegacao.suplente_whatsapp : nota.gestor_whatsapp;
+
   const eventoAuditoria = (tipoEvento: string, detalhes: Record<string, unknown>) =>
     c.env.DB.prepare(
       `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
        VALUES (?, ?, ?, ?, ?, ?, ?)`
     ).bind(crypto.randomUUID(), id, tipoEvento, JSON.stringify(detalhes), ip, userAgent, agora);
+
+  // Transição atômica: só (re)envia se a nota ainda não foi decidida. Fecha a
+  // corrida entre o SELECT lá em cima e este UPDATE (ex.: o gestor autoriza
+  // pelo link no mesmo instante em que o admin reenvia). Sem a guarda de
+  // status, o reenvio REVERTIA uma nota já autorizada de volta pra fila e
+  // podia perder o pagamento. Reenvio de recusada zera motivo/respondida
+  // antigos (senão a nota fica "aguardando" carregando o motivo velho). Ver
+  // análise 08/07/2026. Quando há delegação, o mesmo UPDATE reatribui gestor_id.
+  const transicao = await c.env.DB.prepare(
+    delegacao
+      ? `UPDATE notas
+            SET status = 'enviada_gestor', gestor_id = ?, motivo_recusa = NULL, respondida_em = NULL, atualizada_em = ?
+          WHERE id = ? AND status IN ('recebida', 'enviada_gestor', 'recusada')`
+      : `UPDATE notas
+            SET status = 'enviada_gestor', motivo_recusa = NULL, respondida_em = NULL, atualizada_em = ?
+          WHERE id = ? AND status IN ('recebida', 'enviada_gestor', 'recusada')`
+  )
+    .bind(...(delegacao ? [delegacao.suplente_id, agora, id] : [agora, id]))
+    .run();
+  if (transicao.meta.changes !== 1) {
+    return c.json(
+      { ok: false, erro: 'Esta nota já foi autorizada — não faz sentido reenviar o link.' },
+      409
+    );
+  }
 
   const comandos = [
     // Reenvio invalida QUALQUER token anterior ainda ativo (seção 7.1)
@@ -2066,22 +3640,27 @@ notasRouter.post('/:id/enviar-whatsapp', async (c) => {
       `INSERT INTO tokens (id, nota_id, token_hash, status, expira_em, criado_em)
        VALUES (?, ?, ?, 'ativo', ?, ?)`
     ).bind(crypto.randomUUID(), id, tokenHash, expiraEm, agora),
-    c.env.DB.prepare(`UPDATE notas SET status = 'enviada_gestor', atualizada_em = ? WHERE id = ?`).bind(
-      agora,
-      id
-    ),
     eventoAuditoria('link_gerado', { expira_em: expiraEm }),
   ];
+  if (delegacao) {
+    comandos.push(
+      eventoAuditoria('delegacao_aplicada', {
+        de: nota.gestor_id,
+        para: delegacao.suplente_id,
+        delegacao_id: delegacao.delegacao_id,
+      })
+    );
+  }
   if (ehReenvio) {
     comandos.push(eventoAuditoria('reenvio', { status_anterior: nota.status }));
   }
-  comandos.push(eventoAuditoria('link_enviado', { gestor: nota.gestor_nome }));
+  comandos.push(eventoAuditoria('link_enviado', { gestor: destinoNome, delegado: !!delegacao }));
   await c.env.DB.batch(comandos);
 
-  const magicLink = `${c.env.PUBLIC_BASE_URL}/a/${token}`;
+  const magicLink = `${baseUrl}/a/${token}`;
   const waUrl = montarLinkWhatsApp({
-    gestorNome: nota.gestor_nome,
-    gestorWhatsapp: nota.gestor_whatsapp,
+    gestorNome: destinoNome,
+    gestorWhatsapp: destinoWhatsapp,
     emitenteNome: nota.emitente_nome ?? '(emitente não informado)',
     valorCentavos: nota.valor,
     numero: nota.numero,
@@ -2109,7 +3688,20 @@ notasRouter.post('/enviar-lote', async (c) => {
     return c.json({ ok: false, erro: 'Erro interno do servidor.' }, 500);
   }
 
-  let corpo: { nota_ids?: unknown; override_gestor_id?: unknown; estoque?: unknown };
+  // Trava do "link sempre válido" (igual à rota de nota única): base torta =
+  // lote inteiro barrado antes de tocar em qualquer nota.
+  let baseUrl: string;
+  try {
+    baseUrl = normalizarBaseUrl(c.env.PUBLIC_BASE_URL);
+  } catch (erro) {
+    console.error('PUBLIC_BASE_URL inválida — envio em lote barrado:', erro);
+    return c.json(
+      { ok: false, erro: 'Configuração do link do sistema está inválida — nada foi enviado. Avise o suporte.' },
+      500
+    );
+  }
+
+  let corpo: { nota_ids?: unknown; override_gestor_id?: unknown; estoque?: unknown; modo?: unknown };
   try {
     corpo = await c.req.json();
   } catch {
@@ -2117,6 +3709,12 @@ notasRouter.post('/enviar-lote', async (c) => {
   }
   // Etapa 5: "pedir códigos de estoque" marcado no envio vale pro lote inteiro
   const marcarEstoque = corpo.estoque === true;
+  // Modo do envio: 'link' (padrão — mensagem com o link de autorização) ou
+  // 'aviso' (mensagem com o link da PÁGINA PERMANENTE do aprovador, /p/…).
+  // Qualquer valor estranho cai no padrão. O modo só muda a MENSAGEM final:
+  // toda a mecânica (transições, token novo por nota, eventos, lotes) fica
+  // idêntica — o SLA continua medindo e o magic link segue como fallback.
+  const modoAviso = corpo.modo === 'aviso';
   const idsBrutos = corpo.nota_ids;
   if (!Array.isArray(idsBrutos) || idsBrutos.length === 0) {
     return c.json({ ok: false, erro: 'Selecione ao menos uma nota.' }, 400);
@@ -2156,11 +3754,15 @@ notasRouter.post('/enviar-lote', async (c) => {
   const placeholders = ids.map(() => '?').join(',');
   const { results: notas } = await c.env.DB.prepare(
     `SELECT n.id, n.status, n.numero, n.emitente_nome, n.valor, n.data_emissao, n.placa,
+            (n.rota_estoque = 1 OR COALESCE(f.rota_estoque, 0) = 1) AS eh_estoque,
             g.id AS gestor_id, g.nome AS gestor_nome, g.whatsapp AS gestor_whatsapp,
-            (g.pin_hash IS NOT NULL) AS gestor_tem_pin
+            g.tipo AS gestor_tipo,
+            (g.pin_hash IS NOT NULL) AS gestor_tem_pin,
+            COALESCE(f.placa_dispensada, 0) AS fornecedor_dispensa_placa
      FROM notas n
      LEFT JOIN gestores g ON g.id = n.gestor_id
-     WHERE n.id IN (${placeholders})`
+     LEFT JOIN fornecedores f ON f.cnpj = n.emitente_cnpj
+     WHERE n.id IN (${placeholders}) AND n.descartada = 0`
   )
     .bind(...ids)
     .all<{
@@ -2171,10 +3773,13 @@ notasRouter.post('/enviar-lote', async (c) => {
       valor: number | null;
       data_emissao: string | null;
       placa: string | null;
+      eh_estoque: number;
       gestor_id: string | null;
       gestor_nome: string | null;
       gestor_whatsapp: string | null;
+      gestor_tipo: string | null;
       gestor_tem_pin: number;
+      fornecedor_dispensa_placa: number;
     }>();
 
   const agora = new Date().toISOString();
@@ -2184,61 +3789,179 @@ notasRouter.post('/enviar-lote', async (c) => {
   const ENVIAVEIS = new Set(['recebida', 'enviada_gestor', 'recusada']);
 
   const ignorados: { nota_id: string; motivo: string }[] = [];
-  const comandos: D1PreparedStatement[] = [];
-  // agrupa por gestor pra montar um link por gestor no fim
+  // Estágio 8: agrupa as notas efetivamente enviadas por gestor pra criar UM
+  // lote por gestor (o sino avisa quando ele conclui todas).
+  const lotesPorGestor = new Map<string, { gestor_nome: string; nota_ids: string[] }>();
+  // agrupa por gestor pra montar um link por gestor no fim. `tipo` é o tipo do
+  // DESTINO (manutencao/avulso) — o modo 'aviso' só vale pra quem NÃO é
+  // manutenção; null (delegação, que não carrega o tipo do suplente) também
+  // cai na mensagem normal de lote.
   const porGestor = new Map<
     string,
     {
       gestor_nome: string;
       gestor_whatsapp: string;
       tem_pin: boolean;
+      tipo: string | null;
       quantidade: number;
       magic_url: string;
     }
   >();
+
+  // O envio roda em DUAS fases pra fechar a corrida com a aprovação pelo link
+  // (análise 08/07/2026): a FASE 1 executa só os UPDATEs de status, guardados
+  // por `WHERE status IN (...)` — se a nota virou 'autorizada' entre o SELECT
+  // e o UPDATE, ele casa 0 linhas e não reverte a aprovação. A FASE 2 gera
+  // token/eventos APENAS pras notas cuja transição casou (senão a nota
+  // decidida ganharia token novo órfão, auditoria falsa de link_enviado e
+  // entraria na contagem devolvida ao admin).
+  type Candidata = {
+    nota: (typeof notas)[number];
+    destinoId: string;
+    destinoNome: string;
+    destinoWhatsapp: string;
+    destinoTemPin: boolean;
+    /** tipo do destino (manutencao/avulso); null quando veio de delegação */
+    destinoTipo: string | null;
+    trocouGestor: boolean;
+    /** id da delegação, quando o destino veio de delegação (não de override) */
+    delegacaoId: string | null;
+    cmdStatus: D1PreparedStatement;
+  };
+  const candidatas: Candidata[] = [];
+  const hoje = hojeYmd(new Date());
 
   for (const nota of notas) {
     if (!ENVIAVEIS.has(nota.status)) {
       ignorados.push({ nota_id: nota.id, motivo: 'já autorizada ou finalizada' });
       continue;
     }
-    // Destino do envio: o aprovador do override (se houver) ou o gestor da nota
-    const destinoId = override ? override.id : nota.gestor_id;
-    const destinoNome = override ? override.nome : nota.gestor_nome;
-    const destinoWhatsapp = override ? override.whatsapp : nota.gestor_whatsapp;
-    const destinoTemPin = override ? override.tem_pin : nota.gestor_tem_pin === 1;
+    // Nota de estoque não vai pro gestor — é conferida na área do estoque.
+    if (nota.eh_estoque === 1) {
+      ignorados.push({ nota_id: nota.id, motivo: 'nota de estoque (conferida pelo estoque)' });
+      continue;
+    }
+    // Destino do envio, em ordem de prioridade:
+    //   1) override do lote (escolha explícita do admin — sempre vence);
+    //   2) delegação vigente do gestor da nota (Fase 2 — vai pro suplente);
+    //   3) o próprio gestor da nota.
+    // A delegação só é consultada quando NÃO há override. É uma query por nota
+    // (teto de 200/lote) — aceitável pra um envio manual e esporádico; se um
+    // dia virar gargalo, dá pra pré-carregar as delegações vigentes num Map.
+    const delegacao =
+      !override && nota.gestor_id
+        ? await resolverDelegacaoVigente(c.env.DB, nota.gestor_id, hoje)
+        : null;
+    const destinoId = override ? override.id : delegacao ? delegacao.suplente_id : nota.gestor_id;
+    const destinoNome = override ? override.nome : delegacao ? delegacao.suplente_nome : nota.gestor_nome;
+    const destinoWhatsapp = override
+      ? override.whatsapp
+      : delegacao
+        ? delegacao.suplente_whatsapp
+        : nota.gestor_whatsapp;
+    const destinoTemPin = override
+      ? override.tem_pin
+      : delegacao
+        ? delegacao.suplente_tem_pin
+        : nota.gestor_tem_pin === 1;
+    const destinoTipo = override ? override.tipo : delegacao ? null : nota.gestor_tipo;
     if (!destinoId || !destinoWhatsapp || !destinoNome) {
       ignorados.push({ nota_id: nota.id, motivo: 'sem gestor definido' });
       continue;
     }
     const trocouGestor = override !== null && nota.gestor_id !== override.id;
 
-    const token = gerarToken();
-    const tokenHash = await hashToken(token, c.env.TOKEN_SECRET);
-    const magicLink = `${c.env.PUBLIC_BASE_URL}/a/${token}`;
-    const ehReenvio = nota.status !== 'recebida'; // já tinha sido enviada antes
-
     // No override, a nota passa a ser DAQUELE aprovador (é a fila dele que
     // vai mostrá-la) e o placa_ausente é recalculado pelo tipo dele. O
     // "pedir códigos de estoque" (Etapa 5) só LIGA a flag — nunca desliga.
+    // Zera motivo/respondida ao reenviar recusada. A delegação também reatribui
+    // gestor_id (sem recalcular placa_ausente — a exigência de placa segue o
+    // fornecedor/nota, não a região do suplente).
     const setEstoque = marcarEstoque ? ', estoque = 1' : '';
-    if (override) {
-      const placaAusente = nota.placa === null && override.tipo === 'manutencao' ? 1 : 0;
-      comandos.push(
-        c.env.DB.prepare(
-          `UPDATE notas SET status = 'enviada_gestor', gestor_id = ?, placa_ausente = ?${setEstoque}, atualizada_em = ? WHERE id = ?`
-        ).bind(destinoId, placaAusente, agora, nota.id)
-      );
-    } else {
-      comandos.push(
-        c.env.DB.prepare(
-          `UPDATE notas SET status = 'enviada_gestor'${setEstoque}, atualizada_em = ? WHERE id = ?`
-        ).bind(agora, nota.id)
-      );
+    const cmdStatus = override
+      ? c.env.DB.prepare(
+          `UPDATE notas SET status = 'enviada_gestor', gestor_id = ?, placa_ausente = ?, motivo_recusa = NULL, respondida_em = NULL${setEstoque}, atualizada_em = ?
+            WHERE id = ? AND status IN ('recebida', 'enviada_gestor', 'recusada')`
+        ).bind(
+          destinoId,
+          nota.placa === null &&
+            override.tipo === 'manutencao' &&
+            nota.fornecedor_dispensa_placa !== 1
+            ? 1
+            : 0,
+          agora,
+          nota.id
+        )
+      : delegacao
+        ? c.env.DB.prepare(
+            `UPDATE notas SET status = 'enviada_gestor', gestor_id = ?, motivo_recusa = NULL, respondida_em = NULL${setEstoque}, atualizada_em = ?
+              WHERE id = ? AND status IN ('recebida', 'enviada_gestor', 'recusada')`
+          ).bind(destinoId, agora, nota.id)
+        : c.env.DB.prepare(
+            `UPDATE notas SET status = 'enviada_gestor', motivo_recusa = NULL, respondida_em = NULL${setEstoque}, atualizada_em = ?
+              WHERE id = ? AND status IN ('recebida', 'enviada_gestor', 'recusada')`
+          ).bind(agora, nota.id);
+
+    candidatas.push({
+      nota,
+      destinoId,
+      destinoNome,
+      destinoWhatsapp,
+      destinoTemPin,
+      destinoTipo,
+      trocouGestor,
+      delegacaoId: delegacao ? delegacao.delegacao_id : null,
+      cmdStatus,
+    });
+  }
+
+  // Notas que estavam na seleção mas nem apareceram (id inexistente)
+  const encontrados = new Set(notas.map((n) => n.id));
+  for (const id of ids) {
+    if (!encontrados.has(id)) ignorados.push({ nota_id: id, motivo: 'nota não encontrada' });
+  }
+
+  // FASE 1 — transições de status, em blocos (o D1 limita o tamanho do lote).
+  // O batch devolve um resultado por statement, na mesma ordem.
+  const transicionou: boolean[] = [];
+  for (let i = 0; i < candidatas.length; i += 100) {
+    const bloco = candidatas.slice(i, i + 100);
+    const resultados = await c.env.DB.batch(bloco.map((cand) => cand.cmdStatus));
+    for (const resultado of resultados) transicionou.push(resultado.meta.changes === 1);
+  }
+
+  // FASE 2 — token novo + auditoria só pra quem transicionou de verdade
+  const comandos: D1PreparedStatement[] = [];
+  for (let i = 0; i < candidatas.length; i++) {
+    const {
+      nota,
+      destinoId,
+      destinoNome,
+      destinoWhatsapp,
+      destinoTemPin,
+      destinoTipo,
+      trocouGestor,
+      delegacaoId,
+    } = candidatas[i];
+    if (!transicionou[i]) {
+      // A nota foi decidida entre o SELECT e o UPDATE (ex.: o gestor autorizou
+      // pelo link enquanto o admin montava o lote)
+      ignorados.push({ nota_id: nota.id, motivo: 'já autorizada ou finalizada' });
+      continue;
     }
 
-    // Detalhes do link_enviado — registra o override quando trocou o destino
-    const detalhesEnvio: Record<string, unknown> = { gestor: destinoNome, lote: true };
+    const token = gerarToken();
+    const tokenHash = await hashToken(token, c.env.TOKEN_SECRET);
+    const magicLink = `${baseUrl}/a/${token}`;
+    const ehReenvio = nota.status !== 'recebida'; // já tinha sido enviada antes
+
+    // Detalhes do link_enviado — registra o override ou a delegação
+    const detalhesEnvio: Record<string, unknown> = {
+      gestor: destinoNome,
+      lote: true,
+      delegado: delegacaoId !== null,
+    };
+    if (modoAviso) detalhesEnvio.modo = 'aviso';
     if (trocouGestor) {
       detalhesEnvio.override = true;
       detalhesEnvio.gestor_padrao = nota.gestor_nome;
@@ -2260,6 +3983,21 @@ notasRouter.post('/enviar-lote', async (c) => {
          VALUES (?, ?, 'link_enviado', ?, ?, ?, ?)`
       ).bind(crypto.randomUUID(), nota.id, JSON.stringify(detalhesEnvio), ip, userAgent, agora)
     );
+    if (delegacaoId) {
+      comandos.push(
+        c.env.DB.prepare(
+          `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+           VALUES (?, ?, 'delegacao_aplicada', ?, ?, ?, ?)`
+        ).bind(
+          crypto.randomUUID(),
+          nota.id,
+          JSON.stringify({ de: nota.gestor_id, para: destinoId, delegacao_id: delegacaoId, lote: true }),
+          ip,
+          userAgent,
+          agora
+        )
+      );
+    }
     if (ehReenvio) {
       comandos.push(
         c.env.DB.prepare(
@@ -2273,32 +4011,78 @@ notasRouter.post('/enviar-lote', async (c) => {
       gestor_nome: destinoNome,
       gestor_whatsapp: destinoWhatsapp,
       tem_pin: destinoTemPin,
+      tipo: destinoTipo,
       quantidade: 0,
       magic_url: '',
     };
     g.quantidade += 1;
     g.magic_url = magicLink; // qualquer token do gestor abre a mesma fila
     porGestor.set(destinoId, g);
+
+    const lote = lotesPorGestor.get(destinoId) ?? { gestor_nome: destinoNome, nota_ids: [] };
+    lote.nota_ids.push(nota.id);
+    lotesPorGestor.set(destinoId, lote);
   }
 
-  // Notas que estavam na seleção mas nem apareceram (id inexistente)
-  const encontrados = new Set(notas.map((n) => n.id));
-  for (const id of ids) {
-    if (!encontrados.has(id)) ignorados.push({ nota_id: id, motivo: 'nota não encontrada' });
+  // Estágio 8: um lote por gestor com as notas efetivamente enviadas agora.
+  for (const [gestorId, lote] of lotesPorGestor) {
+    const loteId = crypto.randomUUID();
+    comandos.push(
+      c.env.DB.prepare(
+        `INSERT INTO lotes (id, gestor_id, gestor_nome, total_notas, concluido, criado_em)
+         VALUES (?, ?, ?, ?, 0, ?)`
+      ).bind(loteId, gestorId, lote.gestor_nome, lote.nota_ids.length, agora)
+    );
+    for (const notaId of lote.nota_ids) {
+      comandos.push(
+        c.env.DB.prepare(`INSERT INTO lote_notas (lote_id, nota_id) VALUES (?, ?)`).bind(loteId, notaId)
+      );
+    }
   }
 
-  // Executa em blocos (o D1 limita o tamanho do lote)
   for (let i = 0; i < comandos.length; i += 100) {
     await c.env.DB.batch(comandos.slice(i, i + 100));
   }
 
-  const enviados = [...porGestor.entries()].map(([gestor_id, g]) => ({
-    gestor_id,
-    gestor_nome: g.gestor_nome,
-    quantidade: g.quantidade,
-    magic_url: g.magic_url,
-    wa_url: montarLinkWhatsAppLote(g.gestor_whatsapp, g.gestor_nome, g.quantidade, g.magic_url, g.tem_pin),
-  }));
+  const enviados = await Promise.all(
+    [...porGestor.entries()].map(async ([gestor_id, g]) => {
+      // Modo 'aviso': a mensagem leva o link da página permanente do aprovador
+      // (/p/…) em vez do link de autorização. SÓ pra quem não é de manutenção
+      // (o Guilherme decidiu que manutenção fica no fluxo atual); destino de
+      // delegação (tipo desconhecido, null) também fica na mensagem normal.
+      const usaAviso = modoAviso && g.tipo !== null && g.tipo !== 'manutencao';
+      let wa_url: string;
+      if (usaAviso) {
+        const linkPagina = montarLinkPagina(
+          baseUrl,
+          await tokenPaginaAprovador(gestor_id, c.env.TOKEN_SECRET)
+        );
+        wa_url = montarLinkWhatsAppAviso(
+          g.gestor_whatsapp,
+          g.gestor_nome,
+          g.quantidade,
+          linkPagina,
+          g.tem_pin
+        );
+      } else {
+        wa_url = montarLinkWhatsAppLote(
+          g.gestor_whatsapp,
+          g.gestor_nome,
+          g.quantidade,
+          g.magic_url,
+          g.tem_pin
+        );
+      }
+      return {
+        gestor_id,
+        gestor_nome: g.gestor_nome,
+        quantidade: g.quantidade,
+        magic_url: g.magic_url,
+        wa_url,
+        modo_aviso: usaAviso,
+      };
+    })
+  );
 
   return c.json({ ok: true, enviados, ignorados });
 });
@@ -2307,7 +4091,7 @@ notasRouter.post('/enviar-lote', async (c) => {
 async function responderArquivoR2(
   env: Bindings,
   notaId: string,
-  coluna: 'arquivo_r2_key' | 'boleto_r2_key' | 'snapshot_r2_key',
+  coluna: 'arquivo_r2_key' | 'boleto_r2_key' | 'snapshot_r2_key' | 'danfe_r2_key',
   disposicao: 'inline' | 'attachment' = 'inline'
 ): Promise<Response | null> {
   // "coluna" vem de um union literal fixo do código, nunca do usuário
@@ -2355,6 +4139,7 @@ notasRouter.get('/:id/arquivo', async (c) => {
   if (nota?.arquivo_r2_key?.endsWith('.pdf') && nota.codigos_itens) {
     try {
       const codigos = JSON.parse(nota.codigos_itens) as {
+        lista?: string[] | null;
         itens: (string | null)[] | null;
         geral: string | null;
         por: string;
@@ -2362,14 +4147,17 @@ notasRouter.get('/:id/arquivo', async (c) => {
       };
       const itens: { descricao: string }[] = nota.itens_json ? JSON.parse(nota.itens_json) : [];
 
-      // Linhas da tabela: itens (com ou sem código) ou o código geral da nota
+      // Linhas da tabela: lista livre de códigos (novo) OU itens (com/sem
+      // código) OU o código geral da nota (formatos antigos).
       const linhas =
-        codigos.itens && itens.length > 0
-          ? itens.map((item, i) => ({
-              descricao: item?.descricao ?? `Item ${i + 1}`,
-              codigo: codigos.itens?.[i] ?? null,
-            }))
-          : [{ descricao: 'Nota (código geral)', codigo: codigos.geral }];
+        codigos.lista && codigos.lista.length > 0
+          ? codigos.lista.map((codigo, i) => ({ descricao: `Código ${i + 1}`, codigo }))
+          : codigos.itens && itens.length > 0
+            ? itens.map((item, i) => ({
+                descricao: item?.descricao ?? `Item ${i + 1}`,
+                codigo: codigos.itens?.[i] ?? null,
+              }))
+            : [{ descricao: 'Nota (código geral)', codigo: codigos.geral }];
 
       const objeto = await c.env.STORAGE.get(nota.arquivo_r2_key);
       if (objeto) {
@@ -2403,6 +4191,50 @@ notasRouter.get('/:id/arquivo', async (c) => {
 notasRouter.get('/:id/boleto', async (c) => {
   const resposta = await responderArquivoR2(c.env, c.req.param('id'), 'boleto_r2_key');
   return resposta ?? c.json({ ok: false, erro: 'Boleto não encontrado' }, 404);
+});
+
+// GET /api/notas/:id/danfe — stream do DANFE (PDF gerado do XML de NF-e)
+notasRouter.get('/:id/danfe', async (c) => {
+  const resposta = await responderArquivoR2(c.env, c.req.param('id'), 'danfe_r2_key');
+  return resposta ?? c.json({ ok: false, erro: 'DANFE não disponível para esta nota' }, 404);
+});
+
+// POST /api/notas/:id/gerar-danfe — (re)gera o DANFE de uma nota XML de NF-e já
+// cadastrada (botão pras notas antigas). Lê o XML do R2 (arquivo_r2_key .xml),
+// desenha e guarda. 400 quando a nota não tem XML de NF-e pra desenhar.
+notasRouter.post('/:id/gerar-danfe', async (c) => {
+  const id = c.req.param('id');
+  const nota = await c.env.DB.prepare('SELECT arquivo_r2_key FROM notas WHERE id = ?')
+    .bind(id)
+    .first<{ arquivo_r2_key: string | null }>();
+  if (!nota) return c.json({ ok: false, erro: 'Nota não encontrada' }, 404);
+  if (!nota.arquivo_r2_key?.endsWith('.xml')) {
+    return c.json(
+      { ok: false, erro: 'O DANFE só é gerado a partir do XML — esta nota não tem XML.' },
+      400
+    );
+  }
+  const objeto = await c.env.STORAGE.get(nota.arquivo_r2_key);
+  if (!objeto) return c.json({ ok: false, erro: 'XML da nota não encontrado no armazenamento.' }, 404);
+  const xmlTexto = await objeto.text();
+  const chave = await gerarEGuardarDanfe(c.env, id, xmlTexto);
+  if (!chave) {
+    return c.json({ ok: false, erro: 'O XML não é de NF-e (modelo 55) — DANFE indisponível.' }, 400);
+  }
+  await c.env.DB.prepare(
+    `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+     VALUES (?, ?, 'danfe_gerado', ?, ?, ?, ?)`
+  )
+    .bind(
+      crypto.randomUUID(),
+      id,
+      JSON.stringify({ r2_key: chave }),
+      c.req.header('cf-connecting-ip') ?? null,
+      c.req.header('user-agent') ?? null,
+      new Date().toISOString()
+    )
+    .run();
+  return c.json({ ok: true, nota: await montarNotaDetalhe(c.env.DB, id) });
 });
 
 // GET /api/notas/:id/snapshot — baixa o SNAPSHOT original (prova de auditoria,

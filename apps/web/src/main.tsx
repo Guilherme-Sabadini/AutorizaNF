@@ -6,6 +6,15 @@ import { ApiError } from './lib/api'
 import './index.css'
 import App from './App'
 
+// Com as páginas em lazy loading, um DEPLOY troca os nomes dos chunks — quem
+// estiver com o app aberto na hora falharia ao navegar pra uma tela ainda não
+// baixada (import() de um arquivo que não existe mais). O Vite avisa por este
+// evento; recarregar pega o index novo e resolve sozinho.
+window.addEventListener('vite:preloadError', (event) => {
+  event.preventDefault()
+  window.location.reload()
+})
+
 // React Query dá a fluidez do Multa Control: ao voltar numa tela, os dados
 // aparecem NA HORA (do cache) e só então são revalidados em segundo plano —
 // sem o "flash" de skeleton a cada navegação.
@@ -21,10 +30,13 @@ const queryClient = new QueryClient({
   }),
   defaultOptions: {
     queries: {
-      // Etapa 6.2: dados sempre FRESCOS — 30s de staleTime + revalidação ao
-      // voltar o foco pra janela. A revisita continua instantânea porque o
-      // cache antigo aparece NA HORA (placeholderData) enquanto o novo chega.
-      staleTime: 1000 * 30,
+      // O banco D1 fica nos EUA: cada revalidação é uma viagem de rede cara pra
+      // quem está no Brasil. 2 min de staleTime evita rebuscar a cada troca de
+      // aba (e o refetchOnWindowFocus só dispara depois desse prazo). A revisita
+      // continua instantânea porque o cache antigo aparece NA HORA
+      // (placeholderData); toda ação (salvar/enviar) invalida o que precisa, então
+      // o dado nunca fica velho de verdade.
+      staleTime: 1000 * 60 * 2,
       // Cache sobrevive 1h sem uso: revisitas continuam instantâneas
       gcTime: 1000 * 60 * 60,
       retry: 1,

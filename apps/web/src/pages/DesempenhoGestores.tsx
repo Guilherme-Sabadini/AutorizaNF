@@ -24,7 +24,7 @@ function duracao(horas: number | null): string {
 // Cor do tempo de resposta (mesma linguagem do semáforo a pagar):
 // >48h vermelho, >24h âmbar, senão verde.
 function corTempo(horas: number | null): string {
-  if (horas === null) return 'text-gray-400'
+  if (horas === null) return 'text-gray-500'
   if (horas > 48) return 'text-red-600'
   if (horas > 24) return 'text-amber-600'
   return 'text-green-600'
@@ -45,7 +45,7 @@ const PERIODOS: { valor: PeriodoSla; label: string }[] = [
 function Tile({ rotulo, valor, cor }: { rotulo: string; valor: string; cor?: string }) {
   return (
     <div className="card p-5">
-      <p className="text-xs uppercase tracking-wide text-gray-400">{rotulo}</p>
+      <p className="text-xs uppercase tracking-wide text-gray-500">{rotulo}</p>
       <p className={`mt-1 text-2xl font-semibold tracking-tight ${cor ?? 'text-gray-900'}`}>
         {valor}
       </p>
@@ -69,7 +69,7 @@ function CardGestor({ g }: { g: SlaGestor }) {
           <h3 className="text-base font-semibold text-gray-900">
             {g.gestor_nome ?? 'Gestor'}
           </h3>
-          <p className="text-xs text-gray-400">{rotuloTipo(g.gestor_tipo)}</p>
+          <p className="text-xs text-gray-500">{rotuloTipo(g.gestor_tipo)}</p>
         </div>
         <div className="flex flex-wrap gap-2">
           {temAtraso && (
@@ -89,25 +89,25 @@ function CardGestor({ g }: { g: SlaGestor }) {
       {g.total_decididas > 0 ? (
         <div className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-4">
           <div>
-            <p className="text-xs text-gray-400">Média</p>
+            <p className="text-xs text-gray-500">Média</p>
             <p className={`text-xl font-semibold tracking-tight ${corTempo(g.media_horas)}`}>
               {duracao(g.media_horas)}
             </p>
           </div>
           <div>
-            <p className="text-xs text-gray-400">Mediana</p>
+            <p className="text-xs text-gray-500">Mediana</p>
             <p className="text-xl font-semibold tracking-tight text-gray-800">
               {duracao(g.mediana_horas)}
             </p>
           </div>
           <div>
-            <p className="text-xs text-gray-400">Mais rápida / lenta</p>
+            <p className="text-xs text-gray-500">Mais rápida / lenta</p>
             <p className="text-sm font-medium text-gray-700">
               {duracao(g.min_horas)} · {duracao(g.max_horas)}
             </p>
           </div>
           <div>
-            <p className="text-xs text-gray-400">Respondidas</p>
+            <p className="text-xs text-gray-500">Respondidas</p>
             <p className="text-sm font-medium text-gray-700">
               {g.total_decididas}
               {g.acima_48h > 0 && (
@@ -119,7 +119,7 @@ function CardGestor({ g }: { g: SlaGestor }) {
           </div>
         </div>
       ) : (
-        <p className="mt-4 text-sm text-gray-400">
+        <p className="mt-4 text-sm text-gray-500">
           Sem respostas no período pra calcular a média.
         </p>
       )}
@@ -131,14 +131,14 @@ function CardGestor({ g }: { g: SlaGestor }) {
             <span className="font-medium text-gray-800">{g.pendentes}</span> aguardando
             resposta agora
             {g.espera_max_horas !== null && (
-              <span className="text-gray-400">
+              <span className="text-gray-500">
                 {' '}
                 · a mais antiga há {duracao(g.espera_max_horas)}
               </span>
             )}
           </p>
         ) : (
-          <p className="text-gray-400">Nada na fila deste gestor.</p>
+          <p className="text-gray-500">Nada na fila deste gestor.</p>
         )}
       </div>
     </div>

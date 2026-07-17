@@ -3,7 +3,8 @@
 // o envio por email virá numa etapa futura (Bloco 4).
 import { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { listarRecorrentes, type CategoriaConta, type ContaRecorrente } from '../lib/api'
+import { toast } from 'sonner'
+import { listarRecorrentes, salvarAlertaRecorrente, type ContaRecorrente } from '../lib/api'
 import { dataBr, dinheiro } from '../lib/formato'
 import { useTitulo } from '../lib/titulo'
 import {
@@ -13,12 +14,10 @@ import {
   URGENCIA_LABEL,
 } from '../lib/semaforo'
 
-const CATEGORIA_LABEL: Record<CategoriaConta, string> = {
-  energia: 'Energia',
-  aluguel: 'Aluguel',
-  seguro: 'Seguro',
-  gnre: 'GNRE',
-  outros: 'Outros',
+// Categoria agora é texto livre da lista editável (Fase 1): exibe capitalizada
+function rotuloCategoria(nome: string): string {
+  if (nome.toLowerCase() === 'gnre') return 'GNRE'
+  return nome.charAt(0).toUpperCase() + nome.slice(1)
 }
 
 const RECORRENCIA_LABEL: Record<string, string> = {
@@ -45,6 +44,152 @@ function LinhasSkeleton() {
   )
 }
 
+// Resumo curto do alerta pra célula da tabela
+function resumoAlerta(conta: ContaRecorrente): string {
+  if (!conta.alerta) return 'Sem lembrete'
+  if (conta.alerta.programado) return 'Programado ✓'
+  return `${conta.alerta.dias_antes}d antes · ${conta.alerta.repeticoes}×`
+}
+
+// Modal de configuração do lembrete de uma conta recorrente
+function ModalAlerta({
+  conta,
+  aoFechar,
+  aoSalvar,
+}: {
+  conta: ContaRecorrente
+  aoFechar: () => void
+  aoSalvar: (id: string, alerta: NonNullable<ContaRecorrente['alerta']>) => void
+}) {
+  const [diasAntes, setDiasAntes] = useState(String(conta.alerta?.dias_antes ?? 3))
+  const [repeticoes, setRepeticoes] = useState(String(conta.alerta?.repeticoes ?? 1))
+  const [vencManual, setVencManual] = useState(conta.alerta?.proximo_vencimento_manual ?? '')
+  const [programado, setProgramado] = useState(conta.alerta?.programado ?? false)
+  const [salvando, setSalvando] = useState(false)
+
+  async function salvar() {
+    const dias = Number(diasAntes)
+    const rep = Number(repeticoes)
+    if (!Number.isInteger(dias) || dias < 0 || dias > 60)
+      return toast.error('Dias antes: informe um número de 0 a 60.')
+    if (!Number.isInteger(rep) || rep < 1 || rep > 30)
+      return toast.error('Repetições: informe um número de 1 a 30.')
+    setSalvando(true)
+    try {
+      await salvarAlertaRecorrente(conta.id, {
+        dias_antes: dias,
+        repeticoes: rep,
+        proximo_vencimento: vencManual || null,
+        programado,
+      })
+      aoSalvar(conta.id, {
+        dias_antes: dias,
+        repeticoes: rep,
+        proximo_vencimento_manual: vencManual || null,
+        programado,
+      })
+      toast.success('Lembrete salvo.')
+      aoFechar()
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setSalvando(false)
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/30 p-4 sm:items-center"
+      onClick={aoFechar}
+    >
+      <div
+        className="card w-full max-w-md space-y-4 p-6"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div>
+          <h2 className="text-lg font-semibold text-gray-900">Lembrete de vencimento</h2>
+          <p className="mt-1 text-sm text-gray-500">
+            {conta.emitente_nome ?? 'Conta recorrente'} — o sino avisa 1 vez por dia, a partir de
+            "dias antes", pelo número de repetições.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="mb-1 block text-sm font-medium text-gray-700">Dias antes</label>
+            <input
+              type="number"
+              min={0}
+              max={60}
+              value={diasAntes}
+              onChange={(e) => setDiasAntes(e.target.value)}
+              className="campo"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-sm font-medium text-gray-700">Repetições</label>
+            <input
+              type="number"
+              min={1}
+              max={30}
+              value={repeticoes}
+              onChange={(e) => setRepeticoes(e.target.value)}
+              className="campo"
+            />
+          </div>
+        </div>
+
+        <div>
+          <label className="mb-1 block text-sm font-medium text-gray-700">
+            Vencimento do próximo mês (opcional)
+          </label>
+          <input
+            type="date"
+            value={vencManual}
+            onChange={(e) => setVencManual(e.target.value)}
+            className="campo"
+          />
+          <p className="mt-1 text-xs text-gray-500">
+            Vazio = o sistema projeta pela periodicidade.
+          </p>
+        </div>
+
+        <label className="flex cursor-pointer items-start gap-3 rounded-2xl bg-gray-50 p-4">
+          <input
+            type="checkbox"
+            checked={programado}
+            onChange={(e) => setProgramado(e.target.checked)}
+            className="mt-0.5 h-4 w-4 accent-blue-600"
+          />
+          <span className="text-sm text-gray-700">
+            <strong>Programado</strong> — já deixei essa conta agendada no banco; o sino{' '}
+            <strong>para</strong> de avisar sobre ela.
+          </span>
+        </label>
+
+        <div className="flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={aoFechar}
+            disabled={salvando}
+            className="rounded-full px-4 py-2 text-sm font-medium text-gray-600 hover:bg-gray-100"
+          >
+            Cancelar
+          </button>
+          <button
+            type="button"
+            onClick={salvar}
+            disabled={salvando}
+            className="btn-primary px-6 disabled:opacity-50"
+          >
+            {salvando ? 'Salvando…' : 'Salvar lembrete'}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 export default function ContasRecorrentes() {
   useTitulo('Contas a pagar · AutorizaNF')
   const navigate = useNavigate()
@@ -52,6 +197,7 @@ export default function ContasRecorrentes() {
   const [contas, setContas] = useState<ContaRecorrente[]>([])
   const [carregando, setCarregando] = useState(true)
   const [erro, setErro] = useState<string | null>(null)
+  const [editando, setEditando] = useState<ContaRecorrente | null>(null)
 
   useEffect(() => {
     let ativo = true
@@ -90,7 +236,7 @@ export default function ContasRecorrentes() {
         </div>
         {!carregando && contas.length > 0 && (
           <div className="card px-6 py-4 text-right">
-            <p className="text-xs uppercase tracking-wide text-gray-400">
+            <p className="text-xs uppercase tracking-wide text-gray-500">
               Vencendo já
             </p>
             <p
@@ -114,13 +260,14 @@ export default function ContasRecorrentes() {
         <div className="overflow-x-auto">
           <table className="w-full min-w-max text-left text-sm">
             <thead>
-              <tr className="text-xs font-medium uppercase tracking-wide text-gray-400">
+              <tr className="text-xs font-medium uppercase tracking-wide text-gray-500">
                 <th className="px-4 py-3.5">Vencimento</th>
                 <th className="px-4 py-3.5">Situação</th>
                 <th className="px-4 py-3.5">Fornecedor</th>
                 <th className="px-4 py-3.5">Categoria</th>
                 <th className="px-4 py-3.5">Periodicidade</th>
                 <th className="px-4 py-3.5">Valor</th>
+                <th className="px-4 py-3.5">Lembrete</th>
               </tr>
             </thead>
             <tbody>
@@ -128,7 +275,7 @@ export default function ContasRecorrentes() {
                 <LinhasSkeleton />
               ) : contas.length === 0 ? (
                 <tr className="border-t border-gray-100">
-                  <td colSpan={6} className="px-4 py-14 text-center">
+                  <td colSpan={7} className="px-4 py-14 text-center">
                     <p className="text-sm text-gray-500">
                       Nenhuma conta recorrente ainda. Ao cadastrar uma{' '}
                       <Link to="/nova" className="font-medium text-blue-600 hover:underline">
@@ -163,7 +310,7 @@ export default function ContasRecorrentes() {
                         {conta.emitente_nome ?? '—'}
                       </td>
                       <td className="px-4 py-3.5 text-gray-600">
-                        {conta.categoria ? CATEGORIA_LABEL[conta.categoria] : '—'}
+                        {conta.categoria ? rotuloCategoria(conta.categoria) : '—'}
                       </td>
                       <td className="px-4 py-3.5 text-gray-600">
                         {conta.recorrencia
@@ -173,6 +320,22 @@ export default function ContasRecorrentes() {
                       <td className="px-4 py-3.5 font-medium text-gray-900">
                         {dinheiro(conta.boleto_valor ?? conta.valor)}
                       </td>
+                      <td className="px-4 py-3.5">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            setEditando(conta)
+                          }}
+                          className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+                            conta.alerta && !conta.alerta.programado
+                              ? 'border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100'
+                              : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-100'
+                          }`}
+                        >
+                          🔔 {resumoAlerta(conta)}
+                        </button>
+                      </td>
                     </tr>
                   )
                 })
@@ -181,6 +344,16 @@ export default function ContasRecorrentes() {
           </table>
         </div>
       </div>
+
+      {editando && (
+        <ModalAlerta
+          conta={editando}
+          aoFechar={() => setEditando(null)}
+          aoSalvar={(id, alerta) =>
+            setContas((atual) => atual.map((c) => (c.id === id ? { ...c, alerta } : c)))
+          }
+        />
+      )}
     </div>
   )
 }

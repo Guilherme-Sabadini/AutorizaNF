@@ -1,0 +1,966 @@
+// Detalhe do fornecedor (Fase 1): a "casa" de cada CNPJ, com 4 abas —
+//   Geral      apelido, observações, estado e dados de pagamento (com LIMPAR)
+//   Padrões    categoria padrão, prazo/forma de pagamento, placa obrigatória,
+//              destinatário padrão e a flag de estoque
+//   Notas      histórico de todas as notas do CNPJ + mini-gráfico de gasto
+//   Desempenho score 0–100 detalhado + ressalvas e recusas
+// A edição usa o PUT parcial: campo vazio no formulário vira null = LIMPA.
+import { useEffect, useMemo, useState } from 'react'
+import SelectBonito from '../components/SelectBonito'
+import Colapsavel from '../components/Colapsavel'
+import { Link, useParams } from 'react-router-dom'
+import { toast } from 'sonner'
+import {
+  abrirArquivoProtegido,
+  baixarArquivoProtegido,
+  caminhoArquivo,
+  caminhoGuiaPdf,
+  editarFornecedor,
+  gerarGuiaAvulsa,
+  listarCategorias,
+  listarGestores,
+  listarGuiasFornecedor,
+  listarNotasFornecedor,
+  obterFornecedor,
+  type CamposEditaveisFornecedor,
+  type Categoria,
+  type EstadoFornecedor,
+  type FormaPagamento,
+  type Fornecedor,
+  type Gestor,
+  type GuiaFornecedor,
+  type NotaDoFornecedor,
+  type ScoreFornecedor,
+  type TipoPix,
+} from '../lib/api'
+import { cnpj as formatarCnpj, dataBr, dinheiro, STATUS_COR, STATUS_LABEL } from '../lib/formato'
+import { useTitulo } from '../lib/titulo'
+
+type Aba = 'geral' | 'padroes' | 'notas' | 'desempenho'
+
+// Valor sentinela do seletor de destinatário pra "aprovador padrão = Estoque"
+// (0036). Não é id de gestor — o save traduz pra rota_estoque + destinatário null.
+const ROTA_ESTOQUE = '__estoque__'
+
+const ABAS: { id: Aba; label: string }[] = [
+  { id: 'geral', label: 'Geral' },
+  { id: 'padroes', label: 'Padrões' },
+  { id: 'notas', label: 'Notas' },
+  { id: 'desempenho', label: 'Desempenho' },
+]
+
+const ESTADO_INFO: Record<EstadoFornecedor, { label: string; cor: string }> = {
+  ativo: { label: 'Ativo', cor: 'bg-green-100 text-green-700' },
+  inativo: { label: 'Inativo', cor: 'bg-gray-200 text-gray-600' },
+  bloqueado: { label: 'Bloqueado', cor: 'bg-red-100 text-red-700' },
+}
+
+const TIPOS_PIX: { valor: TipoPix; label: string }[] = [
+  { valor: 'cnpj', label: 'CNPJ' },
+  { valor: 'cpf', label: 'CPF' },
+  { valor: 'email', label: 'E-mail' },
+  { valor: 'telefone', label: 'Telefone' },
+  { valor: 'aleatoria', label: 'Chave aleatória' },
+]
+
+function rotuloCategoria(nome: string): string {
+  if (nome.toLowerCase() === 'gnre') return 'GNRE'
+  return nome.charAt(0).toUpperCase() + nome.slice(1)
+}
+
+function rotuloDestinatario(g: Gestor): string {
+  if (g.tipo === 'manutencao') return `${g.nome}${g.regiao ? ` (${g.regiao})` : ''}`
+  return `${g.nome} (aprovador)`
+}
+
+function Rotulo({ children }: { children: React.ReactNode }) {
+  return <label className="mb-1.5 block text-sm font-medium text-gray-700">{children}</label>
+}
+
+// Campo de texto com botão "limpar" (✕) — apagar e salvar ZERA o campo no banco
+function CampoLimpavel({
+  valor,
+  aoMudar,
+  placeholder,
+  mono,
+}: {
+  valor: string
+  aoMudar: (v: string) => void
+  placeholder: string
+  mono?: boolean
+}) {
+  return (
+    <div className="relative">
+      <input
+        type="text"
+        value={valor}
+        onChange={(e) => aoMudar(e.target.value)}
+        placeholder={placeholder}
+        className={`campo pr-9 ${mono ? 'font-mono' : ''}`}
+      />
+      {valor !== '' && (
+        <button
+          type="button"
+          onClick={() => aoMudar('')}
+          title="Limpar este campo (zera ao salvar)"
+          className="absolute right-2 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full text-gray-400 transition-colors hover:bg-gray-100 hover:text-red-600"
+        >
+          ✕
+        </button>
+      )}
+    </div>
+  )
+}
+
+// Mini-gráfico de gasto por mês (SVG puro, últimos 12 meses com movimento)
+function GraficoGasto({ notas }: { notas: NotaDoFornecedor[] }) {
+  const meses = useMemo(() => {
+    const soma = new Map<string, number>()
+    for (const n of notas) {
+      if (n.status === 'recusada' || n.valor === null) continue
+      const data = (n.data_emissao ?? n.criada_em).slice(0, 7) // AAAA-MM
+      soma.set(data, (soma.get(data) ?? 0) + n.valor)
+    }
+    return [...soma.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1)).slice(-12)
+  }, [notas])
+
+  if (meses.length === 0) return null
+  const maximo = Math.max(...meses.map(([, v]) => v))
+  const larguraBarra = 100 / meses.length
+
+  return (
+    <div className="rounded-2xl bg-gray-50 p-4">
+      <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">
+        Gasto por mês <span className="font-normal normal-case">(sem as recusadas)</span>
+      </p>
+      <svg viewBox="0 0 100 34" className="mt-3 h-24 w-full" preserveAspectRatio="none">
+        {meses.map(([mes, valor], i) => {
+          const altura = maximo > 0 ? Math.max((valor / maximo) * 28, 1) : 1
+          return (
+            <rect
+              key={mes}
+              x={i * larguraBarra + larguraBarra * 0.15}
+              y={30 - altura}
+              width={larguraBarra * 0.7}
+              height={altura}
+              rx={1}
+              className="fill-blue-500/80"
+            >
+              <title>{`${mes.slice(5)}/${mes.slice(2, 4)} — ${dinheiro(valor)}`}</title>
+            </rect>
+          )
+        })}
+      </svg>
+      <div className="mt-1 flex justify-between text-[10px] text-gray-500">
+        {meses.map(([mes]) => (
+          <span key={mes} className="flex-1 text-center">
+            {mes.slice(5)}/{mes.slice(2, 4)}
+          </span>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+// Detalhamento do score (mesmas contas do chip da lista de Fornecedores)
+function PainelScore({ score }: { score: ScoreFornecedor | null }) {
+  if (!score) {
+    return (
+      <div className="card p-6 text-center">
+        <p className="text-3xl">📊</p>
+        <p className="mt-2 text-sm text-gray-500">
+          Ainda sem histórico suficiente — o score aparece a partir de 3 notas decididas.
+        </p>
+      </div>
+    )
+  }
+  const FAIXA: Record<string, { label: string; cor: string }> = {
+    confiavel: { label: 'Confiável', cor: 'text-green-600' },
+    atencao: { label: 'Atenção', cor: 'text-amber-600' },
+    risco: { label: 'Risco', cor: 'text-red-600' },
+  }
+  const linhas = [
+    { rotulo: 'Recusadas', valor: score.recusadas, penal: score.penalidades.recusa },
+    { rotulo: 'Com ressalva', valor: score.com_ressalva, penal: score.penalidades.ressalva },
+    { rotulo: 'Cobranças repetidas', valor: score.reincidencias, penal: score.penalidades.reincidencia },
+    { rotulo: 'Valores fora do padrão', valor: score.outliers, penal: score.penalidades.outlier },
+  ]
+  return (
+    <div className="card p-6">
+      <div className="flex items-baseline gap-3">
+        <p className="text-4xl font-semibold tracking-tight text-gray-900">{score.score}</p>
+        <p className={`text-sm font-semibold ${FAIXA[score.faixa].cor}`}>
+          {FAIXA[score.faixa].label}
+        </p>
+        <p className="ml-auto text-xs text-gray-500">
+          baseado em {score.decididas} nota{score.decididas > 1 ? 's' : ''} decidida
+          {score.decididas > 1 ? 's' : ''}
+        </p>
+      </div>
+      <div className="mt-4 space-y-2">
+        {linhas.map((l) => (
+          <div key={l.rotulo} className="flex items-center justify-between gap-3 text-sm">
+            <span className="text-gray-600">
+              {l.rotulo}: <span className="font-medium text-gray-800">{l.valor}</span>
+            </span>
+            <span className={l.penal > 0 ? 'font-medium text-red-600' : 'text-gray-500'}>
+              {l.penal > 0 ? `−${l.penal} pts` : '—'}
+            </span>
+          </div>
+        ))}
+      </div>
+      <p className="mt-4 text-xs text-gray-500">
+        Começa em 100 e desconta por recusas, ressalvas, cobranças repetidas de algo já
+        recusado e valores muito fora do padrão deste fornecedor.
+      </p>
+    </div>
+  )
+}
+
+// "1.234,56" (ou "1234.56") → centavos inteiros; null se inválido/≤0.
+function reaisParaCentavos(texto: string): number | null {
+  const limpo = texto.trim().replace(/\s|R\$/g, '')
+  if (limpo === '') return null
+  // remove separador de milhar (.) e usa vírgula como decimal
+  const normalizado = limpo.replace(/\./g, '').replace(',', '.')
+  const n = Number(normalizado)
+  if (!Number.isFinite(n) || n <= 0) return null
+  return Math.round(n * 100)
+}
+
+// Vencimento sugerido: hoje + prazo do fornecedor (ou +7 dias).
+function vencimentoPadrao(prazoDias: number | null): string {
+  const d = new Date()
+  d.setDate(d.getDate() + (prazoDias && prazoDias > 0 ? prazoDias : 7))
+  return d.toISOString().slice(0, 10)
+}
+
+// Estágio 6 — Guia de pagamento AVULSA (sem NF), a partir das opções do
+// fornecedor. Reusa o mesmo gerador Blue; a referência (texto) aparece na guia,
+// e o anexo opcional (PDF/JPG/PNG) vira página extra dela.
+function GuiaAvulsa({ fornecedor }: { fornecedor: Fornecedor }) {
+  const [guias, setGuias] = useState<GuiaFornecedor[]>([])
+  const [valor, setValor] = useState('')
+  const [vencimento, setVencimento] = useState(() =>
+    vencimentoPadrao(fornecedor.prazo_pagamento_dias),
+  )
+  const [referencia, setReferencia] = useState('')
+  const [anexo, setAnexo] = useState<File | null>(null)
+  const [gerando, setGerando] = useState(false)
+
+  const temPagamento = !!(fornecedor.pix_chave || fornecedor.banco_conta)
+
+  async function carregar() {
+    try {
+      setGuias(await listarGuiasFornecedor(fornecedor.cnpj))
+    } catch {
+      // lista é secundária — silencioso
+    }
+  }
+  useEffect(() => {
+    void carregar()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fornecedor.cnpj])
+
+  async function gerar() {
+    const centavos = reaisParaCentavos(valor)
+    if (centavos === null) return toast.error('Informe um valor válido, maior que zero.')
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(vencimento)) return toast.error('Informe o vencimento.')
+    if (anexo && anexo.size > 10 * 1024 * 1024) return toast.error('A referência tem mais de 10 MB.')
+    setGerando(true)
+    try {
+      const guia = await gerarGuiaAvulsa({
+        fornecedor_cnpj: fornecedor.cnpj,
+        vencimento,
+        valor_centavos: centavos,
+        referencia: referencia.trim() || undefined,
+        anexo,
+      })
+      toast.success(`Guia ${guia.numero} gerada.`)
+      await baixarArquivoProtegido(caminhoGuiaPdf(guia.id), `${guia.numero}.pdf`)
+      setValor('')
+      setReferencia('')
+      setAnexo(null)
+      void carregar()
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setGerando(false)
+    }
+  }
+
+  return (
+    <Colapsavel titulo="🧾 Guia de pagamento avulsa (sem NF)" id="fornecedor-guia-avulsa">
+      {!temPagamento && (
+        <p className="rounded-xl bg-amber-50 px-4 py-2 text-xs text-amber-800">
+          Este fornecedor ainda não tem Pix nem conta no cadastro — preencha os dados de
+          pagamento na aba Geral antes de gerar a guia.
+        </p>
+      )}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div>
+          <Rotulo>Valor (R$)</Rotulo>
+          <input
+            className="campo"
+            inputMode="decimal"
+            placeholder="Ex.: 1.500,00"
+            value={valor}
+            onChange={(e) => setValor(e.target.value)}
+          />
+        </div>
+        <div>
+          <Rotulo>Vencimento</Rotulo>
+          <input
+            type="date"
+            className="campo"
+            value={vencimento}
+            onChange={(e) => setVencimento(e.target.value)}
+          />
+        </div>
+      </div>
+      <div>
+        <Rotulo>Referência (aparece na guia)</Rotulo>
+        <input
+          className="campo"
+          maxLength={200}
+          placeholder="Ex.: Aluguel do galpão — julho/2026"
+          value={referencia}
+          onChange={(e) => setReferencia(e.target.value)}
+        />
+      </div>
+      <div>
+        <Rotulo>Anexo da referência (opcional — PDF/JPG/PNG)</Rotulo>
+        <input
+          type="file"
+          accept=".pdf,image/jpeg,image/png"
+          onChange={(e) => setAnexo(e.target.files?.[0] ?? null)}
+          className="block w-full text-sm text-gray-600 file:mr-3 file:rounded-full file:border-0 file:bg-gray-100 file:px-4 file:py-2 file:text-sm file:font-medium file:text-gray-700 hover:file:bg-gray-200"
+        />
+        {anexo && (
+          <p className="mt-1 text-xs text-gray-500">
+            {anexo.name} — vira página extra da guia.
+          </p>
+        )}
+      </div>
+      <div className="flex justify-end">
+        <button
+          type="button"
+          onClick={gerar}
+          disabled={gerando || !temPagamento}
+          className="btn-primary px-6 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {gerando ? 'Gerando…' : 'Gerar guia'}
+        </button>
+      </div>
+
+      {guias.length > 0 && (
+        <div className="mt-2">
+          <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-gray-500">
+            Guias deste fornecedor
+          </p>
+          <ul className="space-y-1.5">
+            {guias.map((g) => (
+              <li
+                key={g.id}
+                className="flex items-center justify-between gap-3 rounded-xl bg-gray-50 px-4 py-2 text-sm"
+              >
+                <span className="min-w-0 truncate text-gray-700">
+                  <strong>{g.numero}</strong>
+                  {g.avulsa ? ' · avulsa' : ` · ${g.num_notas} nota(s)`} · venc. {dataBr(g.vencimento)} ·{' '}
+                  {dinheiro(g.valor_total)}
+                  {g.status === 'substituida' && (
+                    <span className="ml-1 text-xs text-gray-400">(substituída)</span>
+                  )}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => baixarArquivoProtegido(caminhoGuiaPdf(g.id), `${g.numero}.pdf`)}
+                  className="shrink-0 rounded-full border border-gray-200 bg-white px-3 py-1 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-100"
+                >
+                  ⬇ Baixar
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </Colapsavel>
+  )
+}
+
+export default function FornecedorDetalhe() {
+  const { id } = useParams<{ id: string }>()
+  const [fornecedor, setFornecedor] = useState<Fornecedor | null>(null)
+  const [notas, setNotas] = useState<NotaDoFornecedor[]>([])
+  const [gestores, setGestores] = useState<Gestor[]>([])
+  const [categorias, setCategorias] = useState<Categoria[]>([])
+  const [carregando, setCarregando] = useState(true)
+  const [erro, setErro] = useState<string | null>(null)
+  const [aba, setAba] = useState<Aba>('geral')
+  const [salvando, setSalvando] = useState(false)
+
+  useTitulo(
+    `${fornecedor?.apelido ?? fornecedor?.nome ?? 'Fornecedor'} · AutorizaNF`,
+  )
+
+  // ---- formulários (preenchidos quando o fornecedor carrega) ----
+  // Geral
+  const [apelido, setApelido] = useState('')
+  const [observacoes, setObservacoes] = useState('')
+  const [estado, setEstado] = useState<EstadoFornecedor>('ativo')
+  const [pixTipo, setPixTipo] = useState<TipoPix | ''>('')
+  const [pixChave, setPixChave] = useState('')
+  const [bancoNome, setBancoNome] = useState('')
+  const [bancoAgencia, setBancoAgencia] = useState('')
+  const [bancoConta, setBancoConta] = useState('')
+  const [favorecidoNome, setFavorecidoNome] = useState('')
+  // Padrões
+  const [categoriaPadrao, setCategoriaPadrao] = useState('')
+  const [prazoDias, setPrazoDias] = useState('')
+  const [formaPagamento, setFormaPagamento] = useState<FormaPagamento | ''>('')
+  const [placaDispensada, setPlacaDispensada] = useState(false)
+  const [resumoPadrao, setResumoPadrao] = useState('')
+  const [estoque, setEstoque] = useState(false)
+  const [destinatarioId, setDestinatarioId] = useState('')
+  // Aprovador padrão = Estoque (0036): rota pra fila do estoque em vez de gestor
+  const [rotaEstoque, setRotaEstoque] = useState(false)
+  // Descartar na importação (0037): notas novas dele entram arquivadas
+  const [descartarImport, setDescartarImport] = useState(false)
+
+  function preencherFormularios(f: Fornecedor) {
+    setApelido(f.apelido ?? '')
+    setObservacoes(f.observacoes ?? '')
+    setEstado(f.estado)
+    setPixTipo(f.pix_tipo ?? '')
+    setPixChave(f.pix_chave ?? '')
+    setBancoNome(f.banco_nome ?? '')
+    setBancoAgencia(f.banco_agencia ?? '')
+    setBancoConta(f.banco_conta ?? '')
+    setFavorecidoNome(f.banco_favorecido_nome ?? '')
+    setCategoriaPadrao(f.categoria_padrao ?? '')
+    setPrazoDias(f.prazo_pagamento_dias !== null ? String(f.prazo_pagamento_dias) : '')
+    setFormaPagamento(f.forma_pagamento ?? '')
+    setPlacaDispensada(f.placa_dispensada === 1)
+    setResumoPadrao(f.resumo_padrao ?? '')
+    setEstoque(f.estoque === 1)
+    setDestinatarioId(f.destinatario_id ?? '')
+    setRotaEstoque(f.rota_estoque === 1)
+    setDescartarImport(f.descartar_importacao === 1)
+  }
+
+  useEffect(() => {
+    if (!id) return
+    let ativo = true
+    setCarregando(true)
+    Promise.all([
+      obterFornecedor(id),
+      listarNotasFornecedor(id),
+      listarGestores(),
+      listarCategorias().catch(() => [] as Categoria[]),
+    ])
+      .then(([f, ns, gs, cats]) => {
+        if (!ativo) return
+        setFornecedor(f)
+        preencherFormularios(f)
+        setNotas(ns)
+        setGestores(gs)
+        setCategorias(cats)
+        setErro(null)
+      })
+      .catch((e: Error) => ativo && setErro(e.message))
+      .finally(() => ativo && setCarregando(false))
+    return () => {
+      ativo = false
+    }
+  }, [id])
+
+  async function salvar(campos: CamposEditaveisFornecedor, mensagem: string) {
+    if (!fornecedor) return
+    setSalvando(true)
+    try {
+      const salvo = await editarFornecedor(fornecedor.id, campos)
+      setFornecedor(salvo)
+      preencherFormularios(salvo)
+      toast.success(mensagem)
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setSalvando(false)
+    }
+  }
+
+  function salvarGeral() {
+    // Campo vazio = null = LIMPA no banco (a correção pedida na Fase 1)
+    void salvar(
+      {
+        apelido: apelido.trim() || null,
+        observacoes: observacoes.trim() || null,
+        estado,
+        pix_tipo: (pixTipo || null) as TipoPix | null,
+        pix_chave: pixChave.trim() || null,
+        banco_nome: bancoNome.trim() || null,
+        banco_agencia: bancoAgencia.trim() || null,
+        banco_conta: bancoConta.trim() || null,
+        banco_favorecido_nome: favorecidoNome.trim() || null,
+        resumo_padrao: resumoPadrao.trim() || null,
+      },
+      'Dados gerais salvos.',
+    )
+  }
+
+  function salvarPadroes() {
+    const prazo = prazoDias.trim() === '' ? null : Number(prazoDias)
+    if (prazo !== null && (!Number.isInteger(prazo) || prazo < 1 || prazo > 365)) {
+      toast.error('Prazo de pagamento inválido — informe de 1 a 365 dias.')
+      return
+    }
+    void salvar(
+      {
+        categoria_padrao: categoriaPadrao || null,
+        prazo_pagamento_dias: prazo,
+        forma_pagamento: (formaPagamento || null) as FormaPagamento | null,
+        placa_dispensada: placaDispensada,
+        estoque,
+        // Rota de estoque e gestor são exclusivos: ligar a rota zera o gestor.
+        rota_estoque: rotaEstoque,
+        destinatario_id: rotaEstoque ? null : destinatarioId || null,
+        descartar_importacao: descartarImport,
+      },
+      'Padrões do fornecedor salvos.',
+    )
+  }
+
+  async function verDocumento(nota: NotaDoFornecedor) {
+    const janela = window.open('', '_blank')
+    try {
+      await abrirArquivoProtegido(caminhoArquivo(nota.id), janela)
+    } catch (e) {
+      toast.error((e as Error).message)
+    }
+  }
+
+  if (carregando) {
+    return (
+      <div className="mx-auto max-w-3xl space-y-4">
+        <div className="skeleton h-8 w-64" />
+        <div className="skeleton h-40 w-full rounded-3xl" />
+      </div>
+    )
+  }
+  if (erro || !fornecedor) {
+    return (
+      <div className="mx-auto max-w-3xl">
+        <div className="rounded-3xl border border-red-100 bg-red-50 p-5 text-sm text-red-700">
+          {erro ?? 'Fornecedor não encontrado.'}
+        </div>
+        <Link to="/fornecedores" className="mt-4 inline-block text-sm font-medium text-blue-600 hover:underline">
+          ← Voltar pra lista de fornecedores
+        </Link>
+      </div>
+    )
+  }
+
+  const estadoInfo = ESTADO_INFO[fornecedor.estado]
+  const recusadas = notas.filter((n) => n.status === 'recusada')
+  const comRessalva = notas.filter((n) => n.ressalva && n.status !== 'recusada')
+
+  return (
+    <div className="mx-auto max-w-3xl space-y-6">
+      {/* Cabeçalho */}
+      <div>
+        <Link to="/fornecedores" className="text-sm font-medium text-blue-600 hover:underline">
+          ← Fornecedores
+        </Link>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <h1 className="text-2xl font-semibold tracking-tight text-gray-900">
+            {fornecedor.apelido ?? fornecedor.nome ?? '(sem nome)'}
+          </h1>
+          <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${estadoInfo.cor}`}>
+            {estadoInfo.label}
+          </span>
+        </div>
+        {fornecedor.apelido && fornecedor.nome && (
+          <p className="mt-0.5 text-sm text-gray-500">{fornecedor.nome}</p>
+        )}
+        <p className="mt-0.5 font-mono text-sm text-gray-500">{formatarCnpj(fornecedor.cnpj)}</p>
+      </div>
+
+      {/* Abas */}
+      <div className="flex gap-1 overflow-x-auto rounded-full bg-gray-100 p-1">
+        {ABAS.map((a) => (
+          <button
+            key={a.id}
+            type="button"
+            onClick={() => setAba(a.id)}
+            className={`flex-1 whitespace-nowrap rounded-full px-4 py-2 text-sm font-medium transition-colors ${
+              aba === a.id ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500 hover:text-gray-700'
+            }`}
+          >
+            {a.label}
+          </button>
+        ))}
+      </div>
+
+      {/* ---- Aba Geral ---- */}
+      {aba === 'geral' && (
+        <div className="card space-y-5 p-6">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <Rotulo>Apelido / nome fantasia</Rotulo>
+              <CampoLimpavel valor={apelido} aoMudar={setApelido} placeholder="Ex.: Posto do João" />
+            </div>
+            <div>
+              <Rotulo>Estado do cadastro</Rotulo>
+              <SelectBonito
+                rotulo="Estado do cadastro"
+                valor={estado}
+                aoMudar={(v) => setEstado(v as EstadoFornecedor)}
+                classeGatilho="w-full"
+                opcoes={[
+                  { valor: 'ativo', label: 'Ativo' },
+                  { valor: 'inativo', label: 'Inativo' },
+                  { valor: 'bloqueado', label: 'Bloqueado' },
+                ]}
+              />
+              {estado === 'bloqueado' && (
+                <p className="mt-1 text-xs text-red-600">
+                  Nota nova deste CNPJ vai gerar aviso claro na análise e na Central.
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div>
+            <Rotulo>Observações</Rotulo>
+            <textarea
+              value={observacoes}
+              onChange={(e) => setObservacoes(e.target.value)}
+              rows={3}
+              placeholder="Anotações livres sobre este fornecedor (uso interno)…"
+              className="campo min-h-20"
+            />
+          </div>
+
+          <div>
+            <Rotulo>📝 Resumo padrão (aparece pro gestor em toda nota)</Rotulo>
+            <textarea
+              value={resumoPadrao}
+              onChange={(e) => setResumoPadrao(e.target.value)}
+              rows={2}
+              maxLength={500}
+              placeholder="Ex.: Checklist mensal da frota"
+              className="campo min-h-16"
+            />
+            <p className="mt-1 text-xs text-gray-500">
+              Para fornecedor de serviço fixo/periódico: toda nota nova dele já entra com este
+              resumo no topo do card do gestor (você ainda pode ajustar por nota). Vazio = a IA
+              gera o resumo normalmente.
+            </p>
+          </div>
+
+          <div className="rounded-2xl bg-gray-50 p-4">
+            <Colapsavel
+              variante="nu"
+              id="fornecedor-pagamento"
+              titulo={
+                <span className="text-xs font-semibold uppercase tracking-wide text-gray-500">
+                  💳 Dados de pagamento{' '}
+                  <span className="font-normal normal-case">
+                    (o ✕ limpa o campo — salvar com ele vazio APAGA do cadastro)
+                  </span>
+                </span>
+              }
+            >
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <SelectBonito
+                rotulo="Tipo da chave Pix"
+                valor={pixTipo}
+                aoMudar={(v) => setPixTipo(v as TipoPix | '')}
+                classeGatilho="w-full"
+                opcoes={[
+                  { valor: '', label: 'Pix — sem chave' },
+                  ...TIPOS_PIX.map((t) => ({ valor: t.valor, label: `Pix · ${t.label}` })),
+                ]}
+              />
+              <CampoLimpavel valor={pixChave} aoMudar={setPixChave} placeholder="Chave Pix" mono />
+              <CampoLimpavel valor={bancoNome} aoMudar={setBancoNome} placeholder="Banco" />
+              <div className="grid grid-cols-2 gap-3">
+                <CampoLimpavel valor={bancoAgencia} aoMudar={setBancoAgencia} placeholder="Agência" />
+                <CampoLimpavel valor={bancoConta} aoMudar={setBancoConta} placeholder="Conta" />
+              </div>
+              <CampoLimpavel
+                valor={favorecidoNome}
+                aoMudar={setFavorecidoNome}
+                placeholder="Favorecido (nome)"
+              />
+            </div>
+            </Colapsavel>
+          </div>
+
+          <div className="flex justify-end">
+            <button type="button" onClick={salvarGeral} disabled={salvando} className="btn-primary px-6">
+              {salvando ? 'Salvando…' : 'Salvar dados gerais'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {aba === 'geral' && fornecedor && <GuiaAvulsa fornecedor={fornecedor} />}
+
+      {/* ---- Aba Padrões ---- */}
+      {aba === 'padroes' && (
+        <div className="card space-y-5 p-6">
+          <p className="text-sm text-gray-500">
+            As "regras internas" deste fornecedor — aplicadas automaticamente quando uma
+            nota deste CNPJ chega (sempre editáveis na hora do cadastro).
+          </p>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <Rotulo>Categoria padrão</Rotulo>
+              <SelectBonito
+                rotulo="Categoria padrão"
+                valor={categoriaPadrao}
+                aoMudar={setCategoriaPadrao}
+                classeGatilho="w-full"
+                opcoes={[
+                  { valor: '', label: 'Sem categoria padrão' },
+                  ...categorias.map((c) => ({ valor: c.nome, label: rotuloCategoria(c.nome) })),
+                ]}
+              />
+              <p className="mt-1 text-xs text-gray-500">Nota nova já entra classificada assim.</p>
+            </div>
+            <div>
+              <Rotulo>Destinatário padrão (quem aprova)</Rotulo>
+              <SelectBonito
+                rotulo="Destinatário padrão (quem aprova)"
+                valor={rotaEstoque ? ROTA_ESTOQUE : destinatarioId}
+                aoMudar={(v) => {
+                  if (v === ROTA_ESTOQUE) {
+                    setRotaEstoque(true)
+                    setDestinatarioId('')
+                  } else {
+                    setRotaEstoque(false)
+                    setDestinatarioId(v)
+                  }
+                }}
+                classeGatilho="w-full"
+                opcoes={[
+                  { valor: '', label: 'Sem destinatário definido' },
+                  { valor: ROTA_ESTOQUE, label: '📦 Estoque (fila compartilhada)' },
+                  ...gestores.map((g) => ({ valor: g.id, label: rotuloDestinatario(g) })),
+                ]}
+              />
+              <p className="mt-1 text-xs text-gray-500">
+                {rotaEstoque
+                  ? 'As notas deste fornecedor caem na fila do Estoque (não vão pro gestor regional).'
+                  : 'Quem aprova as notas deste fornecedor por padrão.'}
+              </p>
+            </div>
+            <div>
+              <Rotulo>Condição de pagamento (dias)</Rotulo>
+              <input
+                type="number"
+                inputMode="numeric"
+                min={1}
+                max={365}
+                value={prazoDias}
+                onChange={(e) => setPrazoDias(e.target.value)}
+                placeholder="Ex.: 28"
+                className="campo"
+              />
+              <p className="mt-1 text-xs text-gray-500">
+                Sugere o vencimento (emissão + prazo) quando o documento não traz um explícito.
+              </p>
+            </div>
+            <div>
+              <Rotulo>Forma de pagamento</Rotulo>
+              <SelectBonito
+                rotulo="Forma de pagamento"
+                valor={formaPagamento}
+                aoMudar={(v) => setFormaPagamento(v as FormaPagamento | '')}
+                classeGatilho="w-full"
+                opcoes={[
+                  { valor: '', label: 'Não definida' },
+                  { valor: 'boleto', label: 'Boleto' },
+                  { valor: 'pix', label: 'Pix' },
+                  { valor: 'transferencia', label: 'Transferência' },
+                ]}
+              />
+            </div>
+          </div>
+
+          <label className="flex cursor-pointer items-start gap-3 rounded-2xl bg-gray-50 p-4">
+            <input
+              type="checkbox"
+              checked={placaDispensada}
+              onChange={(e) => setPlacaDispensada(e.target.checked)}
+              className="mt-0.5 h-5 w-5 shrink-0 rounded accent-blue-600"
+            />
+            <span className="text-sm">
+              <span className="font-medium text-gray-800">🚫🚚 Placa NÃO obrigatória</span>
+              <span className="mt-0.5 block text-xs text-gray-500">
+                Marque quando este fornecedor não envolve veículo. O gestor não vê "⚠ sem
+                placa" nem o campo de preencher, e aqui no admin aparece só "placa não
+                obrigatória". A placa nunca trava nada — mesmo sem marcar, o gestor pode
+                autorizar sem preencher.
+              </span>
+            </span>
+          </label>
+
+          <label className="flex cursor-pointer items-start gap-3 rounded-2xl bg-gray-50 p-4">
+            <input
+              type="checkbox"
+              checked={estoque}
+              onChange={(e) => setEstoque(e.target.checked)}
+              className="mt-0.5 h-5 w-5 shrink-0 rounded accent-blue-600"
+            />
+            <span className="text-sm">
+              <span className="font-medium text-gray-800">📦 Pedir códigos de estoque</span>
+              <span className="mt-0.5 block text-xs text-gray-500">
+                Quem aprovar (gestor OU estoque) digita os códigos dos itens. Isso é só o
+                pedido de código — pra rotear as notas pro Estoque, escolha "📦 Estoque"
+                no destinatário padrão acima.
+              </span>
+            </span>
+          </label>
+
+          <label className="flex cursor-pointer items-start gap-3 rounded-2xl bg-gray-50 p-4">
+            <input
+              type="checkbox"
+              checked={descartarImport}
+              onChange={(e) => setDescartarImport(e.target.checked)}
+              className="mt-0.5 h-5 w-5 shrink-0 rounded accent-amber-600"
+            />
+            <span className="text-sm">
+              <span className="font-medium text-gray-800">🚫 Descartar automaticamente</span>
+              <span className="mt-0.5 block text-xs text-gray-500">
+                As NFS-e novas deste fornecedor entram JÁ ARQUIVADAS (fora da fila
+                principal), pra cortar ruído de quem não interessa (estacionamento,
+                descarga, pedágio…). Nada é apagado — dá pra ver e recuperar em
+                "🚫 Ver descartadas" na tela Notas.
+              </span>
+            </span>
+          </label>
+
+          <div className="flex justify-end">
+            <button type="button" onClick={salvarPadroes} disabled={salvando} className="btn-primary px-6">
+              {salvando ? 'Salvando…' : 'Salvar padrões'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ---- Aba Notas ---- */}
+      {aba === 'notas' && (
+        <div className="space-y-4">
+          <GraficoGasto notas={notas} />
+          {notas.length === 0 ? (
+            <div className="card p-10 text-center">
+              <p className="text-sm text-gray-500">Nenhuma nota deste CNPJ ainda.</p>
+            </div>
+          ) : (
+            <div className="card divide-y divide-gray-100 overflow-hidden">
+              {notas.map((n) => (
+                <div key={n.id} className="flex flex-wrap items-center gap-3 p-4">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Link
+                        to={`/notas/${n.id}`}
+                        className="text-sm font-medium text-gray-900 hover:text-blue-700 hover:underline"
+                      >
+                        NF {n.numero ?? 'sem número'}
+                        {n.serie ? `/${n.serie}` : ''}
+                      </Link>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${STATUS_COR[n.status]}`}
+                      >
+                        {STATUS_LABEL[n.status]}
+                      </span>
+                      {n.ressalva && (
+                        <span
+                          className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800"
+                          title={n.ressalva}
+                        >
+                          com ressalva
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-0.5 text-xs text-gray-500">
+                      {dataBr(n.data_emissao ?? n.criada_em)}
+                      {n.categoria ? ` · ${rotuloCategoria(n.categoria)}` : ''}
+                      {n.placa ? ` · 🚚 ${n.placa}` : ''}
+                      {n.respondida_em && n.gestor_nome
+                        ? ` · ${n.status === 'recusada' ? 'recusada' : 'autorizada'} por ${n.gestor_nome} em ${dataBr(n.respondida_em)}`
+                        : n.gestor_nome
+                          ? ` · destinatário: ${n.gestor_nome}`
+                          : ''}
+                    </p>
+                    {n.motivo_recusa && (
+                      <p className="mt-0.5 text-xs text-red-600">Motivo: “{n.motivo_recusa}”</p>
+                    )}
+                  </div>
+                  <p className="shrink-0 text-sm font-semibold text-gray-900">{dinheiro(n.valor)}</p>
+                  {n.tem_arquivo === 1 && (
+                    <button
+                      type="button"
+                      onClick={() => verDocumento(n)}
+                      className="shrink-0 rounded-full border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-50"
+                    >
+                      📄 Ver documento
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ---- Aba Desempenho ---- */}
+      {aba === 'desempenho' && (
+        <div className="space-y-4">
+          <PainelScore score={fornecedor.score} />
+
+          {(recusadas.length > 0 || comRessalva.length > 0) && (
+            <div className="card p-6">
+              <h2 className="text-sm font-semibold text-gray-900">
+                Histórico de ressalvas e recusas
+              </h2>
+              <div className="mt-3 space-y-3">
+                {recusadas.map((n) => (
+                  <div key={n.id} className="rounded-2xl border border-red-100 bg-red-50 p-3 text-sm">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <Link to={`/notas/${n.id}`} className="font-medium text-red-800 hover:underline">
+                        ❌ NF {n.numero ?? 'sem número'} · {dinheiro(n.valor)}
+                      </Link>
+                      <span className="text-xs text-red-700">
+                        {n.respondida_em ? dataBr(n.respondida_em) : dataBr(n.criada_em)}
+                        {n.gestor_nome ? ` · ${n.gestor_nome}` : ''}
+                      </span>
+                    </div>
+                    {n.motivo_recusa && <p className="mt-1 text-red-700">“{n.motivo_recusa}”</p>}
+                  </div>
+                ))}
+                {comRessalva.map((n) => (
+                  <div key={n.id} className="rounded-2xl border border-amber-100 bg-amber-50 p-3 text-sm">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <Link to={`/notas/${n.id}`} className="font-medium text-amber-800 hover:underline">
+                        ⚠️ NF {n.numero ?? 'sem número'} · {dinheiro(n.valor)}
+                      </Link>
+                      <span className="text-xs text-amber-700">
+                        {n.respondida_em ? dataBr(n.respondida_em) : dataBr(n.criada_em)}
+                        {n.gestor_nome ? ` · ${n.gestor_nome}` : ''}
+                      </span>
+                    </div>
+                    {n.ressalva && <p className="mt-1 text-amber-800">“{n.ressalva}”</p>}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}

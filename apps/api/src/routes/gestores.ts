@@ -1,12 +1,21 @@
 // Rotas de gestores — leitura da lista e edição (tela de Configurações)
 import { Hono } from 'hono';
-import { hashToken } from '../lib/tokens';
+import {
+  hashToken,
+  montarLinkPagina,
+  normalizarBaseUrl,
+  tokenPaginaAprovador,
+} from '../lib/tokens';
 
 type Bindings = {
   DB: D1Database;
   STORAGE: R2Bucket;
   /** Secret pro HMAC do PIN do gestor — mesmo secret da sessão admin */
   SESSION_SECRET: string;
+  /** Secret que deriva o token da página permanente do aprovador (/p/…) */
+  TOKEN_SECRET: string;
+  /** Base https dos links públicos (mesma dos magic links) */
+  PUBLIC_BASE_URL: string;
 };
 
 const gestoresRouter = new Hono<{ Bindings: Bindings }>();
@@ -81,6 +90,40 @@ gestoresRouter.get('/', async (c) => {
   });
 
   return c.json({ ok: true, gestores });
+});
+
+// GET /api/gestores/:id/link-pagina — devolve o link PERMANENTE da página do
+// aprovador (/p/<token derivado>), pro admin copiar e mandar por fora.
+// Gestores de manutenção ficam de fora (decisão do Guilherme: eles seguem no
+// fluxo do magic link até existir uma página própria pra eles).
+gestoresRouter.get('/:id/link-pagina', async (c) => {
+  const id = c.req.param('id');
+  const gestor = await c.env.DB.prepare('SELECT id, tipo, ativo FROM gestores WHERE id = ?')
+    .bind(id)
+    .first<{ id: string; tipo: string; ativo: number }>();
+  if (!gestor) return c.json({ ok: false, erro: 'Destinatário não encontrado.' }, 404);
+  if (gestor.tipo === 'manutencao') {
+    return c.json(
+      { ok: false, erro: 'Gestores de manutenção não têm página permanente — eles usam o link de autorização do WhatsApp.' },
+      400
+    );
+  }
+  if (gestor.ativo !== 1) {
+    return c.json(
+      { ok: false, erro: 'Este aprovador está inativo — a página dele não aceita acesso. Ative-o antes de compartilhar o link.' },
+      400
+    );
+  }
+
+  // Mesma trava do envio de WhatsApp: base inválida barra aqui, nunca sai link torto.
+  let base: string;
+  try {
+    base = normalizarBaseUrl(c.env.PUBLIC_BASE_URL);
+  } catch (e) {
+    return c.json({ ok: false, erro: (e as Error).message }, 500);
+  }
+  const link = montarLinkPagina(base, await tokenPaginaAprovador(gestor.id, c.env.TOKEN_SECRET));
+  return c.json({ ok: true, link });
 });
 
 // POST /api/gestores/:id/pin — define/redefine o PIN (4 a 6 dígitos) do gestor.

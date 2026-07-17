@@ -4,6 +4,7 @@
 // anterior das mesmas notas vira 'substituida' com o ponteiro pra nova.
 // Sempre com bind — nunca interpolar valores em SQL.
 import { Hono } from 'hono';
+import { PDFDocument } from 'pdf-lib';
 import { normalizarCnpj } from '../lib/cnpj';
 import { validarPagamento, temPagamento, type DadosPagamento } from '../lib/pagamento';
 import { gerarPdfGuia, type NotaDaGuia } from '../lib/guia-pdf';
@@ -320,6 +321,288 @@ guiasRouter.post('/', async (c) => {
     }
   }
   return c.json({ ok: false, erro: 'Não consegui reservar um número de guia — tente de novo.' }, 500);
+});
+
+// Anexa o comprovante/referência ao PDF da guia JÁ gerado (não mexe no
+// gerador — sem segundo layout): PDF vira páginas extras; imagem (JPG/PNG)
+// vira uma página com a imagem centralizada. WebP não é suportado pelo pdf-lib.
+async function anexarReferenciaNoPdf(
+  pdfBase: Uint8Array,
+  anexoBytes: ArrayBuffer,
+  contentType: string
+): Promise<Uint8Array> {
+  const doc = await PDFDocument.load(pdfBase);
+  if (contentType === 'application/pdf') {
+    const anexoDoc = await PDFDocument.load(anexoBytes);
+    const paginas = await doc.copyPages(anexoDoc, anexoDoc.getPageIndices());
+    paginas.forEach((p) => doc.addPage(p));
+  } else {
+    const img = contentType.includes('png')
+      ? await doc.embedPng(anexoBytes)
+      : await doc.embedJpg(anexoBytes);
+    const pagina = doc.addPage([595.28, 841.89]);
+    const maxLargura = 595.28 - 80;
+    const maxAltura = 841.89 - 80;
+    const escala = Math.min(maxLargura / img.width, maxAltura / img.height, 1);
+    const largura = img.width * escala;
+    const altura = img.height * escala;
+    pagina.drawImage(img, {
+      x: (595.28 - largura) / 2,
+      y: (841.89 - altura) / 2,
+      width: largura,
+      height: altura,
+    });
+  }
+  return doc.save();
+}
+
+// POST /api/guias/avulsa — guia SEM nota vinculada, gerada a partir das opções
+// do fornecedor. Reusa o MESMO gerador Blue (uma linha = a referência + valor).
+// Multipart: fornecedor_cnpj, vencimento, valor_centavos, referencia?,
+// pagamento? (JSON), salvar_no_fornecedor?, anexo? (PDF/JPG/PNG — vira página
+// extra da guia).
+guiasRouter.post('/avulsa', async (c) => {
+  let corpo: Record<string, string | File>;
+  try {
+    corpo = (await c.req.parseBody()) as Record<string, string | File>;
+  } catch {
+    return c.json({ ok: false, erro: 'Envie os dados como multipart/form-data.' }, 400);
+  }
+
+  const cnpj = normalizarCnpj(typeof corpo['fornecedor_cnpj'] === 'string' ? corpo['fornecedor_cnpj'] : '');
+  if (!cnpj) return c.json({ ok: false, erro: 'CNPJ do fornecedor inválido.' }, 400);
+
+  const vencimento = corpo['vencimento'];
+  if (typeof vencimento !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(vencimento)) {
+    return c.json({ ok: false, erro: 'Informe o vencimento no formato AAAA-MM-DD.' }, 400);
+  }
+
+  const valorTotal = Number(corpo['valor_centavos']);
+  if (!Number.isInteger(valorTotal) || valorTotal <= 0) {
+    return c.json({ ok: false, erro: 'Informe um valor maior que zero (em centavos).' }, 400);
+  }
+
+  const referencia =
+    typeof corpo['referencia'] === 'string' && corpo['referencia'].trim() !== ''
+      ? corpo['referencia'].trim().slice(0, 200)
+      : null;
+
+  // anexo opcional — vira página(s) extra na guia
+  let anexoBytes: ArrayBuffer | null = null;
+  let anexoContentType = '';
+  const anexo = corpo['anexo'];
+  if (anexo instanceof File) {
+    const tipo = anexo.type;
+    const aceito =
+      tipo === 'application/pdf' ||
+      tipo === 'image/png' ||
+      tipo === 'image/jpeg' ||
+      tipo === 'image/jpg';
+    if (!aceito) {
+      return c.json(
+        { ok: false, erro: 'A referência deve ser PDF, JPG ou PNG (WebP não é aceito na guia).' },
+        400
+      );
+    }
+    if (anexo.size > 10 * 1024 * 1024) {
+      return c.json({ ok: false, erro: 'A referência é grande demais — limite de 10 MB.' }, 400);
+    }
+    anexoBytes = await anexo.arrayBuffer();
+    anexoContentType = tipo;
+  }
+
+  // fornecedor (nome + dados de pagamento do cadastro)
+  const fornecedor = await c.env.DB.prepare(
+    `SELECT nome, pix_tipo, pix_chave, banco_nome, banco_agencia, banco_conta,
+            banco_tipo_conta, banco_favorecido_nome, banco_favorecido_doc
+     FROM fornecedores WHERE cnpj = ?`
+  )
+    .bind(cnpj)
+    .first<{ nome: string | null } & DadosPagamento>();
+  if (!fornecedor) {
+    return c.json({ ok: false, erro: 'Fornecedor não encontrado.' }, 404);
+  }
+
+  // pagamento: manual (JSON no campo pagamento) tem prioridade; senão o cadastro
+  let pagamento: DadosPagamento | null = null;
+  let pagamentoManual = false;
+  if (typeof corpo['pagamento'] === 'string' && corpo['pagamento'].trim() !== '') {
+    let pagJson: unknown;
+    try {
+      pagJson = JSON.parse(corpo['pagamento']);
+    } catch {
+      return c.json({ ok: false, erro: 'Dados de pagamento inválidos.' }, 400);
+    }
+    const validado = validarPagamento(pagJson as Record<string, unknown>);
+    if (!validado.ok) return c.json({ ok: false, erro: validado.erro }, 400);
+    if (temPagamento(validado.dados)) {
+      pagamento = validado.dados;
+      pagamentoManual = true;
+    }
+  }
+  if (!pagamento && temPagamento(fornecedor)) pagamento = fornecedor;
+  if (!pagamento) {
+    return c.json(
+      {
+        ok: false,
+        erro: 'Este fornecedor não tem dados de pagamento no cadastro — informe a chave Pix ou a conta.',
+        precisa_pagamento: true,
+      },
+      400
+    );
+  }
+
+  // salvar pagamento manual no cadastro (upsert preservando o resto)
+  if (pagamentoManual && corpo['salvar_no_fornecedor'] === 'true') {
+    const agoraP = new Date().toISOString();
+    await c.env.DB.prepare(
+      `UPDATE fornecedores SET
+         pix_tipo = COALESCE(?, pix_tipo),
+         pix_chave = COALESCE(?, pix_chave),
+         banco_nome = COALESCE(?, banco_nome),
+         banco_agencia = COALESCE(?, banco_agencia),
+         banco_conta = COALESCE(?, banco_conta),
+         banco_tipo_conta = COALESCE(?, banco_tipo_conta),
+         banco_favorecido_nome = COALESCE(?, banco_favorecido_nome),
+         banco_favorecido_doc = COALESCE(?, banco_favorecido_doc),
+         atualizado_em = ?
+       WHERE cnpj = ?`
+    )
+      .bind(
+        pagamento.pix_tipo,
+        pagamento.pix_chave,
+        pagamento.banco_nome,
+        pagamento.banco_agencia,
+        pagamento.banco_conta,
+        pagamento.banco_tipo_conta,
+        pagamento.banco_favorecido_nome,
+        pagamento.banco_favorecido_doc,
+        agoraP,
+        cnpj
+      )
+      .run();
+  }
+
+  const agora = new Date().toISOString();
+  const ano = agora.slice(0, 4);
+  const guiaId = crypto.randomUUID();
+  const fornecedorNome = fornecedor.nome ?? '(fornecedor sem nome)';
+  const notasPdf: NotaDaGuia[] = [
+    { numero: null, data_emissao: null, descricao: referencia ?? 'Pagamento avulso', valor: valorTotal },
+  ];
+
+  const ip = c.req.header('cf-connecting-ip') ?? null;
+  const userAgent = c.req.header('user-agent') ?? null;
+  const { guia_prefixo: prefixo } = await lerConfiguracoes(c.env.DB);
+
+  for (let tentativa = 0; tentativa < 3; tentativa++) {
+    const numero = await proximoNumero(c.env.DB, ano, prefixo);
+    let pdfBytes = await gerarPdfGuia({
+      numero,
+      fornecedorNome,
+      fornecedorCnpj: cnpj,
+      fornecedorUf: null,
+      vencimento,
+      notas: notasPdf,
+      valorTotal,
+      pix: pagamento.pix_tipo && pagamento.pix_chave ? { tipo: pagamento.pix_tipo, chave: pagamento.pix_chave } : null,
+      banco: pagamento.banco_conta
+        ? {
+            nome: pagamento.banco_nome ?? '(banco não informado)',
+            agencia: pagamento.banco_agencia ?? '—',
+            conta: pagamento.banco_conta,
+            tipo_conta: pagamento.banco_tipo_conta,
+            favorecido_nome: pagamento.banco_favorecido_nome,
+            favorecido_doc: pagamento.banco_favorecido_doc,
+          }
+        : null,
+      geradaEm: agora,
+    });
+
+    if (anexoBytes) {
+      pdfBytes = await anexarReferenciaNoPdf(pdfBytes, anexoBytes, anexoContentType);
+    }
+
+    const pdfKey = `guias/${ano}/${guiaId}/${numero}.pdf`;
+    await c.env.STORAGE.put(pdfKey, pdfBytes.buffer as ArrayBuffer, {
+      httpMetadata: { contentType: 'application/pdf' },
+    });
+
+    try {
+      await c.env.DB.batch([
+        c.env.DB.prepare(
+          `INSERT INTO guias_pagamento (id, numero, fornecedor_cnpj, fornecedor_nome, vencimento,
+                                        valor_total, pdf_r2_key, status, criado_em)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'ativa', ?)`
+        ).bind(guiaId, numero, cnpj, fornecedorNome, vencimento, valorTotal, pdfKey, agora),
+        c.env.DB.prepare(
+          `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+           VALUES (?, NULL, 'guia_avulsa_gerada', ?, ?, ?, ?)`
+        ).bind(
+          crypto.randomUUID(),
+          JSON.stringify({ guia_id: guiaId, numero, fornecedor_cnpj: cnpj, vencimento, valor_total: valorTotal, referencia, com_anexo: !!anexoBytes }),
+          ip,
+          userAgent,
+          agora
+        ),
+      ]);
+      return c.json(
+        {
+          ok: true,
+          guia: {
+            id: guiaId,
+            numero,
+            fornecedor_cnpj: cnpj,
+            fornecedor_nome: fornecedorNome,
+            vencimento,
+            valor_total: valorTotal,
+            status: 'ativa' as const,
+            criado_em: agora,
+            avulsa: true,
+          },
+        },
+        201
+      );
+    } catch (erro) {
+      const mensagem = erro instanceof Error ? erro.message : String(erro);
+      if (mensagem.includes('UNIQUE')) {
+        try {
+          await c.env.STORAGE.delete(pdfKey);
+        } catch {
+          // limpeza de melhor esforço
+        }
+        continue;
+      }
+      throw erro;
+    }
+  }
+  return c.json({ ok: false, erro: 'Não consegui reservar um número de guia — tente de novo.' }, 500);
+});
+
+// GET /api/guias/fornecedor/:cnpj — lista as guias de um fornecedor (avulsas e
+// as ligadas a notas), pra tela do fornecedor.
+guiasRouter.get('/fornecedor/:cnpj', async (c) => {
+  const cnpj = normalizarCnpj(c.req.param('cnpj'));
+  if (!cnpj) return c.json({ ok: false, erro: 'CNPJ inválido.' }, 400);
+  const { results } = await c.env.DB.prepare(
+    `SELECT g.id, g.numero, g.vencimento, g.valor_total, g.status, g.criado_em,
+            (SELECT COUNT(*) FROM guia_notas WHERE guia_id = g.id) AS num_notas
+     FROM guias_pagamento g
+     WHERE g.fornecedor_cnpj = ?
+     ORDER BY g.criado_em DESC`
+  )
+    .bind(cnpj)
+    .all<{
+      id: string;
+      numero: string;
+      vencimento: string;
+      valor_total: number;
+      status: string;
+      criado_em: string;
+      num_notas: number;
+    }>();
+  const guias = results.map((g) => ({ ...g, avulsa: g.num_notas === 0 }));
+  return c.json({ ok: true, guias });
 });
 
 // GET /api/guias/:id/pdf — baixa o PDF da guia (rota protegida; o frontend usa

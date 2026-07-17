@@ -7,15 +7,51 @@ export interface Configuracoes {
   guia_prefixo: string;
   /** Vencimento sugerido no modal da guia = hoje + N dias */
   guia_vencimento_dias: number;
+  /**
+   * KILL SWITCH da auto-aprovação por regra (Fase 4, freio 4): enquanto for
+   * false, NENHUMA regra auto-aprova, mesmo com opt-in. Default DESLIGADO.
+   */
+  auto_aprovacao_ativa: boolean;
   /** Liga/desliga cada tipo de aviso do sino */
   avisos_ativos: Record<TipoAviso, boolean>;
+  /**
+   * Entrada de emergência (break-glass): enquanto true, a senha mestre
+   * (ADMIN_PASSWORD) loga como admin principal — garante que você nunca fica
+   * trancado fora. Pode ser desligada (só admin principal, via /api/usuarios).
+   */
+  login_mestre_ativo: boolean;
 }
 
 export const CONFIG_PADRAO: Configuracoes = {
   guia_prefixo: 'GP',
   guia_vencimento_dias: 7,
-  avisos_ativos: { duplicata: true, filial: true, nome_parecido: true, divergencia: true },
+  auto_aprovacao_ativa: false,
+  login_mestre_ativo: true,
+  avisos_ativos: {
+    duplicata: true,
+    filial: true,
+    nome_parecido: true,
+    divergencia: true,
+    fornecedor_bloqueado: true,
+    sla_parada: true,
+    conta_recorrente: true,
+    lote_concluido: true,
+    estoque_acao: true,
+  },
 };
+
+/** Todos os tipos de aviso — usado no PUT de configurações e na leitura. */
+export const TIPOS_AVISO = [
+  'duplicata',
+  'filial',
+  'nome_parecido',
+  'divergencia',
+  'fornecedor_bloqueado',
+  'sla_parada',
+  'conta_recorrente',
+  'lote_concluido',
+  'estoque_acao',
+] as const;
 
 /** Prefixo canônico: 1–8 caracteres A–Z/0–9, maiúsculo. null se inválido. */
 export function normalizarPrefixoGuia(valor: unknown): string | null {
@@ -48,8 +84,12 @@ export async function lerConfiguracoes(db: D1Database): Promise<Configuracoes> {
         if (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 180) {
           config.guia_vencimento_dias = v;
         }
+      } else if (linha.chave === 'auto_aprovacao_ativa') {
+        if (typeof v === 'boolean') config.auto_aprovacao_ativa = v;
+      } else if (linha.chave === 'login_mestre_ativo') {
+        if (typeof v === 'boolean') config.login_mestre_ativo = v;
       } else if (linha.chave === 'avisos_ativos' && v && typeof v === 'object') {
-        for (const tipo of ['duplicata', 'filial', 'nome_parecido', 'divergencia'] as TipoAviso[]) {
+        for (const tipo of TIPOS_AVISO) {
           const b = (v as Record<string, unknown>)[tipo];
           if (typeof b === 'boolean') config.avisos_ativos[tipo] = b;
         }

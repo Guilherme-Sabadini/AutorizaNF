@@ -1,0 +1,518 @@
+// Área do ESTOQUE — a fila que o pessoal do estoque (papel 'estoque') vê e
+// responde. Uma nota entra aqui quando é "de estoque" (flag da própria nota OU
+// do cadastro do fornecedor, a mesma 📦 da Etapa 5) E ainda está `recebida`
+// (não foi decidida). Não precisa de status novo: notas de estoque NÃO vão pro
+// gestor regional (Fatia 2) — ficam `recebida` até o estoque autorizar/recusar.
+//
+// Quem chega aqui: papel 'estoque' (o dono da área) e também operador+ (pra
+// você conferir/gerenciar). A trava de papel é no index.ts (exigirPapel).
+//
+// Fatia 3: LISTA (GET /fila) + servir o documento (arquivo/danfe) + as três
+// ações — AUTORIZAR (a nota vira `autorizada` e segue pro financeiro; o estoque
+// é o aprovador FINAL), RECUSAR (vira `recusada` com motivo) e conferir CÓDIGO
+// de estoque (ação separada da decisão — grava `codigos_itens`).
+// Fatia 4: cada ação dispara um aviso no sininho do admin.
+import { Hono } from 'hono';
+import { normalizarPlacas } from '../lib/placa';
+import { criarAviso, type SeveridadeAviso } from '../lib/avisos';
+import { avisoTipoAtivo } from '../lib/configuracoes';
+import type { Variables } from '../middleware/autenticacao';
+
+type Bindings = {
+  DB: D1Database;
+  STORAGE: R2Bucket;
+};
+
+const estoqueRouter = new Hono<{ Bindings: Bindings; Variables: Variables }>();
+
+type LinhaFila = {
+  id: string;
+  tipo: string;
+  numero: string | null;
+  serie: string | null;
+  emitente_nome: string | null;
+  emitente_cnpj: string | null;
+  uf_emitente: string | null;
+  valor: number | null;
+  natureza_operacao: string | null;
+  data_emissao: string | null;
+  placa: string | null;
+  placas: string | null;
+  itens_json: string | null;
+  resumo_ia: string | null;
+  forn_resumo_padrao: string | null;
+  pede_estoque: number;
+  codigos_itens: string | null;
+  arquivo_r2_key: string | null;
+  danfe_r2_key: string | null;
+  criada_em: string;
+};
+
+/** Itens/serviços do mais caro pro mais barato (sem valor por último). Cada item
+ *  leva o `indice` ORIGINAL no itens_json — é por ele que o código de estoque
+ *  volta alinhado, independente da ordem de exibição. JSON quebrado vira []. */
+function itensOrdenados(
+  itensJson: string | null
+): { indice: number; descricao: string; valor: number | null }[] {
+  if (!itensJson) return [];
+  let itens: unknown;
+  try {
+    itens = JSON.parse(itensJson);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(itens)) return [];
+  return itens
+    .map((item, indice) => ({ item, indice }))
+    .filter(
+      (x): x is { item: { descricao: string; valor: number | null }; indice: number } =>
+        !!x.item && typeof (x.item as { descricao?: unknown }).descricao === 'string'
+    )
+    .map((x) => ({
+      indice: x.indice,
+      descricao: x.item.descricao,
+      valor: typeof x.item.valor === 'number' ? x.item.valor : null,
+    }))
+    .sort((a, b) => (b.valor ?? -1) - (a.valor ?? -1));
+}
+
+/** Lista canônica de placas (Fase 3C), com fallback pra placa única. */
+function lerPlacas(placasJson: string | null, placa: string | null): string[] {
+  if (placasJson) {
+    try {
+      const v = JSON.parse(placasJson);
+      if (Array.isArray(v)) return normalizarPlacas(v as unknown[] as string[]);
+    } catch {
+      // JSON corrompido: cai no fallback
+    }
+  }
+  return placa ? normalizarPlacas([placa]) : [];
+}
+
+/** Códigos de estoque já gravados nesta nota (ação separada), pra tela mostrar
+ *  o que já foi conferido. JSON quebrado vira null. */
+function lerCodigos(
+  codigosJson: string | null
+): { itens: (string | null)[] | null; geral: string | null; por: string; em: string } | null {
+  if (!codigosJson) return null;
+  try {
+    const v = JSON.parse(codigosJson);
+    if (v && typeof v === 'object') return v;
+  } catch {
+    // ignora
+  }
+  return null;
+}
+
+function itemFila(n: LinhaFila) {
+  return {
+    nota_id: n.id,
+    tipo: n.tipo,
+    numero: n.numero,
+    serie: n.serie,
+    emitente_nome: n.emitente_nome,
+    emitente_cnpj: n.emitente_cnpj,
+    uf_emitente: n.uf_emitente,
+    valor: n.valor,
+    natureza_operacao: n.natureza_operacao,
+    data_emissao: n.data_emissao,
+    // "Ver a nota" aparece quando há PDF do documento OU o DANFE gerado do XML.
+    tem_pdf: (n.arquivo_r2_key?.endsWith('.pdf') || !!n.danfe_r2_key) ?? false,
+    placas: lerPlacas(n.placas, n.placa),
+    // 1 = esta nota pede código de estoque (flag da nota OU do fornecedor).
+    pede_estoque: n.pede_estoque === 1,
+    itens: itensOrdenados(n.itens_json),
+    codigos: lerCodigos(n.codigos_itens),
+    resumo_ia: n.resumo_ia ?? (n.forn_resumo_padrao?.trim() || null),
+  };
+}
+
+// GET /api/estoque/fila — as notas de estoque pendentes (recebidas, não decididas).
+// A ROTA (a nota estar nesta fila) vem de rota_estoque — nota OU fornecedor. Já o
+// `pede_estoque` (habilita os campos de código) é a flag `estoque`, INDEPENDENTE
+// da rota: uma nota pode estar na fila do estoque sem pedir código, e vice-versa.
+estoqueRouter.get('/fila', async (c) => {
+  const { results } = await c.env.DB.prepare(
+    `SELECT n.id, n.tipo, n.numero, n.serie, n.emitente_nome, n.emitente_cnpj,
+            n.uf_emitente, n.valor, n.natureza_operacao, n.data_emissao, n.placa, n.placas,
+            n.itens_json, n.resumo_ia, n.codigos_itens, n.arquivo_r2_key, n.danfe_r2_key,
+            n.criada_em,
+            f.resumo_padrao AS forn_resumo_padrao,
+            (n.estoque = 1 OR COALESCE(f.estoque, 0) = 1) AS pede_estoque
+     FROM notas n
+     LEFT JOIN fornecedores f ON f.cnpj = n.emitente_cnpj
+     WHERE (n.rota_estoque = 1 OR COALESCE(f.rota_estoque, 0) = 1) AND n.status = 'recebida'
+     ORDER BY n.criada_em ASC`
+  ).all<LinhaFila>();
+
+  return c.json({ ok: true, fila: results.map(itemFila), total: results.length });
+});
+
+// --- Ações da fila (autorizar / recusar / código) ------------------------
+
+type NotaEstoque = {
+  id: string;
+  status: string;
+  numero: string | null;
+  emitente_nome: string | null;
+  arquivo_r2_key: string | null;
+  danfe_r2_key: string | null;
+  itens_json: string | null;
+  eh_estoque: number;
+};
+
+/** Carrega a nota confirmando que ela é MESMO da ROTA de estoque (rota_estoque
+ *  da nota ou do fornecedor). Nota que não é de estoque não pertence a esta
+ *  área → null. */
+async function carregarNotaEstoque(db: D1Database, id: string): Promise<NotaEstoque | null> {
+  const nota = await db
+    .prepare(
+      `SELECT n.id, n.status, n.numero, n.emitente_nome, n.arquivo_r2_key, n.danfe_r2_key,
+              n.itens_json,
+              (n.rota_estoque = 1 OR COALESCE(f.rota_estoque, 0) = 1) AS eh_estoque
+       FROM notas n
+       LEFT JOIN fornecedores f ON f.cnpj = n.emitente_cnpj
+       WHERE n.id = ?`
+    )
+    .bind(id)
+    .first<NotaEstoque>();
+  if (!nota || nota.eh_estoque !== 1) return null;
+  return nota;
+}
+
+/** Cria o aviso no sininho do admin (Fatia 4). Roda em background e engole o
+ *  próprio erro — nunca atrasa nem quebra a resposta ao estoque. */
+async function avisarEstoque(
+  c: { env: Bindings; executionCtx?: { waitUntil(p: Promise<unknown>): void } },
+  args: { nota: NotaEstoque; titulo: string; descricao: string; severidade?: SeveridadeAviso; sufixoChave: string }
+): Promise<void> {
+  const tarefa = (async () => {
+    if (!(await avisoTipoAtivo(c.env.DB, 'estoque_acao'))) return;
+    await criarAviso(c.env.DB, {
+      tipo: 'estoque_acao',
+      severidade: args.severidade ?? 'info',
+      titulo: args.titulo,
+      descricao: args.descricao,
+      chave: `estoque_acao:${args.nota.id}:${args.sufixoChave}`,
+      payload: { nota_id: args.nota.id },
+    });
+  })();
+  try {
+    c.executionCtx?.waitUntil(tarefa);
+  } catch {
+    await tarefa; // ambiente sem waitUntil (teste local)
+  }
+}
+
+function registrarEvento(
+  c: { env: Bindings; req: { header: (n: string) => string | undefined } },
+  notaId: string,
+  tipoEvento: string,
+  detalhes: Record<string, unknown>,
+  agora: string
+): D1PreparedStatement {
+  return c.env.DB.prepare(
+    `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ).bind(
+    crypto.randomUUID(),
+    notaId,
+    tipoEvento,
+    JSON.stringify(detalhes),
+    c.req.header('cf-connecting-ip') ?? null,
+    c.req.header('user-agent') ?? null,
+    agora
+  );
+}
+
+function rotuloNota(nota: NotaEstoque): string {
+  const num = nota.numero ? `NF ${nota.numero}` : 'a nota';
+  const emit = nota.emitente_nome ? ` (${nota.emitente_nome})` : '';
+  return `${num}${emit}`;
+}
+
+// POST /api/estoque/:notaId/autorizar — { observacao? } — o estoque é o
+// aprovador FINAL: a nota vira `autorizada` e segue pro financeiro. Igual ao
+// autorizar-admin, NÃO grava respondida_em nem ressalva (essas medem o GESTOR
+// regional; aqui não passou gestor). A observação vai só pra auditoria.
+estoqueRouter.post('/:notaId/autorizar', async (c) => {
+  const id = c.req.param('notaId');
+  const usuario = c.get('usuario');
+  let corpo: { observacao?: unknown } = {};
+  try {
+    corpo = await c.req.json();
+  } catch {
+    // corpo vazio é aceito — a observação é opcional
+  }
+  const observacao =
+    typeof corpo.observacao === 'string' && corpo.observacao.trim() !== ''
+      ? corpo.observacao.trim().slice(0, 500)
+      : null;
+
+  const nota = await carregarNotaEstoque(c.env.DB, id);
+  if (!nota) return c.json({ ok: false, erro: 'Nota não encontrada na fila de estoque.' }, 404);
+
+  const agora = new Date().toISOString();
+  // Transição atômica: só autoriza se ainda está pendente na fila.
+  const resultado = await c.env.DB.prepare(
+    `UPDATE notas SET status = 'autorizada', motivo_recusa = NULL, atualizada_em = ?
+      WHERE id = ? AND status = 'recebida'`
+  )
+    .bind(agora, id)
+    .run();
+  if (resultado.meta.changes !== 1) {
+    return c.json({ ok: false, erro: 'Esta nota já foi respondida.', situacao: 'respondida' }, 409);
+  }
+
+  const detalhes: Record<string, unknown> = { origem: 'estoque', por: usuario.nome };
+  if (observacao) detalhes.observacao = observacao;
+  await c.env.DB.batch([registrarEvento(c, id, 'autorizada', detalhes, agora)]);
+
+  await avisarEstoque(c, {
+    nota,
+    titulo: `Estoque autorizou ${rotuloNota(nota)}`,
+    descricao: `${usuario.nome} autorizou${observacao ? ` — “${observacao}”` : ''}.`,
+    severidade: 'info',
+    sufixoChave: 'autorizada',
+  });
+
+  return c.json({ ok: true, resultado: 'autorizada', nota_id: id });
+});
+
+// POST /api/estoque/:notaId/recusar — { motivo } — a nota vira `recusada`.
+estoqueRouter.post('/:notaId/recusar', async (c) => {
+  const id = c.req.param('notaId');
+  const usuario = c.get('usuario');
+  let corpo: { motivo?: unknown } = {};
+  try {
+    corpo = await c.req.json();
+  } catch {
+    return c.json({ ok: false, erro: 'Envie os dados em JSON.' }, 400);
+  }
+  const motivo =
+    typeof corpo.motivo === 'string' && corpo.motivo.trim() !== '' ? corpo.motivo.trim().slice(0, 500) : null;
+  if (!motivo || motivo.length < 3) {
+    return c.json({ ok: false, erro: 'Informe o motivo da recusa (ao menos 3 caracteres).' }, 400);
+  }
+
+  const nota = await carregarNotaEstoque(c.env.DB, id);
+  if (!nota) return c.json({ ok: false, erro: 'Nota não encontrada na fila de estoque.' }, 404);
+
+  const agora = new Date().toISOString();
+  const resultado = await c.env.DB.prepare(
+    `UPDATE notas SET status = 'recusada', motivo_recusa = ?, atualizada_em = ?
+      WHERE id = ? AND status = 'recebida'`
+  )
+    .bind(motivo, agora, id)
+    .run();
+  if (resultado.meta.changes !== 1) {
+    return c.json({ ok: false, erro: 'Esta nota já foi respondida.', situacao: 'respondida' }, 409);
+  }
+
+  await c.env.DB.batch([
+    registrarEvento(c, id, 'recusada', { origem: 'estoque', por: usuario.nome, motivo }, agora),
+  ]);
+
+  await avisarEstoque(c, {
+    nota,
+    titulo: `Estoque recusou ${rotuloNota(nota)}`,
+    descricao: `${usuario.nome} recusou — “${motivo}”.`,
+    severidade: 'atencao',
+    sufixoChave: 'recusada',
+  });
+
+  return c.json({ ok: true, resultado: 'recusada', nota_id: id });
+});
+
+// POST /api/estoque/:notaId/codigo — { codigos?, codigo_geral? } — conferir o
+// código de estoque. Ação SEPARADA da decisão: grava `notas.codigos_itens` sem
+// mexer no status. Só vale enquanto a nota está pendente na fila (recebida).
+// Mesmo formato/validação da rota do gestor (publico /responder).
+const REGEX_CODIGO = /^[A-Za-z0-9 ._/-]{1,40}$/;
+
+estoqueRouter.post('/:notaId/codigo', async (c) => {
+  const id = c.req.param('notaId');
+  const usuario = c.get('usuario');
+  let corpo: { lista?: unknown; codigos?: unknown; codigo_geral?: unknown } = {};
+  try {
+    corpo = await c.req.json();
+  } catch {
+    return c.json({ ok: false, erro: 'Envie os dados em JSON.' }, 400);
+  }
+
+  const nota = await carregarNotaEstoque(c.env.DB, id);
+  if (!nota) return c.json({ ok: false, erro: 'Nota não encontrada na fila de estoque.' }, 404);
+  if (nota.status !== 'recebida') {
+    return c.json({ ok: false, erro: 'Esta nota já foi respondida.', situacao: 'respondida' }, 409);
+  }
+
+  // Lista LIVRE de códigos: o estoque adiciona/remove quantos quiser (+/-),
+  // sem depender dos itens do XML. Quando vem `lista`, ela é a fonte da verdade.
+  if (corpo.lista !== undefined) {
+    if (!Array.isArray(corpo.lista)) {
+      return c.json({ ok: false, erro: 'Lista de códigos inválida.' }, 400);
+    }
+    const lista: string[] = [];
+    for (const entrada of corpo.lista) {
+      const codigo = typeof entrada === 'string' ? entrada.trim() : '';
+      if (codigo === '') continue; // campo em branco: ignora
+      if (!REGEX_CODIGO.test(codigo)) {
+        return c.json(
+          { ok: false, erro: 'Código de estoque inválido — use letras, números, ponto, hífen ou barra (até 40).' },
+          400
+        );
+      }
+      lista.push(codigo);
+    }
+    if (lista.length === 0) {
+      return c.json({ ok: false, erro: 'Nenhum código informado.' }, 400);
+    }
+    if (lista.length > 50) {
+      return c.json({ ok: false, erro: 'Muitos códigos (máximo 50).' }, 400);
+    }
+
+    const agora = new Date().toISOString();
+    const codigosJson = JSON.stringify({ lista, itens: null, geral: null, por: usuario.nome, em: agora });
+    const resultado = await c.env.DB.prepare(
+      `UPDATE notas SET codigos_itens = ?, atualizada_em = ? WHERE id = ? AND status = 'recebida'`
+    )
+      .bind(codigosJson, agora, id)
+      .run();
+    if (resultado.meta.changes !== 1) {
+      return c.json({ ok: false, erro: 'Esta nota já foi respondida.', situacao: 'respondida' }, 409);
+    }
+
+    await c.env.DB.batch([
+      registrarEvento(c, id, 'codigo_estoque', { origem: 'estoque', por: usuario.nome, codigos: JSON.parse(codigosJson) }, agora),
+    ]);
+
+    await avisarEstoque(c, {
+      nota,
+      titulo: `Estoque conferiu ${rotuloNota(nota)} com código`,
+      descricao: `${usuario.nome} registrou ${lista.length === 1 ? 'o código' : `${lista.length} códigos`} de estoque.`,
+      severidade: 'info',
+      sufixoChave: 'codigo',
+    });
+
+    return c.json({ ok: true, nota_id: id, codigos: JSON.parse(codigosJson) });
+  }
+
+  let itens: unknown[] = [];
+  try {
+    itens = nota.itens_json ? (JSON.parse(nota.itens_json) as unknown[]) : [];
+  } catch {
+    itens = [];
+  }
+  const quantosItens = Array.isArray(itens) ? itens.length : 0;
+  const porItem: (string | null)[] = new Array(quantosItens).fill(null);
+
+  if (corpo.codigos !== undefined) {
+    if (!Array.isArray(corpo.codigos)) {
+      return c.json({ ok: false, erro: 'Códigos de estoque inválidos.' }, 400);
+    }
+    for (const entrada of corpo.codigos) {
+      const e = entrada as { indice?: unknown; codigo?: unknown };
+      if (
+        typeof e.indice !== 'number' ||
+        !Number.isInteger(e.indice) ||
+        e.indice < 0 ||
+        e.indice >= quantosItens
+      ) {
+        return c.json({ ok: false, erro: 'Item inválido nos códigos de estoque.' }, 400);
+      }
+      const codigo = typeof e.codigo === 'string' ? e.codigo.trim() : '';
+      if (codigo === '') continue; // campo em branco: ok
+      if (!REGEX_CODIGO.test(codigo)) {
+        return c.json(
+          { ok: false, erro: 'Código de estoque inválido — use letras, números, ponto, hífen ou barra (até 40).' },
+          400
+        );
+      }
+      porItem[e.indice] = codigo;
+    }
+  }
+
+  let geral: string | null = null;
+  if (typeof corpo.codigo_geral === 'string' && corpo.codigo_geral.trim() !== '') {
+    const codigo = corpo.codigo_geral.trim();
+    if (!REGEX_CODIGO.test(codigo)) {
+      return c.json(
+        { ok: false, erro: 'Código de estoque inválido — use letras, números, ponto, hífen ou barra (até 40).' },
+        400
+      );
+    }
+    geral = codigo;
+  }
+
+  if (geral === null && !porItem.some((x) => x !== null)) {
+    return c.json({ ok: false, erro: 'Nenhum código informado.' }, 400);
+  }
+
+  const agora = new Date().toISOString();
+  const codigosJson = JSON.stringify({
+    itens: quantosItens > 0 ? porItem : null,
+    geral,
+    por: usuario.nome,
+    em: agora,
+  });
+  const resultado = await c.env.DB.prepare(
+    `UPDATE notas SET codigos_itens = ?, atualizada_em = ? WHERE id = ? AND status = 'recebida'`
+  )
+    .bind(codigosJson, agora, id)
+    .run();
+  if (resultado.meta.changes !== 1) {
+    return c.json({ ok: false, erro: 'Esta nota já foi respondida.', situacao: 'respondida' }, 409);
+  }
+
+  await c.env.DB.batch([
+    registrarEvento(c, id, 'codigo_estoque', { origem: 'estoque', por: usuario.nome, codigos: JSON.parse(codigosJson) }, agora),
+  ]);
+
+  await avisarEstoque(c, {
+    nota,
+    titulo: `Estoque conferiu ${rotuloNota(nota)} com código`,
+    descricao: `${usuario.nome} registrou o código de estoque.`,
+    severidade: 'info',
+    sufixoChave: 'codigo',
+  });
+
+  return c.json({ ok: true, nota_id: id, codigos: JSON.parse(codigosJson) });
+});
+
+// --- Servir o documento pro estoque (só leitura, só notas de estoque) -----
+
+function servirR2(objeto: R2ObjectBody | null, ehPdf: boolean): Response {
+  const headers: Record<string, string> = { 'X-Content-Type-Options': 'nosniff' };
+  headers['Content-Type'] = ehPdf ? 'application/pdf' : 'application/xml';
+  headers['Content-Disposition'] = 'inline';
+  return new Response(objeto!.body, { status: 200, headers });
+}
+
+// GET /api/estoque/:notaId/arquivo — stream do documento da nota de estoque
+// pra o estoque conferir. Guarda: só serve se a nota é MESMO de estoque. Quando
+// o documento é XML (não abre bem no celular) mas há DANFE gerado, serve o
+// DANFE (PDF) — mesmo espírito da rota pública do gestor. Assim a tela tem UM
+// botão só "Ver documento".
+estoqueRouter.get('/:notaId/arquivo', async (c) => {
+  const nota = await carregarNotaEstoque(c.env.DB, c.req.param('notaId'));
+  if (!nota) return c.json({ ok: false, erro: 'Arquivo não encontrado' }, 404);
+
+  // PDF do próprio documento (DANFE impresso/DANFSe) tem prioridade.
+  if (nota.arquivo_r2_key?.endsWith('.pdf')) {
+    const objeto = await c.env.STORAGE.get(nota.arquivo_r2_key);
+    if (objeto) return servirR2(objeto, true);
+  }
+  // XML → DANFE gerado, quando existir.
+  if (nota.danfe_r2_key) {
+    const objeto = await c.env.STORAGE.get(nota.danfe_r2_key);
+    if (objeto) return servirR2(objeto, true);
+  }
+  // Sobra o XML cru (fallback).
+  if (nota.arquivo_r2_key) {
+    const objeto = await c.env.STORAGE.get(nota.arquivo_r2_key);
+    if (objeto) return servirR2(objeto, nota.arquivo_r2_key.endsWith('.pdf'));
+  }
+  return c.json({ ok: false, erro: 'Arquivo não encontrado' }, 404);
+});
+
+export default estoqueRouter;

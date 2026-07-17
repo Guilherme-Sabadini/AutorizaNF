@@ -3,6 +3,7 @@
 // obrigatório: o vencimento (sugere hoje + 7 dias). Se o fornecedor não tem
 // Pix/conta no cadastro, abre o preenchimento manual com a opção de salvar.
 import { useEffect, useMemo, useState } from 'react'
+import SelectBonito from './SelectBonito'
 import { toast } from 'sonner'
 import {
   ApiError,
@@ -35,8 +36,8 @@ function hojeMaisDias(dias: number): string {
   return d.toISOString().slice(0, 10)
 }
 
-const campo =
-  'h-11 w-full rounded-2xl border border-gray-200 bg-white px-4 text-sm text-gray-800 shadow-sm outline-none placeholder:text-gray-400 focus:border-blue-400 focus:ring-2 focus:ring-blue-100'
+// Estilo canônico de input do design system (index.css)
+const campo = 'campo'
 
 export default function ModalGuia({
   notas,
@@ -54,12 +55,15 @@ export default function ModalGuia({
 
   const [vencimento, setVencimento] = useState('')
   const [vencTocado, setVencTocado] = useState(false)
-  // Default do vencimento = hoje + dias configurados (Etapa 4), enquanto o
-  // usuário não mexer no campo
-  useEffect(() => {
-    if (!vencTocado) setVencimento(hojeMaisDias(config?.guia_vencimento_dias ?? 7))
-  }, [config, vencTocado])
   const [fornecedor, setFornecedor] = useState<Fornecedor | null>(null)
+  // Default do vencimento enquanto o usuário não mexer no campo: o PRAZO do
+  // fornecedor (Fase 1) tem prioridade; senão hoje + dias configurados (Etapa 4)
+  const prazoFornecedor = fornecedor?.prazo_pagamento_dias ?? null
+  useEffect(() => {
+    if (!vencTocado) {
+      setVencimento(hojeMaisDias(prazoFornecedor ?? config?.guia_vencimento_dias ?? 7))
+    }
+  }, [config, vencTocado, prazoFornecedor])
   const [carregandoFornecedor, setCarregandoFornecedor] = useState(true)
   // preenchimento manual (fornecedor sem dados, ou forçado pelo backend)
   const [manual, setManual] = useState(false)
@@ -151,7 +155,7 @@ export default function ModalGuia({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4">
-      <div className="max-h-[90vh] w-full max-w-lg animate-sheet-in overflow-y-auto rounded-3xl bg-white p-6 shadow-2xl">
+      <div className="max-h-[90vh] w-full max-w-lg animate-sheet-in overflow-y-auto card p-6 shadow-2xl">
         {guia ? (
           // ---- Sucesso: baixar o PDF ----
           <div className="text-center">
@@ -213,8 +217,25 @@ export default function ModalGuia({
                 }}
                 className={campo}
               />
-              <p className="mt-1 text-xs text-gray-400">Sugestão: hoje + 7 dias — ajuste se precisar.</p>
+              <p className="mt-1 text-xs text-gray-500">
+                {prazoFornecedor
+                  ? `Sugestão: hoje + ${prazoFornecedor} dias (condição de pagamento deste fornecedor) — ajuste se precisar.`
+                  : `Sugestão: hoje + ${config?.guia_vencimento_dias ?? 7} dias — ajuste se precisar.`}
+              </p>
             </div>
+
+            {fornecedor?.forma_pagamento && (
+              <p className="mt-3 text-sm text-gray-600">
+                Forma de pagamento combinada:{' '}
+                <span className="font-medium text-gray-800">
+                  {fornecedor.forma_pagamento === 'boleto'
+                    ? 'Boleto'
+                    : fornecedor.forma_pagamento === 'pix'
+                      ? 'Pix'
+                      : 'Transferência'}
+                </span>
+              </p>
+            )}
 
             {/* Dados de pagamento */}
             <div className="mt-5 rounded-2xl bg-gray-50 p-4">
@@ -227,7 +248,7 @@ export default function ModalGuia({
                 <div className="mt-2 space-y-1 text-sm text-gray-700">
                   {fornecedor.pix_tipo && fornecedor.pix_chave && (
                     <p>
-                      <span className="text-gray-400">Pix ({ROTULO_PIX[fornecedor.pix_tipo]}):</span>{' '}
+                      <span className="text-gray-500">Pix ({ROTULO_PIX[fornecedor.pix_tipo]}):</span>{' '}
                       <span className="font-medium">
                         {fornecedor.pix_tipo === 'cnpj'
                           ? formatarCnpj(fornecedor.pix_chave)
@@ -237,12 +258,12 @@ export default function ModalGuia({
                   )}
                   {fornecedor.banco_conta && (
                     <p>
-                      <span className="text-gray-400">Conta:</span>{' '}
+                      <span className="text-gray-500">Conta:</span>{' '}
                       {fornecedor.banco_nome} · ag. {fornecedor.banco_agencia} · conta{' '}
                       {fornecedor.banco_conta}
                     </p>
                   )}
-                  <p className="pt-1 text-xs text-gray-400">
+                  <p className="pt-1 text-xs text-gray-500">
                     Do cadastro do fornecedor.{' '}
                     <button
                       type="button"
@@ -256,19 +277,16 @@ export default function ModalGuia({
               ) : (
                 <div className="mt-3 space-y-3">
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <select
-                      value={pixTipo}
-                      onChange={(e) => setPixTipo(e.target.value as TipoPix | '')}
-                      className={campo}
-                      aria-label="Tipo da chave Pix"
-                    >
-                      <option value="">Pix — tipo da chave…</option>
-                      {TIPOS_PIX.map((t) => (
-                        <option key={t.valor} value={t.valor}>
-                          Pix · {t.label}
-                        </option>
-                      ))}
-                    </select>
+                    <SelectBonito
+                      rotulo="Tipo da chave Pix"
+                      valor={pixTipo}
+                      aoMudar={(v) => setPixTipo(v as TipoPix | '')}
+                      classeGatilho="w-full"
+                      opcoes={[
+                        { valor: '', label: 'Pix — tipo da chave…' },
+                        ...TIPOS_PIX.map((t) => ({ valor: t.valor, label: `Pix · ${t.label}` })),
+                      ]}
+                    />
                     <input
                       type="text"
                       value={pixChave}

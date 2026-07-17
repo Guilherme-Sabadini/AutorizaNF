@@ -1,17 +1,33 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import Colapsavel from '../components/Colapsavel'
 import { Link, useNavigate } from 'react-router-dom'
+import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import {
+  ApiError,
+  caminhoDanfe,
+  excluirNota,
+  gerarDanfeNota,
+  listarNotas,
+  obterNota,
+  urlBlobProtegido,
+  type ModoEnvioLote,
   type NotaResumo,
   type ResultadoEnvioLote,
   type StatusNota,
   type TipoNota,
 } from '../lib/api'
-import { useEnviarLote, useGestores, useNotas } from '../hooks/queries'
+import { chaves, useEnviarLote, useGestores, useNotas } from '../hooks/queries'
 import { useTelas } from '../stores/telas'
+import { useSessao } from '../stores/sessao'
+import { ehSomenteLeitura } from '../lib/permissoes'
 import ModalGuia from '../components/ModalGuia'
 import ModalConfirmarEnvio from '../components/ModalConfirmarEnvio'
+import NomeCompleto from '../components/NomeCompleto'
+import Paginador from '../components/Paginador'
 import SelectBonito from '../components/SelectBonito'
+
+const POR_PAGINA = 50
 import {
   dataBr,
   dataHoraBr,
@@ -43,7 +59,7 @@ const PAGAVEIS = new Set<StatusNota>([
   'enviada_financeiro',
 ])
 
-const NUM_COLUNAS = 10
+const NUM_COLUNAS = 11
 
 function CardContador({
   titulo,
@@ -57,7 +73,7 @@ function CardContador({
   cor: string
 }) {
   return (
-    <div className="rounded-3xl bg-white p-5 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
+    <div className="card p-5">
       <p className="text-sm text-gray-500">{titulo}</p>
       {carregando ? (
         <div className="mt-2 h-8 w-14 animate-pulse rounded-lg bg-gray-100" />
@@ -97,7 +113,7 @@ function ModalResultado({
   const total = resultado.enviados.reduce((s, e) => s + e.quantidade, 0)
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4">
-      <div className="w-full max-w-md animate-sheet-in rounded-3xl bg-white p-6 shadow-2xl">
+      <div className="w-full max-w-md animate-sheet-in card p-6 shadow-2xl">
         <h2 className="text-lg font-semibold tracking-tight text-gray-900">
           {total} nota{total !== 1 ? 's' : ''} na fila
         </h2>
@@ -116,6 +132,7 @@ function ModalResultado({
                 <p className="truncate text-sm font-medium text-gray-900">{e.gestor_nome}</p>
                 <p className="text-xs text-gray-500">
                   {e.quantidade} nota{e.quantidade !== 1 ? 's' : ''}
+                  {e.modo_aviso ? ' · 🔔 aviso (página do aprovador)' : ''}
                 </p>
               </div>
               <a
@@ -145,8 +162,95 @@ function ModalResultado({
   )
 }
 
+// Linha memoizada: só re-renderiza quando ALGO dela muda (a seleção daquela
+// linha, os dados). Clicar num checkbox re-renderiza uma linha, não as 50 —
+// é o que mantém a rolagem/interação fluida com a lista cheia.
+type LinhaNotaProps = {
+  nota: NotaResumo
+  marcada: boolean
+  podeSelecionar: boolean
+  onAlternar: (id: string) => void
+  onAbrir: (id: string) => void
+  /** Fluidez: pré-carrega o DETALHE da nota ao passar o mouse — quando o
+   *  clique chega, a tela abre pronta, sem skeleton. */
+  onPrefetch: (id: string) => void
+}
+
+const LinhaNota = memo(function LinhaNota({
+  nota,
+  marcada,
+  podeSelecionar,
+  onAlternar,
+  onAbrir,
+  onPrefetch,
+}: LinhaNotaProps) {
+  return (
+    <tr
+      onClick={() => onAbrir(nota.id)}
+      onMouseEnter={() => onPrefetch(nota.id)}
+      className={`cursor-pointer border-t border-gray-100 transition-colors hover:bg-gray-50 ${
+        marcada ? 'bg-blue-50/60' : ''
+      }`}
+    >
+      <td className="px-4 py-3.5" onClick={(e) => e.stopPropagation()}>
+        <input
+          type="checkbox"
+          checked={marcada}
+          disabled={!podeSelecionar}
+          onChange={() => onAlternar(nota.id)}
+          className="h-4 w-4 accent-blue-600 disabled:opacity-40"
+          aria-label={`Selecionar nota de ${nota.emitente_nome ?? 'emitente'}`}
+          title=""
+        />
+      </td>
+      <td className="max-w-72 px-4 py-3.5">
+        <div className="flex items-center gap-2">
+          <NomeCompleto texto={nota.emitente_nome} className="font-medium text-gray-900" />
+          {nota.placa_ausente ? (
+            <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800">
+              ⚠ sem placa
+            </span>
+          ) : nota.fornecedor_placa_dispensada && !nota.placa ? (
+            <span className="shrink-0 rounded-full bg-gray-100 px-2 py-0.5 text-[11px] font-medium text-gray-500">
+              placa não obrigatória
+            </span>
+          ) : null}
+        </div>
+      </td>
+      <td className="px-4 py-3.5 text-gray-600">{nota.numero ?? '—'}</td>
+      <td className="px-4 py-3.5 text-gray-600">{TIPO_LABEL[nota.tipo]}</td>
+      <td className="px-4 py-3.5 text-gray-600">{nota.uf_emitente ?? '—'}</td>
+      <td className="px-4 py-3.5">
+        {nota.placa ? (
+          <span className="inline-block rounded-full bg-gray-100 px-2.5 py-0.5 text-xs font-medium tracking-wide text-gray-700">
+            {nota.placa}
+          </span>
+        ) : nota.estoque ? (
+          <span className="inline-block rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-medium text-blue-700">
+            📦 estoque
+          </span>
+        ) : (
+          <span className="text-xs text-gray-400">sem placa</span>
+        )}
+      </td>
+      <td className="px-4 py-3.5 font-medium text-gray-900">{dinheiro(nota.valor)}</td>
+      <td className="px-4 py-3.5 text-gray-600">{nota.gestor_nome ?? '—'}</td>
+      <td className="px-4 py-3.5">
+        <span
+          className={`inline-block rounded-full px-2.5 py-1 text-xs font-medium ${STATUS_COR[nota.status]}`}
+        >
+          {STATUS_LABEL[nota.status]}
+        </span>
+      </td>
+      <td className="px-4 py-3.5 text-gray-600">{dataBr(nota.boleto_vencimento)}</td>
+      <td className="px-4 py-3.5 text-gray-500">{dataHoraBr(nota.criada_em)}</td>
+    </tr>
+  )
+})
+
 export default function ListaNotas() {
   const navigate = useNavigate()
+  const qc = useQueryClient()
 
   // Estado PERSISTENTE da tela (Etapa 6.1): filtros, busca e seleção vivem no
   // store (sessionStorage) — sair pra outra tela e voltar restaura tudo.
@@ -160,7 +264,13 @@ export default function ListaNotas() {
   const setSelecionadasArray = useTelas((s) => s.setNotasSelecionadas)
   const selecionadas = useMemo(() => new Set(selecionadasArray), [selecionadasArray])
   const setSelecionadas = (nova: Set<string>) => setSelecionadasArray([...nova])
+  const pagina = useTelas((s) => s.notasPagina)
+  const setPagina = useTelas((s) => s.setNotasPagina)
+  const somenteLeitura = ehSomenteLeitura(useSessao((s) => s.usuario?.papel ?? null))
 
+  // Área "Descartadas" (0037): view local (não persiste) — mostra só as notas
+  // arquivadas por fornecedor filtrado; clicar numa abre o detalhe (recuperar lá).
+  const [verDescartadas, setVerDescartadas] = useState(false)
   const [buscaDebounced, setBuscaDebounced] = useState(busca.trim())
   const [resultado, setResultado] = useState<ResultadoEnvioLote | null>(null)
   const [notasGuia, setNotasGuia] = useState<NotaResumo[] | null>(null)
@@ -170,6 +280,10 @@ export default function ListaNotas() {
   const [overrideGestor, setOverrideGestor] = useState('')
   // Etapa 5: marcar o lote pra pedir códigos de estoque na aprovação
   const [pedirEstoque, setPedirEstoque] = useState(false)
+  // Estágio 4: ações em lote — gerar DANFEs e excluir
+  const [gerandoDanfes, setGerandoDanfes] = useState(false)
+  const [excluindo, setExcluindo] = useState(false)
+  const [confirmandoExclusao, setConfirmandoExclusao] = useState(false)
 
   useEffect(() => {
     const timer = setTimeout(() => setBuscaDebounced(busca.trim()), 400)
@@ -182,8 +296,11 @@ export default function ListaNotas() {
       tipo: tipo || undefined,
       gestor_id: gestorId || undefined,
       busca: buscaDebounced || undefined,
+      pagina,
+      por_pagina: POR_PAGINA,
+      descartada: verDescartadas || undefined,
     }),
-    [status, tipo, gestorId, buscaDebounced],
+    [status, tipo, gestorId, buscaDebounced, pagina, verDescartadas],
   )
 
   // A cada mudança REAL de filtro, zera a seleção (as linhas mudam). Compara
@@ -205,8 +322,27 @@ export default function ListaNotas() {
   const { data, isLoading, isError, error } = useNotas(filtros)
   const notas = data?.notas ?? []
   const contadores = data?.contadores ?? null
+  const paginacao = data?.paginacao ?? null
   const { data: gestores = [] } = useGestores()
   const enviarLoteMut = useEnviarLote()
+
+  // Se a página guardada não existe mais (ex.: filtrou e sobraram menos
+  // páginas), volta pra última válida — sem tela vazia.
+  useEffect(() => {
+    if (paginacao && pagina > paginacao.total_paginas) {
+      setPagina(paginacao.total_paginas)
+    }
+  }, [paginacao, pagina, setPagina])
+
+  // Prefetch da próxima página em background: avançar parece instantâneo.
+  useEffect(() => {
+    if (!paginacao || pagina >= paginacao.total_paginas) return
+    const proximos = { ...filtros, pagina: pagina + 1 }
+    void qc.prefetchQuery({
+      queryKey: chaves.notas(proximos),
+      queryFn: () => listarNotas(proximos),
+    })
+  }, [qc, filtros, pagina, paginacao])
 
   const temFiltro = useMemo(
     () => Boolean(status || tipo || gestorId || buscaDebounced),
@@ -241,12 +377,32 @@ export default function ListaNotas() {
       ? 'A guia precisa de notas do MESMO fornecedor (mesmo CNPJ) — separe a seleção.'
       : null
 
-  function alternar(id: string) {
-    const nova = new Set(selecionadas)
-    if (nova.has(id)) nova.delete(id)
-    else nova.add(id)
-    setSelecionadas(nova)
-  }
+  // Callbacks ESTÁVEIS (useCallback) pra as linhas memoizadas — lê a seleção
+  // atual via getState() pra não recriar a função a cada mudança de seleção.
+  const alternar = useCallback(
+    (id: string) => {
+      const atual = new Set(useTelas.getState().notasSelecionadas)
+      if (atual.has(id)) atual.delete(id)
+      else atual.add(id)
+      setSelecionadasArray([...atual])
+    },
+    [setSelecionadasArray],
+  )
+
+  const abrir = useCallback((id: string) => navigate(`/notas/${id}`), [navigate])
+
+  // Pré-carrega o detalhe da nota no hover da linha (estável pro memo; o
+  // staleTime de 30s garante no máx. 1 busca por nota por meio minuto)
+  const prefetchNota = useCallback(
+    (id: string) => {
+      void qc.prefetchQuery({
+        queryKey: chaves.nota(id),
+        queryFn: () => obterNota(id),
+        staleTime: 30_000,
+      })
+    },
+    [qc],
+  )
 
   function alternarTodas() {
     setSelecionadas(
@@ -256,13 +412,14 @@ export default function ListaNotas() {
 
   // O envio passa pelo modal de confirmação (Etapa 6.3) — mostra fornecedor,
   // NF, valor, placa, estoque e destino de cada nota antes de mandar.
-  function confirmarEnvio() {
+  function confirmarEnvio(modo: ModoEnvioLote) {
     if (selecionadas.size === 0) return
     enviarLoteMut.mutate(
       {
         notaIds: [...selecionadas],
         overrideGestorId: overrideGestor || undefined,
         pedirEstoque: pedirEstoque || undefined,
+        modo,
       },
       {
         onSuccess: (r) => {
@@ -277,6 +434,64 @@ export default function ListaNotas() {
         onError: () => setConfirmandoEnvio(false),
       },
     )
+  }
+
+  // Estágio 4 — Gerar DANFEs em lote. Reusa EXATAMENTE o caminho individual
+  // (gerarDanfeNota → mesma montagem de PDF do servidor) e baixa cada PDF. Nota
+  // que não é XML de NF-e cai no 400 e é contada como "pulada" (não tem DANFE).
+  async function gerarDanfesLote() {
+    if (selecionadas.size === 0 || gerandoDanfes) return
+    setGerandoDanfes(true)
+    let ok = 0
+    let pulada = 0
+    let erro = 0
+    for (const nota of notasSelecionadas) {
+      try {
+        await gerarDanfeNota(nota.id) // gera/atualiza no servidor (caminho único)
+        const url = await urlBlobProtegido(caminhoDanfe(nota.id))
+        const a = document.createElement('a')
+        a.href = url
+        a.download = `DANFE-${nota.numero ?? nota.id}.pdf`
+        document.body.appendChild(a)
+        a.click()
+        a.remove()
+        setTimeout(() => URL.revokeObjectURL(url), 10_000)
+        ok++
+      } catch (e) {
+        // 400 = não é NF-e (modelo 55) → não tem DANFE; o resto é erro real
+        if (e instanceof ApiError && e.status === 400) pulada++
+        else erro++
+      }
+    }
+    setGerandoDanfes(false)
+    const partes = [ok > 0 && `${ok} DANFE(s) gerado(s)`, pulada > 0 && `${pulada} sem DANFE (não é NF-e)`, erro > 0 && `${erro} com erro`].filter(Boolean)
+    if (ok > 0) toast.success(partes.join(' · '))
+    else toast.error(partes.join(' · ') || 'Nada para gerar.')
+  }
+
+  // Estágio 4 — Excluir em lote. Reusa o DELETE individual (que já protege guia
+  // ativa / nota autorizada e limpa R2+auditoria); falha por item é reportada.
+  async function excluirLote() {
+    if (selecionadas.size === 0 || excluindo) return
+    setExcluindo(true)
+    const ids = [...selecionadas]
+    let ok = 0
+    let erro = 0
+    for (const id of ids) {
+      try {
+        await excluirNota(id)
+        ok++
+      } catch {
+        erro++
+      }
+    }
+    setExcluindo(false)
+    setConfirmandoExclusao(false)
+    setSelecionadas(new Set())
+    qc.invalidateQueries({ queryKey: chaves.notasTodas })
+    qc.invalidateQueries({ queryKey: chaves.filaPagar })
+    if (erro === 0) toast.success(`${ok} nota(s) excluída(s).`)
+    else toast.error(`${ok} excluída(s) · ${erro} não pôde(ram) ser excluída(s) (autorizada ou em guia ativa).`)
   }
 
   return (
@@ -358,10 +573,25 @@ export default function ListaNotas() {
             ✕ Limpar filtros
           </button>
         )}
+
+        <button
+          type="button"
+          onClick={() => {
+            setVerDescartadas((v) => !v)
+            setPagina(1)
+          }}
+          className={`ml-auto rounded-full px-3 py-2 text-xs font-medium transition-colors ${
+            verDescartadas
+              ? 'bg-amber-100 text-amber-800 hover:bg-amber-200'
+              : 'text-gray-500 hover:bg-gray-200 hover:text-gray-700'
+          }`}
+        >
+          {verDescartadas ? '← Voltar às notas' : '🚫 Ver descartadas'}
+        </button>
       </div>
 
       {/* Barra de ação em lote: enviar ao gestor (pendentes) ou gerar guia (autorizadas) */}
-      {selecionadas.size > 0 && (
+      {selecionadas.size > 0 && !somenteLeitura && !verDescartadas && (
         <div className="rounded-2xl border border-blue-100 bg-blue-50 px-5 py-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-sm font-medium text-blue-900">
@@ -371,10 +601,30 @@ export default function ListaNotas() {
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => setSelecionadas(new Set())}
+                onClick={() => {
+                  setSelecionadas(new Set())
+                  setConfirmandoExclusao(false)
+                }}
                 className="rounded-full px-4 py-2 text-sm font-medium text-gray-600 transition-colors hover:bg-white"
               >
                 Limpar
+              </button>
+              <button
+                type="button"
+                onClick={gerarDanfesLote}
+                disabled={gerandoDanfes}
+                title="Gera e baixa o DANFE de cada nota selecionada (só NF-e)"
+                className="rounded-full border border-blue-200 bg-white px-5 py-2 text-sm font-semibold text-blue-700 transition-colors hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                {gerandoDanfes ? 'Gerando…' : '📄 Gerar DANFEs'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmandoExclusao(true)}
+                disabled={excluindo}
+                className="rounded-full border border-red-200 bg-white px-5 py-2 text-sm font-semibold text-red-700 transition-colors hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                🗑 Excluir
               </button>
               <button
                 type="button"
@@ -409,6 +659,32 @@ export default function ListaNotas() {
               </button>
             </div>
           </div>
+          {confirmandoExclusao && (
+            <div className="mt-3 flex flex-wrap items-center gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3">
+              <p className="text-sm font-medium text-red-800">
+                Excluir {selecionadas.size} nota{selecionadas.size > 1 ? 's' : ''} selecionada
+                {selecionadas.size > 1 ? 's' : ''}? Não dá pra desfazer.
+              </p>
+              <div className="ml-auto flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmandoExclusao(false)}
+                  disabled={excluindo}
+                  className="rounded-full px-4 py-2 text-sm font-medium text-gray-600 transition-colors hover:bg-white"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={excluirLote}
+                  disabled={excluindo}
+                  className="rounded-full bg-red-600 px-5 py-2 text-sm font-semibold text-white transition-colors hover:bg-red-700 disabled:opacity-50"
+                >
+                  {excluindo ? 'Excluindo…' : 'Sim, excluir todas'}
+                </button>
+              </div>
+            </div>
+          )}
           {motivoGuia && (
             <p className="mt-2 text-xs text-blue-800/80">ℹ️ {motivoGuia}</p>
           )}
@@ -440,17 +716,18 @@ export default function ListaNotas() {
         </div>
       )}
 
-      <div className="overflow-hidden rounded-3xl bg-white shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
+      <Colapsavel variante="nu" id="lista-notas" titulo="Notas">
+      <div className="overflow-hidden card">
         <div className="overflow-x-auto">
           <table className="w-full min-w-max text-left text-sm">
             <thead>
-              <tr className="text-xs font-medium uppercase tracking-wide text-gray-400">
+              <tr className="text-xs font-medium uppercase tracking-wide text-gray-500">
                 <th className="px-4 py-3.5">
                   <input
                     type="checkbox"
                     checked={todasSelecionadas}
                     onChange={alternarTodas}
-                    disabled={idsEnviaveis.length === 0}
+                    disabled={idsEnviaveis.length === 0 || somenteLeitura}
                     className="h-4 w-4 accent-blue-600"
                     aria-label="Selecionar todas as que podem ser enviadas"
                   />
@@ -459,6 +736,7 @@ export default function ListaNotas() {
                 <th className="px-4 py-3.5">Número</th>
                 <th className="px-4 py-3.5">Tipo</th>
                 <th className="px-4 py-3.5">UF</th>
+                <th className="px-4 py-3.5">Placa</th>
                 <th className="px-4 py-3.5">Valor</th>
                 <th className="px-4 py-3.5">Gestor</th>
                 <th className="px-4 py-3.5">Status</th>
@@ -486,68 +764,35 @@ export default function ListaNotas() {
                   </td>
                 </tr>
               ) : (
-                notas.map((nota) => {
-                  // Selecionável pra enviar ao gestor OU pra gerar guia
-                  const podeSelecionar =
-                    ENVIAVEIS.has(nota.status) || PAGAVEIS.has(nota.status)
-                  const marcada = selecionadas.has(nota.id)
-                  return (
-                    <tr
-                      key={nota.id}
-                      onClick={() => navigate(`/notas/${nota.id}`)}
-                      className={`cursor-pointer border-t border-gray-100 transition-colors hover:bg-gray-50 ${
-                        marcada ? 'bg-blue-50/60' : ''
-                      }`}
-                    >
-                      <td className="px-4 py-3.5" onClick={(e) => e.stopPropagation()}>
-                        <input
-                          type="checkbox"
-                          checked={marcada}
-                          disabled={!podeSelecionar}
-                          onChange={() => alternar(nota.id)}
-                          className="h-4 w-4 accent-blue-600 disabled:opacity-40"
-                          aria-label={`Selecionar nota de ${nota.emitente_nome ?? 'emitente'}`}
-                          title=""
-                        />
-                      </td>
-                      <td className="max-w-72 px-4 py-3.5">
-                        <div className="flex items-center gap-2">
-                          <span className="truncate font-medium text-gray-900">
-                            {nota.emitente_nome}
-                          </span>
-                          {nota.placa_ausente && (
-                            <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800">
-                              ⚠ sem placa
-                            </span>
-                          )}
-                        </div>
-                      </td>
-                      <td className="px-4 py-3.5 text-gray-600">{nota.numero ?? '—'}</td>
-                      <td className="px-4 py-3.5 text-gray-600">{TIPO_LABEL[nota.tipo]}</td>
-                      <td className="px-4 py-3.5 text-gray-600">{nota.uf_emitente ?? '—'}</td>
-                      <td className="px-4 py-3.5 font-medium text-gray-900">
-                        {dinheiro(nota.valor)}
-                      </td>
-                      <td className="px-4 py-3.5 text-gray-600">{nota.gestor_nome ?? '—'}</td>
-                      <td className="px-4 py-3.5">
-                        <span
-                          className={`inline-block rounded-full px-2.5 py-1 text-xs font-medium ${STATUS_COR[nota.status]}`}
-                        >
-                          {STATUS_LABEL[nota.status]}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3.5 text-gray-600">
-                        {dataBr(nota.boleto_vencimento)}
-                      </td>
-                      <td className="px-4 py-3.5 text-gray-500">{dataHoraBr(nota.criada_em)}</td>
-                    </tr>
-                  )
-                })
+                notas.map((nota) => (
+                  <LinhaNota
+                    key={nota.id}
+                    nota={nota}
+                    marcada={selecionadas.has(nota.id)}
+                    podeSelecionar={
+                      !somenteLeitura && (ENVIAVEIS.has(nota.status) || PAGAVEIS.has(nota.status))
+                    }
+                    onAlternar={alternar}
+                    onAbrir={abrir}
+                    onPrefetch={prefetchNota}
+                  />
+                ))
               )}
             </tbody>
           </table>
         </div>
+        {!isLoading && notas.length > 0 && paginacao && (
+          <Paginador
+            pagina={paginacao.pagina}
+            totalPaginas={paginacao.total_paginas}
+            total={paginacao.total}
+            onMudar={setPagina}
+            rotulo={{ singular: 'nota', plural: 'notas' }}
+            className="border-t border-gray-100 px-4 py-3"
+          />
+        )}
       </div>
+      </Colapsavel>
 
       {confirmandoEnvio && (
         <ModalConfirmarEnvio

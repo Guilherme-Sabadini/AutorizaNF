@@ -681,7 +681,1088 @@ aceita localhost:3000, localhost:5173 e *.autorizanf.pages.dev).
   `arquivo_r2_key.endsWith('.pdf')`. Validado no navegador (persistência,
   popover, modal) + tsc/build; deploy API+Pages. **Testes manuais dos gates
   0–6 e a limpeza das 4 duplicatas (migration 0012) seguem com o Guilherme.**
-- [ ] **Depois:** repositório GitHub + CI/CD (ainda não criado — só git local).
+- [x] **Manutenção — testes, avisos órfãos e npm test** *(08/07/2026, no ar —
+  4 correções de higiene, SEM migration nova, produção não tocada além do
+  deploy da API)*:
+  - **Suíte de avisos voltou a rodar:** `lib/avisos.ts` importava
+    `./configuracoes` sem extensão e o runner
+    `node --experimental-strip-types scripts/testa-avisos.ts` estourava
+    `ERR_MODULE_NOT_FOUND` (o Node com strip-types não reescreve o caminho; o
+    deploy passava porque o esbuild do wrangler resolve). Corrigido pro padrão
+    que o `guia-pdf.ts` já usava (`import ... from './configuracoes.ts'` COM
+    extensão). Agora `testa-avisos` roda: **12/12**.
+  - **Avisos órfãos ao excluir nota:** o `DELETE /api/notas/:id`
+    (`routes/notas.ts`) agora arquiva os avisos da Central que apontavam pra
+    ela — `UPDATE avisos SET status='ignorado', lido=1` em qualquer aviso
+    `aberto` cujo payload tenha `nota_id` OU `nota_existente_id` = a nota
+    excluída (`json_extract`). Roda FORA do batch de exclusão, com try/catch
+    próprio (regra de ouro: erro aqui só loga, a nota já saiu — não trava a
+    exclusão). Cobre os dois lados: avisos de filial/nome_parecido/divergência
+    (`nota_id`) e de duplicata (`nota_existente_id`). Assim não sobra sino com
+    botão "Abrir nota" quebrado.
+  - **`npm test` na API:** novo `scripts/testa-tudo.mjs` roda as **7 suítes**
+    em sequência (parser, metricas, avisos, cnpj, estoque-pdf, extenso, guia),
+    cada uma em processo próprio, e sai com código 1 se QUALQUER uma falhar.
+    Registrado como `"test"` no `package.json`. Silencia só o aviso cosmético
+    `MODULE_TYPELESS_PACKAGE_JSON` pra deixar o resumo legível.
+  - **`guia-exemplo.pdf` fora do caminho:** o `testa-guia.ts` gravava o PDF de
+    inspeção na raiz do `apps/api` (sobrava como untracked no git). Agora grava
+    na pasta temporária do sistema (`os.tmpdir()`, imprime o caminho) e o
+    arquivo antigo foi removido. Criado `apps/api/.gitignore`
+    (`guia-exemplo.pdf` + `.wrangler/`) como cinto de segurança.
+  - **Validado:** `npm test` = 7/7 suítes (197 verificações) todas passando;
+    `tsc --noEmit` limpo em API e web; `npm run build` do web limpo, sem
+    `.env.local`, bundle aponta pra workers.dev (sem `localhost:8787`);
+    **e2e local** da exclusão (wrangler dev + curl): DELETE sem sessão → 401,
+    login → DELETE com Bearer → nota some e os 2 avisos que a referenciavam
+    (por `nota_id` e por `nota_existente_id`) foram de `aberto` pra `ignorado`,
+    enquanto um aviso de controle (outra nota) ficou intacto; deploy só da API
+    (web não mudou), health/DB 200 em produção (4 gestores, banco intacto).
+    **Sem pendências** — só nota: rodar um script de teste sozinho ainda mostra
+    o warning `MODULE_TYPELESS_PACKAGE_JSON` (o `npm test` já o silencia).
+- [x] **Correções de segurança/integridade da auditoria de 08/07** *(08/07/2026,
+  no ar — itens 1-3 do plano combinado após verificação adversarial da
+  `ANALISE_AutorizaNF_2026-07-08.md`; SEM migration nova)*:
+  - **Envio ao gestor virou transição atômica** (era o furo mais sério — NÃO
+    estava na análise; achado na verificação): `enviar-whatsapp` agora roda o
+    UPDATE guardado (`WHERE status IN ('recebida','enviada_gestor','recusada')`)
+    ANTES de gerar token e devolve 409 se não casou; `enviar-lote` foi
+    reestruturado em **duas fases** (fase 1: só os UPDATEs de status guardados,
+    em batch, lendo `meta.changes` por nota; fase 2: token/eventos/contagem SÓ
+    pra quem transicionou — quem foi decidido na corrida vai pros `ignorados`).
+    Antes, reenviar no instante em que o gestor aprovava REVERTIA a autorização
+    (a nota sumia da fila a pagar). De brinde, o reenvio de recusada agora zera
+    `motivo_recusa`/`respondida_em` (item 2.8 da análise).
+  - **Token 'consumido' legado não abre mais a fila:** `situacaoDoToken`
+    (`publico.ts`) só trata `ativo` como ativo — 'consumido' (da era pré-fila,
+    uso único) e status inesperados caem em 'expirada'. Antes, um link velho já
+    usado E vencido continuava dando acesso à fila (produção tinha 1 token
+    assim). Se alguém reclamar de "link expirado" num link antigo, é isso —
+    reenviar gera link novo.
+  - **Trocar destinatário no PUT `/api/notas/:id` mata o link antigo:** o token
+    resolvia o gestor ATUAL da nota, então o link na mão do gestor A passava a
+    abrir a fila INTEIRA do gestor B (e sem PIN, aprovar as notas dele). Agora a
+    troca invalida os tokens ativos, volta a nota de `enviada_gestor` pra
+    `recebida` (o admin reenvia pro novo destino) e audita `link_invalidado`.
+    O UPDATE da edição também ganhou guarda de status (`AND status = ?` com
+    `changes` → 409 "a nota mudou enquanto você editava") — sem isso o revert
+    podia descartar uma autorização concorrente.
+  - **Documento não sai mais sem PIN** (item nº 1 da análise): a rota pública
+    `GET /:token/arquivo` exigia só o token. Agora, pra gestor COM PIN, exige um
+    **passe** assinado (HMAC com SESSION_SECRET, validade 2h, preso ao
+    gestor_id) que a `/fila` devolve (`acesso_arquivos`) SÓ depois do PIN
+    conferido; o front anexa `?acesso=` na URL do "📄 Ver a nota"
+    (`urlArquivoPublico`). Gestor sem PIN: comportamento de antes. Validade 2h
+    (não menos) pra cobrir uma sessão longa de revisão de lote — o passe não se
+    renova sozinho; se expirar no meio, recarregar a página e redigitar o PIN.
+  - **Validado:** revisão adversarial em 2 rodadas de workflow (a 2ª achou e
+    corrigiu 2 problemas da 1ª versão: passe de 30 min curto demais e o TOCTOU
+    do próprio revert no PUT); teste unitário isolado do passe (10/10:
+    round-trip, expiração, adulteração, gestor cruzado, malformados); `tsc`
+    limpo (API+web); `npm test` 7/7 suítes; **e2e local** (wrangler dev + curl):
+    envio→fila (devolve `acesso_arquivos`)→autorizar→reenvio barrado (400
+    single, `ignorados` no lote), token marcado 'consumido' → 'expirada'/409,
+    PUT troca gestor → status `recebida` + link antigo 409 + `link_invalidado`
+    na trilha, PIN errado 401, `/arquivo` sem passe 404 / passe válido 200 /
+    adulterado 404 / de outro gestor 404; deploy API + Pages, health/DB 200 em
+    produção (4 gestores), bundle sem localhost.
+  - **Pendências conhecidas (aceitas, classificadas MELHORIA na revisão):**
+    status e token do envio único ficam em batches separados (falha de infra
+    entre os dois deixa nota `enviada_gestor` sem token — recuperável com
+    reenvio); o passe viaja na query string da URL do arquivo (log que capture
+    a URL inteira entrega documento por até 2h — só pra quem já tem o link).
+  - **Próximos da fila (da análise verificada, ainda NÃO feitos):** DV de
+    chave inválido só avisa (não bloqueia); áudio público sem allowlist de
+    MIME/nosniff e sem teto de uso; regra ±5% diverge entre C3 e score.
+    *(Spinner/timeout, guia × exclusão, quick wins e a limpeza das
+    duplicatas + 0012 saíram nas rodadas seguintes, abaixo.)*
+- [x] **Correções da auditoria — rodada 2 (UX do gestor + guia + quick wins)**
+  *(08/07/2026, no ar; SEM migration)*:
+  - **Spinner eterno do gestor SEM PIN:** se o carregamento da fila falhasse
+    (rede móvel), a página ficava presa no spinner pra sempre — o "Tentar de
+    novo" só cobria a validação do link. Agora falha da fila sem PIN cai na
+    tela "Sem conexão" com o botão (`PaginaGestor.tsx`, catch do `abrirFila`).
+  - **Timeout nas requisições públicas** (`api.ts`, `requisitar` ganhou 3º
+    parâmetro opcional `timeoutMs` via `AbortSignal.timeout`, com fallback se o
+    navegador não tiver): status/fila/placa 20s, responder 30s, áudio 90s
+    (upload 5 MB + Whisper). Fetch pendurado agora vira o erro de rede que os
+    fluxos já tratam — acabou o "Enviando…"/"Entendendo o áudio…" eterno.
+    Rotas ADMIN seguem sem timeout (upload de 10 MB em conexão lenta).
+  - **PIN errado limpa o mostrador** (`setPin('')` no 401) — antes o gestor
+    tinha que apagar os 4-6 dígitos um a um no ⌫.
+  - **Excluir nota vinculada a guia de pagamento ATIVA agora é bloqueado**
+    (400 com o número da guia): a guia congela `valor_total` e o PDF; excluir
+    a nota deixava os dois mentindo (o comentário antigo do DELETE assumia que
+    "nota em guia é sempre autorizada", o que era falso — guia pode ser gerada
+    antes da aprovação). Guia `substituida` não bloqueia. Testado e2e local
+    (gera guia → DELETE 400 → substitui → DELETE 200).
+  - **Quick wins:** `GET /api/health/db` devolve mensagem genérica e loga o
+    detalhe (não vaza mais erro interno do D1 em rota pública); contraste dos
+    rótulos `text-gray-400` → `text-gray-500` em TODAS as telas (88
+    ocorrências; ~2,2:1 → ~4,8:1, WCAG AA; `placeholder:` ficou como estava);
+    header/menu mobile do `Layout.tsx` de `max-w-6xl` → `max-w-5xl` (alinhado
+    com o `main`).
+  - **Validado:** tsc limpo (API+web), 7/7 suítes, e2e local do bloqueio de
+    guia, deploy API+Pages, health/DB 200, bundle sem localhost.
+- [x] **Duplicatas limpas + migration 0012 APLICADA em produção** *(08/07/2026,
+  autorizado pelo Guilherme na conversa)*: excluídos os 4 lados duplicados
+  direto no D1 remoto, replicando a rota DELETE (breadcrumb `nota_excluida`
+  com `user_agent='limpeza-duplicatas'` → eventos → tokens → guia_notas →
+  nota → avisos arquivados → objetos do R2, incluindo 1 snapshot). Critério:
+  manter o lado autorizado (METAORA 20643 ficou `6013cf69`, THERMO 43 ficou
+  `0a8f267a` — que está na guia ativa); entre não-autorizados, manter o da
+  fila do gestor (THERMO 44 ficou `73e378f2`) ou o com snapshot (THERMO 41
+  ficou `451c12a0`). Produção: 12 notas, 0 pares duplicados, 4 breadcrumbs.
+  Depois `.\scripts\migrar.ps1` aplicou a **0012** — índice UNIQUE
+  `idx_notas_unicas_sem_chave` confirmado no sqlite_master. **A fila de
+  migrations está zerada** (15/15 aplicadas); a proteção contra duplicata de
+  NFS-e agora tem a camada do banco (fecha a janela de corrida do
+  `buscarDuplicata`). Lembrete que segue valendo: NFS-e SEM número não é
+  coberta pelo índice (`numero IS NOT NULL` no WHERE) — e produção tem 1 assim.
+- [x] **Melhoria de layout, fluidez e rapidez** *(09/07/2026, no ar — pedido do
+  Guilherme "melhora incrível em layout, fluidez e rapidez"; SÓ frontend,
+  nenhuma mudança na API)*:
+  - **Rapidez — code splitting por rota:** `App.tsx` passou todas as páginas +
+    o `Layout` pra `React.lazy` dentro de um `<Suspense>` (spinner central).
+    Antes, o bundle era 1 arquivo de ~482 KB (135 KB gz) — a página PÚBLICA do
+    gestor no celular baixava o app admin inteiro. Agora: vendor React num
+    chunk próprio de ~232 KB / 74 KB gz (cacheável entre deploys via
+    `manualChunks` em `vite.config.ts`, forma de FUNÇÃO — o rolldown do Vite 8
+    não aceita objeto), `index` de ~70 KB / 20 KB gz, e cada tela vira um
+    arquivo de 1–7 KB gz baixado só quando aberta (`PaginaGestor` isolada em
+    ~6,5 KB gz). `main.tsx` trata `vite:preloadError` (deploy troca os nomes
+    dos chunks → quem está com o app aberto recarrega sozinho em vez de tela
+    branca). Fontes do Google reduzidas de 10 → 7 pesos (`index.html`).
+  - **Layout — design system unificado:** a análise apontou "dois cards
+    ligeiramente diferentes convivendo" e 3 cópias de `inputClasses`. Agora há
+    UM card (`.card` em `index.css`, raio 24px, borda hairline, sombra em
+    camadas) — os ~26 usos de `rounded-3xl bg-white shadow-[…]` viraram `.card`
+    (sed em massa); UM input (`.campo`, raio 16px) — as strings duplicadas em
+    NovaNota/Configuracoes/ModalGuia agora são só `'campo'` (os usos que
+    concatenam utilitários por cima seguem funcionando). Skeleton ganhou
+    shimmer (`::after` deslizante).
+  - **Fluidez:** `prefers-reduced-motion` (mata animações/press pra quem pede
+    menos movimento no aparelho); `::selection` na cor da marca; PIN do gestor
+    com **4 bolinhas dinâmicas** (a 5ª/6ª só aparecem ao digitar — antes eram 6
+    fixas e confundia quem tem PIN de 4); cartão de resultado 1,4s → **2s**
+    (tempo de ler); **todos** os botões secundários da página do gestor
+    (Voltar ×5, Autorizar com observação, Prefiro escrever) agora ≥44px de
+    toque — o 1º passe pegou só 1 dos 5 "Voltar"; a revisão adversarial pegou
+    os outros 4 e completei.
+  - **Validado:** `tsc` limpo, `npm run build` limpo (bundle aponta pra
+    workers.dev, sem localhost, chunks separados conferidos); **ao vivo no
+    navegador** (preview local): login lazy, lista, nova nota e o **fluxo
+    completo do gestor com PIN** (4 bolinhas, teclado próprio, fila, recusa por
+    texto, cartão 2s, avanço automático, "Tudo respondido"), `.card` com raio
+    24px confirmado por inspeção, href do "Ver a nota" com `acesso=`, alturas
+    44/64px, console SEM erros; deploy Pages, site 200 com os chunks novos no
+    HTML. **Pendência:** 2 das 3 lentes da revisão adversarial (corretude do
+    lazy/chunks e regressões de CSS) ainda estavam rodando no fecho — teste
+    manual pela UI logada + no celular fica pro Guilherme.
+- [x] **Fase 1 — Perfil do fornecedor com política + tela de detalhe**
+  *(09/07/2026, no ar — 1ª fase do plano "contas a pagar guiado por padrões";
+  as Fases 2 (delegação/SLA), 3 (notas mais ricas) e 4 (motor de regras)
+  aguardam o aval do Guilherme, uma por vez)*:
+  - **Migration 0016** (aditiva): `fornecedores` ganhou `apelido`,
+    `observacoes`, `estado` (ativo/inativo/bloqueado), `categoria_padrao`,
+    `prazo_pagamento_dias` (1–365), `forma_pagamento`
+    (boleto/pix/transferencia) e `placa_obrigatoria` (0/1); tabela nova
+    **`categorias`** (lista EDITÁVEL, nomes em minúsculas, UNIQUE NOCASE) com
+    seeds: manutenção, combustível, estoque, recapagem + as 5 antigas das
+    recorrentes (energia, aluguel, seguro, gnre, outros). Acentos nos seeds
+    via `char()` (o migrar.ps1 manda o SQL como argumento de linha de comando
+    no Windows — acento literal podia corromper).
+  - **Migration 0017**: recria `avisos` COPIANDO todos os dados (mesmo padrão
+    da 0003) só pra estender o CHECK de `tipo` com `fornecedor_bloqueado` —
+    o SQLite não altera CHECK; `avisos` não é alvo de FK nenhuma.
+  - **Categoria via tabela:** `POST /api/notas` valida a categoria contra a
+    tabela `categorias` (case-insensitive VIA JS `toLowerCase()` — o NOCASE
+    do SQLite NÃO iguala Ç/ç acentuado, pegadinha já corrigida 2×) e grava o
+    nome canônico. Rotas `GET/POST/DELETE /api/categorias` (DELETE bloqueado
+    se nota/fornecedor usa; tudo auditado). Tela Configurações ganhou a seção
+    "Categorias de nota" (chips com ✕ + adicionar).
+  - **Política agindo na análise e no cadastro** (`/analisar` + `POST /notas`):
+    categoria padrão do fornecedor classifica a nota sozinha (editável);
+    **vencimento sugerido** com prioridade (1) EXPLÍCITO do documento —
+    `cobr/dup/dVenc` da NF-e (parser novo, usa a 1ª duplicata) ou vencimento
+    escrito na NFS-e (campo novo na ferramenta de IA, instrução rígida de
+    NUNCA calcular) — ou (2) `data_emissao + prazo` do fornecedor; sem nada,
+    fica manual. `/analisar` devolve `categoria_sugerida`,
+    `vencimento_sugerido`, `vencimento_origem` ('documento'/'fornecedor') e
+    `fornecedor_bloqueado`; o front pré-preenche com etiqueta da origem.
+    O `POST /notas` também preenche `boleto_vencimento` com o dVenc do XML
+    quando o admin não informou (server-side, não confia no navegador).
+  - **Placa obrigatória por fornecedor:** `placa_ausente` agora dispara com
+    `gestor manutenção OU fornecedores.placa_obrigatoria=1` — nos 4 pontos:
+    POST /notas, PUT /:id (edição), PUT /:id/placa e no override do
+    enviar-lote (que ganhou LEFT JOIN fornecedores). Override por nota fica
+    pra Fase 3, como combinado.
+  - **Estado bloqueado:** análise devolve aviso claro (faixa vermelha na Nova
+    nota e na importação em lote) e o cadastro gera aviso
+    `fornecedor_bloqueado` na Central (não IMPEDE salvar — é aviso alto).
+    Tipo novo respeita o liga/desliga de Configurações.
+  - **PUT /api/fornecedores/:id** (novo): edição PARCIAL com semântica de
+    LIMPAR — campo enviado `null` ZERA, ausente preserva (fecha a limitação
+    antiga dos dados de pagamento, que só sobrescreviam). Pagamento validado
+    em bloco (mescla o que veio + o que está salvo → `validarPagamento`).
+    Auditado (`fornecedor_editado`, antes/depois só do que mudou).
+  - **POST /api/fornecedores/merge** (novo): funde 2 cadastros duplicados —
+    OPÇÃO A combinada com o Guilherme: só mesmo CNPJ (grafia) ou mesma RAIZ
+    (matriz/filial); vencedor herda campo a campo o que não tem (flags viram
+    OU); `notas.emitente_cnpj` SÓ é reescrito quando é o MESMO CNPJ — entre
+    matriz/filial a nota mantém o CNPJ do documento (dado fiscal). Perdedor
+    apagado; evento `fornecedores_fundidos` com os 2 cadastros completos.
+  - **Tela `/fornecedores/:id`** (`FornecedorDetalhe.tsx`, rota nova, lazy):
+    abas **Geral** (apelido, observações, estado, pagamento com botão ✕
+    limpar por campo), **Padrões** (categoria padrão, prazo, forma, placa
+    obrigatória, estoque, destinatário padrão), **Notas** (histórico do CNPJ
+    via `GET /:id/notas` — quem autorizou, ressalva/recusa, "Ver documento",
+    mini-gráfico SVG de gasto/mês) e **Desempenho** (score 0–100 aberto +
+    ressalvas e recusas — fecha a pendência antiga do C1). Lista de
+    Fornecedores: nome vira link pro detalhe, mostra apelido + selo
+    bloqueado/inativo, busca casa apelido, e botão **"🔗 Fundir duplicados"**
+    (seleciona 2 → modal de comparação lado a lado → escolhe quem FICA →
+    confirmação em 2 passos).
+  - **ModalGuia:** vencimento sugerido usa o prazo do fornecedor quando
+    existir (senão o padrão das Configurações) + mostra a forma de pagamento.
+  - **Tipo `CategoriaConta` (web) virou `string`** (lista editável);
+    ContasRecorrentes exibe capitalizado via `rotuloCategoria`.
+  - **Validado:** 7/7 suítes (parser ganhou os testes do dVenc), `tsc` limpo
+    nos 2 apps, build limpo (bundle → workers.dev), **e2e local completo**
+    (wrangler dev + curl: categorias CRUD/409/401, PUT com limpar campo,
+    categoria inexistente 400, análise com vencimento do documento E por
+    prazo, cadastro com categoria/vencimento/placa_ausente automáticos,
+    aviso de bloqueado na Central, merge herdando campos + perdedor 404 +
+    evento na trilha). Migrations 0016/0017 aplicadas em produção (12 notas
+    e 9 fornecedores intactos, seeds com acento conferidos), deploy API +
+    Pages, health/DB 200, rotas novas 401 sem sessão. **Teste manual pela UI
+    fica pro Guilherme** (roteiro passado na conversa de 09/07).
+- [x] **Fase 2 — Delegação temporária + SLA que age** *(09/07/2026, no ar;
+  migrations 0018/0019)*:
+  - **Delegação** (`delegacoes`, migration **0018**, sem FK de propósito): o
+    admin cadastra "gestor X ausente de A a B → suplente Y cobre" na tela de
+    **Configurações** (seção "Delegação temporária"). No **envio ao gestor**
+    (`enviar-whatsapp` e `enviar-lote`), se o gestor da nota tem delegação
+    vigente, a nota é **reatribuída ao suplente** — `gestor_id` muda de verdade
+    (o link vai pro WhatsApp dele, o PIN e a fila passam a ser dele), auditado
+    como `delegacao_aplicada`. Reusa toda a máquina existente (mesmo espírito do
+    override do lote). **Override do lote tem prioridade** sobre a delegação.
+    `lib/delegacao.ts` (`resolverDelegacaoVigente` + `hojeYmd`): uma hop só (não
+    encadeia), suplente precisa estar **ativo** (JOIN — delegação órfã é
+    ignorada, por isso dispensa FK), e o "hoje" é resolvido no **fuso do Brasil**
+    (`America/Sao_Paulo` via Intl) — resolver em UTC faria a delegação do último
+    dia "virar" às 21h. Rotas `GET/POST/DELETE /api/delegacoes` (validação de
+    datas AAAA-MM-DD reais, gestor≠suplente, suplente ativo), auditadas.
+  - **SLA que age** (antes só media na tela Desempenho): o **cron das 03:00**
+    (`index.ts` scheduled) agora também chama `gerarAvisosSlaParado`
+    (`lib/avisos.ts`) — nota em `enviada_gestor` cujo último link foi gerado há
+    mais de **48h** (`HORAS_SLA_PARADA`) vira um aviso **`sla_parada`** na
+    Central (severidade atenção, dedupe por `sla_parada:<nota_id>` — não spama
+    todo dia). Tipo novo adicionado ao CHECK de `avisos` (migration **0019**,
+    recria a tabela preservando os dados, 3ª vez — mesmo padrão da 0017), ao
+    `TipoAviso`/config (liga/desliga em Configurações, default ON) e aos rótulos
+    do front. Auto-reenvio ao gestor NÃO entra aqui (exigiria WhatsApp Cloud API
+    server-side, que é Fase futura) — a ação é avisar o admin.
+  - **Validado:** revisão adversarial (0 crítico/importante; 4 melhorias, 3
+    corrigidas antes do deploy — fuso BR, formatação do valor no aviso, um
+    comentário divergente; a 4ª, N+1 no lote ≤200 notas, aceita e documentada);
+    tsc limpo (API+web), 7/7 suítes; **e2e local** (wrangler dev
+    `--test-scheduled`): delegação CRUD + validações (400×3), reatribuição no
+    envio (nota do Norte → link/PIN/fila do Sul, `gestor_id` trocado, evento
+    `delegacao_aplicada`), cron do SLA gerando o aviso e **dedupe** (1 aviso
+    após 2 execuções); migrations 0018/0019 aplicadas em produção (avisos
+    recriada com as 18 linhas preservadas), deploy API + Pages, health/DB 200,
+    `/api/delegacoes` 401 sem sessão. **Teste manual pela UI fica pro Guilherme.**
+- [x] **Fase 3 — Notas: mais opções de editar** *(CONCLUÍDA em 09/07/2026 —
+  entregue em 5 fatias testáveis/deployadas, uma de cada vez)*:
+  - [x] **Fatia 3A — Autorização direta do admin + Reabrir/estornar**
+    *(09/07/2026, no ar; SEM migration — usa os status que já existem)*:
+    - **Autorização direta** (`POST /api/notas/:id/autorizar-admin`, botão
+      "✅ Autorizar direto (já estou ciente)" no card Autorização): o admin
+      autoriza a nota ele mesmo (de recebida/enviada_gestor/recusada →
+      autorizada), com observação opcional. Transição **atômica**
+      (`WHERE status IN (...)` + changes), invalida tokens ativos (a decisão
+      já foi tomada; o gestor não sobrescreve depois — `/responder` exige
+      `enviada_gestor`), evento `autorizada` com `detalhes.origem='admin'`.
+      **DE PROPÓSITO NÃO grava `respondida_em` nem `ressalva`:** senão o SLA
+      atribuiria o tempo ao GESTOR (fingindo que ele demorou) e a observação
+      penalizaria o score do fornecedor — as duas coisas pegas na revisão
+      adversarial. A observação fica só na auditoria. Entra na fila a-pagar
+      como qualquer autorizada.
+    - **Reabrir/estornar** (`POST /api/notas/:id/reabrir`, botão "↩️ Reabrir"
+      no card Financeiro, só quando `autorizada`): desfaz a autorização e
+      volta pra `recebida` (limpa motivo/ressalva/respondida, invalida tokens,
+      evento `nota_reaberta`). **Bloqueado** se já foi ao financeiro (desfaça
+      antes) ou se está em **guia de pagamento ativa** (mesma proteção do
+      DELETE — a guia congelou o valor). Recusada não precisa de reabrir (já
+      dá pra editar/reenviar direto).
+    - **Validado:** revisão adversarial (achou o furo do SLA/score — corrigido
+      antes do deploy); tsc limpo (API+web), 7/7 suítes; **e2e local** completo
+      (autorizar-admin recebida+obs com origem:admin e respondida/ressalva
+      NULL, 409 em nota já decidida, enviada_gestor→autorizada com token
+      invalidado; reabrir autorizada→recebida com limpeza+evento+token, e os
+      dois bloqueios 400 — financeiro e guia ativa); deploy API+Pages, health
+      200. Rótulos de auditoria novos no detalhe (`nota_reaberta`,
+      `delegacao_aplicada`). **Teste manual pela UI fica pro Guilherme.**
+  - [x] **Fatia 3B — Observação interna (thread) + Tags livres** *(09/07/2026,
+    no ar; migration **0020**)*:
+    - Migration 0020 (aditiva): `notas.tags` (JSON array de strings) + tabela
+      `nota_comentarios` (id, nota_id, texto, criado_em; sem FK, o DELETE da
+      nota limpa junto no mesmo batch) + índice.
+    - **Observações internas** (thread do time fiscal, separada da ressalva do
+      gestor — o gestor NÃO vê): `POST /:id/comentarios` {texto ≤1000},
+      `DELETE /:id/comentarios/:comentarioId` (escopado por nota_id). Aparecem
+      no `montarNotaDetalhe` (`comentarios[]`).
+    - **Tags livres** (além da categoria): `PUT /:id/tags` {tags[]} —
+      `normalizarTags` (dedupe case-insensitive, ≤20 tags, ≤30 chars, regex
+      unicode que aceita acento e barra injeção; array vazio grava NULL).
+      `lerTags` tolera JSON malformado (→ []).
+    - Card **"Anotações internas"** no detalhe da nota (chips de tag com
+      adicionar/remover; thread de observações com data e remover). Hooks só
+      atualizam o cache da nota (não mexem em fila/contadores).
+    - **Validado:** revisão adversarial (0 bug — confirmou ordem de rotas Hono,
+      robustez do `montarNotaDetalhe` que agora alimenta muitas rotas, regex e
+      lerTags); tsc limpo (API+web), 7/7 suítes; **e2e local** (add/list/remove
+      comentário, 400 vazio, 404 inexistente; tags com dedup Urgente/urgente,
+      400 em caractere inválido, limpar → NULL no banco). Migration 0020
+      aplicada em produção ANTES do deploy da API (senão o detalhe quebraria);
+      deploy API+Pages, health 200, rota protegida 401. **Teste manual pela UI
+      fica pro Guilherme.**
+  - [x] **Fatia 3C — Múltiplas placas por nota** *(09/07/2026, no ar; migration
+    **0021**)*:
+    - Modelo: **`notas.placas`** (JSON array) é a lista canônica; **`notas.placa`**
+      (coluna antiga) continua como a PRIMEIRA placa, mantida em SINCRONIA pela
+      escrita dupla — assim todo leitor single-placa que já existia (header,
+      ModalConfirmarEnvio, lista, etc.) segue funcionando sem mudança. Migration
+      0021 aditiva + backfill (`placas = json_array(placa)`).
+    - `lib/placa.ts` ganhou `normalizarPlacas` (dedup, canônico, ordem).
+      Escrita dupla centralizada em `valoresPlacas()` (notas.ts); leitura com
+      `lerPlacas`/`lerPlacasFila` (fallback pra `[placa]`, tolera JSON quebrado).
+      Todos os 4 pontos de escrita de placa sincronizam os dois campos (INSERT,
+      extração síncrona/IA, `PUT /:id/placa`, rota pública do gestor). O
+      `PUT /:id` geral e o override do lote só recalculam `placa_ausente` (não
+      tocam placa) — sem divergência (revisão confirmou).
+    - **`PUT /:id/placa`** aceita `{placas: [...]}` (lista, até 10, preferido)
+      OU `{placa}` (única, retrocompat); normaliza, dedup, escrita dupla,
+      recalcula `placa_ausente` por `placas.length===0`.
+    - **Editor multi-placa** no detalhe (chips add/remover, valida o formato no
+      front antes de adicionar/salvar — fecha o nit da revisão de descartar
+      placa inválida em silêncio). **Página do gestor** mostra todas as placas
+      ("Placas: ABC1D23 · XYZ4E56").
+    - **Limitação conhecida:** o parser continua extraindo UMA placa
+      automaticamente (multi-extração automática seria mudança mais profunda no
+      parser — fica pra evolução); placas adicionais são gerenciadas pelo admin.
+    - **Validado:** revisão adversarial (0 bug de integridade; confirmou a
+      sincronia completa e os fallbacks — só o nit de UX do front, corrigido);
+      tsc limpo (API+web), 7/7 suítes; **e2e local** (PUT 2 placas, normalização
+      hífen/minúscula, 400 em todas inválidas, back-compat `{placa}`, limpar →
+      placa/placas NULL, fila do gestor expondo a lista); migration 0021
+      aplicada em produção ANTES do deploy (backfill de 5 notas), deploy
+      API+Pages, health 200. **Teste manual pela UI fica pro Guilherme.**
+  - [x] **Fatia 3D — Rateio por veículo/centro de custo** *(09/07/2026, no ar;
+    migration **0022**)*:
+    - Tabela `nota_rateio` (id, nota_id, rotulo, valor_centavos; sem FK, limpa
+      no DELETE da nota). Divide o custo da nota entre caminhões/setores —
+      **informativo/contábil**, não precisa somar o total (o front avisa quando
+      não bate; o servidor aceita rateio parcial).
+    - `PUT /api/notas/:id/rateio` {rateio:[{rotulo,valor_centavos}]} —
+      **replace-all** atômico (DELETE + INSERTs + evento num batch),
+      `normalizarRateio` (rótulo 1–60, valor inteiro ≥0 centavos, máx 30).
+      Exposto no `montarNotaDetalhe` como `rateio[]`.
+    - Card **"Rateio por veículo / centro de custo"** no detalhe: linhas
+      editáveis (rótulo + R$), add/remove, **quick-add das placas** da nota
+      (Fase 3C), soma ao vivo comparada ao valor da nota (avisa quando difere).
+      Não afeta valor/status/fila/score/SLA/guia (confirmado na revisão).
+    - **Validado:** revisão adversarial (0 bug); tsc limpo (API+web), 7/7
+      suítes; **e2e local** (PUT 2 linhas, replace-all substituindo, 400 em
+      rótulo vazio/valor negativo, limpar → []); migration 0022 aplicada em
+      produção ANTES do deploy, deploy API+Pages, health 200.
+    - **Itens relacionais (editar item a item) — DESCOPADO por ora** (decisão
+      de bom senso, aval do Guilherme pendente): os itens vêm do XML já
+      corretos e só existem em NF-e; o `itens_json` atual serve bem
+      display+estoque; migrar pra `nota_itens` mexeria na indexação dos códigos
+      de estoque e no PDF (refactor arriscado) pra pouco ganho. Fica como
+      evolução opcional se o Guilherme quiser edição item a item.
+  - [x] **Fatia 3E — Anexos + Ordens de Serviço (fecha a Fase 3)**
+    *(09/07/2026, no ar; migration **0023**)*:
+    - Tabela `nota_anexos` (tipo 'os'|'outro', nome, r2_key, content_type,
+      tamanho, resumo_ia; sem FK — o DELETE da nota coleta as r2_keys ANTES do
+      batch, apaga as linhas no batch e os objetos do R2 depois).
+    - **Admin (detalhe da nota, card "Anexos e Ordens de Serviço"):**
+      `POST /:id/anexos` (multipart; allowlist PDF/JPG/PNG/WebP por
+      content-type OU extensão; ≤10 MB; máx 10/nota; R2 em `anexos/{id}/…`;
+      auditado), `DELETE /:id/anexos/:anexoId`, `GET .../arquivo` (admin via
+      fetch+blob, prefixo da chave validado, nosniff).
+    - **Resumo por IA (`lib/ia-os.ts`):** anexo tipo OS ganha resumo em
+      BACKGROUND (waitUntil; nunca trava o upload): PDF com texto → manda o
+      texto; escaneado/foto → o próprio arquivo em base64 (o modelo lê
+      imagem). Placa achada na OS e ainda não vinculada aparece no resumo
+      ("(placa XYZ...)") — vincular de verdade é decisão do admin. O ponto
+      crítico do ArrayBuffer detached foi verificado (cópia pro pdf.js;
+      original intacto pro base64 — revisão confirmou em 3 camadas).
+    - **Gestor (página pública):** a `/fila` devolve `anexos` por nota (query
+      em blocos de 50 — o IN com 100+ notas estourava o limite de parâmetros
+      do D1 e derrubaria a fila, pego na revisão e corrigido); o card mostra
+      "📋 Ordens de Serviço" com o resumo da IA + botão "Abrir" por anexo, via
+      rota nova `GET /:token/anexo?nota&anexo` com as MESMAS guardas do
+      documento (token ativo + passe pós-PIN + nota do gestor + anexo da nota
+      + prefixo r2_key + nosniff).
+    - **Validado:** revisão adversarial de segurança (0 furo; allowlist não
+      burlável — extensão manda mas o content-type servido é sempre da
+      allowlist + nosniff; path traversal sanitizado; rotas Hono sem colisão);
+      tsc limpo (API+web), 7/7 suítes; **e2e local** (upload OS PDF real →
+      201, txt → 400, GET admin 200 application/pdf, fila com `anexos[]`, GET
+      público 200, anexo de outra nota/nota inexistente/sem params → 404,
+      DELETE → some + repetido 404); migration 0023 aplicada em produção ANTES
+      do deploy, deploy API+Pages, health 200, rota 401 sem sessão.
+    - Menores aceitos: TOCTOU cosmético no limite de 10 anexos (rota admin);
+      "remover" anexo em 1 clique (igual comentários); foto >5 MB não ganha
+      resumo (limite de imagem da Anthropic — só o resumo, nada quebra).
+      **Teste manual pela UI fica pro Guilherme** (anexar OS real, ver o
+      resumo aparecer e abrir pelo celular no link do gestor).
+- [x] **Fase 4 — Motor de regras + auto-aprovação (FECHA o plano de contas a
+  pagar guiado por padrões)** *(09/07/2026, no ar; migration **0024**;
+  auto-aprovação DESLIGADA por padrão em produção)*:
+  - **Tabela `regras`** (QUANDO → ENTÃO) + tela **Regras** no menu (lazy).
+    QUANDO (AND das condições preenchidas; ≥1 obrigatória): fornecedor (CNPJ),
+    categoria, faixa de valor (min/max) OU **valor exato** (mutuamente
+    exclusivos). ENTÃO (≥1 ação): define aprovador, classifica categoria,
+    vencimento (emissão+N dias), liga pedido de estoque, e **AUTO-APROVA até um
+    TETO** (centavos). Prioridade menor roda primeiro; a PRIMEIRA que casa é
+    aplicada (sem cascata); empate desempata por nome.
+  - **Motor puro em `lib/regras.ts`** (`regraCasa`/`escolherRegra`/
+    `podeAutoAprovar`) com suíte própria `testa-regras.ts` (**36 casos** —
+    npm test agora roda **8 suítes**). Regra sem condição nunca casa; nota sem
+    valor não casa condição de valor.
+  - **Onde age:** `/analisar` sugere por regra (aprovador vence fornecedor/UF —
+    `origem_sugestao:'regra'`; categoria vence a padrão; vencimento: documento
+    > regra > prazo do fornecedor; gestor da regra só é sugerido se ATIVO) e
+    devolve `regra_aplicada {id, nome, auto_aprovavel}`. `POST /notas` reavalia
+    SERVER-SIDE (não confia no preview), aplica categoria (se o admin não
+    escolheu), vencimento, estoque (INSERT ganhou a coluna), audita
+    **`regra_aplicada`** e devolve `auto_aprovada` na resposta.
+  - **OS 5 FREIOS da auto-aprovação** (todos comprovados no e2e):
+    1. **Teto duro por regra** (obrigatório >0 no CRUD) — e, da revisão
+       adversarial, o teto vale TAMBÉM pro **boleto_valor** (a fila a pagar
+       soma boleto ?? valor; nota de R$500 com boleto digitado R$50.000 NÃO
+       passa mais);
+    2. **Opt-in por regra** (`entao_auto_aprovar`, default 0);
+    3. **Auditoria**: evento `autorizada` com `origem:'auto'` +
+       regra_id/nome/teto, num batch com INSERT **condicionado** (WHERE EXISTS
+       status='autorizada' — evento falso não entra se a transição não casou);
+       transição atômica `WHERE status='recebida'`; NÃO grava
+       respondida_em/ressalva (SLA/score medem gestor, não robô);
+    4. **Kill switch global** `configuracoes.auto_aprovacao_ativa` (default
+       FALSE; toggle com confirmação em 2 passos na tela Regras; leitura por
+       requisição, erro de leitura → false, fail-safe);
+    5. **Relatório** `GET /api/regras/relatorio` + seção "Auto-aprovadas nos
+       últimos 30 dias" na tela.
+    Exceções de negócio: fornecedor **bloqueado OU inativo** e nota com
+    **recusa parecida (C3)** NUNCA auto-aprovam. **Duplo-check anti-cascata**
+    (da revisão): a mesma regra precisa casar também avaliando com a categoria
+    da POLÍTICA do fornecedor — categoria digitada à mão no form não dispara
+    auto (evita regra A reclassificar no preview e regra B auto-aprovar no
+    cadastro sem o preview avisar); a tela Regras explica ("configure a
+    categoria padrão no fornecedor").
+  - **Nada de dinheiro em silêncio (da revisão):** o preview da Nova nota
+    mostra a `CaixaRegra` ("⚡ Esta nota será AUTO-APROVADA ao salvar" em âmbar
+    quando `auto_aprovavel`; faixa azul informativa senão) + etiqueta
+    "Definido pela regra X" no destinatário; `criarNota` devolve
+    `{nota, auto_aprovada}` → toast destacado na Nova nota e selo "⚡
+    AUTO-APROVADA" no item da importação em lote.
+  - **CRUD de regras** (`routes/regras.ts`, sessão admin): validações (≥1
+    condição, ≥1 ação, exato XOR faixa, teto obrigatório com auto, categoria
+    existe na tabela, gestor ativo), eventos regra_criada/editada(antes+depois)/
+    ativada/excluida. DELETE de categoria agora bloqueia se usada por regra.
+  - **Validado:** revisão adversarial FINANCEIRA (0 crítico; 3 importantes
+    achados e corrigidos ANTES do deploy — teto do boleto, visibilidade no
+    front, cascata preview→POST — + evento no batch condicionado, fornecedor
+    inativo, gestor inativo na sugestão); tsc limpo (API+web), **8/8 suítes**;
+    **e2e local completo**: validações 400 (sem condição/sem teto/sem ação),
+    kill switch OFF segura (recebida + regra_aplicada auditada, zero
+    autorizada), fornecedor BLOQUEADO não auto, switch ON + dentro do teto →
+    AUTO (autorizada, origem:auto, regra_nome, respondida_em NULL), acima do
+    teto → recebida, **boleto acima do teto → recebida**, categoria da
+    política → AUTO (duplo-check no caminho legítimo), relatório lista com o
+    nome da regra, DELETE categoria em uso por regra → 400; migration 0024
+    aplicada em produção ANTES do deploy, deploy API+Pages, health 200,
+    `/api/regras` 401 sem sessão. **Em produção a auto-aprovação nasce
+    DESLIGADA** (kill switch false + zero regras) — ligar é decisão do
+    Guilherme na tela Regras. **Teste manual pela UI fica pro Guilherme.**
+- [x] **Escala Fase 1 — Paginação server-side + listas fluidas** *(10/07/2026,
+  no ar; migration 0025, só índices)*: as três listas (Notas, Fornecedores,
+  Avisos) passaram a buscar UMA página por vez, pra não travar quando o volume
+  crescer.
+  - **Backend:** `lib/paginacao.ts` (helper único: `?pagina&por_pagina`,
+    default 50, teto 100, clamp) nas 3 rotas. `GET /api/notas` e `/api/avisos`
+    ganharam COUNT + LIMIT/OFFSET; `GET /api/fornecedores` pagina **por GRUPO
+    (raiz de CNPJ)** via CTE — nunca racha matriz/filial entre páginas — e a
+    busca virou **server-side** (casa o grupo inteiro). **Compat:** sem os
+    parâmetros, as 3 rotas mantêm o comportamento antigo (traz tudo / LIMIT
+    200) — ModalGuia e Regras seguem usando `listarFornecedores()` (lista
+    completa). Toda resposta ganhou o bloco `paginacao {pagina, por_pagina,
+    total, total_paginas}`. Contadores do topo de Notas e `nao_lidos` do sino
+    continuam GLOBAIS.
+  - **Migration 0025** (aditiva, só `CREATE INDEX IF NOT EXISTS`):
+    `idx_notas_criada_em` + `idx_avisos_criado_em` sustentam a ordenação
+    paginada com volume.
+  - **Frontend:** componente `Paginador` (rodapé "N itens · ‹ Anterior ·
+    Página X de Y · Próxima ›", some com 1 página). React Query com o
+    `placeholderData` global (troca de página sem flash) + **prefetch da
+    próxima página**. A PÁGINA entrou no estado persistido (`stores/telas.ts`)
+    junto com filtros/busca — sair e voltar mantém a página; mudar filtro/busca
+    volta pra pág. 1 (resolvido no próprio store). **Fornecedores** migrou de
+    useState/useEffect pra React Query (busca com debounce; ações atualizam o
+    cache in-place ou invalidam). **Fluidez:** a linha da tabela de Notas virou
+    componente **memoizado** com callbacks estáveis (useCallback + getState) —
+    clicar num checkbox re-renderiza 1 linha, não as 50.
+  - **Removido:** a dica "possível filial" do form de adicionar fornecedor
+    (dependia da lista COMPLETA no cliente); o bloqueio de CNPJ duplicado (409)
+    e o agrupamento na lista continuam.
+  - **Validado:** tsc limpo (API+web), `npm test` 8/8; **e2e local com VOLUME**
+    (wrangler dev + 5016 notas / 255 grupos / 307 avisos semeados): curl
+    (paginação, filtro+paginação, busca server-side, teto 9999→100, compat sem
+    parâmetros e a PROVA "grupo não racha" = 0 raízes repetidas entre páginas)
+    e UI logada (paginador nas 3 telas, troca de página, persistência entre
+    telas, busca reseta pág. 1, agrupamento matriz/filial, console sem erros);
+    volume de teste limpo depois. Deploy: 0025 + API + Pages, health/DB 200 (4
+    gestores intactos), bundle → workers.dev sem localhost. **Fase 2 (nome
+    inteiro do fornecedor, acessos ao detalhe, link do emitente na nota,
+    histórico de tela) aguarda o "ok" do Guilherme.**
+- [x] **Escala Fase 2 — Nome inteiro + acessos ao detalhe + histórico de tela**
+  *(10/07/2026, no ar; SEM migration)*:
+  - **Ver o nome inteiro** (item 1): componente `NomeCompleto`
+    (`components/NomeCompleto.tsx`) usado na coluna Emitente (Notas) e no nome
+    (Fornecedores) — `title` (tooltip no desktop) + **tap-to-expand** no
+    toque/clique (mostra o nome inteiro in-place, recolhe ao tocar de novo),
+    com `stopPropagation` pra NÃO abrir a nota nem disparar a linha.
+  - **Acesso ao detalhe do fornecedor** (item 2): cada linha ganhou um
+    **chevron "›"** dedicado à direita (`title="Ver detalhes"`, alvo 36px) que
+    leva a `/fornecedores/:id`. O nome deixou de ser link (virou `NomeCompleto`)
+    — "ver o nome" e "abrir o detalhe" agora são ações separadas. Não tornei a
+    linha inteira clicável (densidade de controles + modo fusão).
+  - **Link do emitente na nota** (item 3): `montarNotaDetalhe` (backend) resolve
+    `fornecedor_id` pelo CNPJ do emitente (`SELECT id FROM fornecedores WHERE
+    cnpj = ?`, normalizado) — campo novo no contrato do detalhe. No
+    `DetalheNota`, o emitente (`<h1>`) vira **link** pra `/fornecedores/:id`
+    quando há cadastro (com "›" sutil); sem cadastro, texto normal. Na LISTA de
+    notas o nome NÃO é link (o clique da linha que abre a nota tem prioridade).
+  - **Histórico de tela** (item 4): ao clicar "Notas"/"Fornecedores" no menu,
+    volta pra a última tela aberta da seção (a nota/fornecedor que estava
+    aberto) em vez de sempre a lista. `stores/preferencias.ts` (localStorage) =
+    toggle `lembrarHistorico` (default LIGADO); `stores/telas.ts`
+    (sessionStorage) guarda `ultimaRotaNotas`/`ultimaRotaFornecedores`; o
+    `Layout` rastreia a rota por seção e os links do menu (desktop+mobile)
+    redirecionam via `onClick` (base como fallback). **Toggle** na tela
+    Configurações, seção "Navegação (neste navegador)" — client-side, por
+    navegador.
+  - **Validado:** tsc limpo (API+web), `npm test` 8/8; **e2e local** (wrangler
+    dev + navegador logado): `fornecedor_id` no detalhe via curl; na UI o nome
+    com `title`+role e tap-expand sem abrir a nota, link do emitente →
+    `/fornecedores/:id`, chevron abrindo o detalhe, histórico ON volta pra a
+    nota / OFF volta pra a lista, console sem erros. Deploy API + Pages,
+    health/DB 200 (4 gestores intactos), bundle → workers.dev sem localhost.
+    **Teste manual pela UI (e no celular) fica pro Guilherme.**
+- [x] **Largura do layout ajustável (aproveitar a tela)** *(10/07/2026, no ar;
+  SÓ frontend, sem migration)* — pedido do Guilherme: em monitores largos
+  sobrava muito espaço nas laterais e os nomes dos fornecedores cortavam. Sem
+  mexer no visual, adicionei uma **preferência de largura** (por navegador):
+  - `preferencias.ts` ganhou `larguraLayout: 'padrao' | 'larga' | 'cheia'`
+    (default `padrao`). `index.css` define `--largura-app` por
+    `:root[data-largura=...]` (padrao 64rem / larga 80rem / cheia 100%). O
+    `Layout` grava `document.documentElement.dataset.largura` e header/menu/
+    main/footer usam `max-w-[var(--largura-app)]`.
+  - **Fornecedores** perdeu o `max-w-3xl` próprio e passou a seguir o main —
+    no padrão já fica mais largo (1024px vs 768px), então os nomes cabem; nos
+    modos largo/cheia, muito mais. As telas de TABELA (Notas, A pagar, Contas,
+    Desempenho) já usavam o main, então alargam sozinhas. Forms/leitura (Config,
+    Nova nota, Avisos, detalhes) mantêm teto confortável de propósito.
+  - **Seletor** em Configurações → card "Aparência e navegação (neste
+    navegador)" (Padrão / Larga / Tela cheia), ao lado do toggle de histórico.
+  - **Validado:** tsc web limpo, build limpo (bundle → workers.dev); **e2e no
+    navegador** (janela 1600px): padrão=1024px, larga=1280px, cheia=1593px, o
+    seletor persiste no localStorage e aplica na hora, nomes completos no
+    Fornecedores, console sem erros. Deploy só Pages (API não mudou), site 200.
+- [x] **Usuários nomeados + papéis (RBAC)** *(10/07/2026, no ar; migration
+  0026)* — login virou **usuário + senha**, cada pessoa com o próprio acesso.
+  - **Papéis:** `visualizador` (só GET), `operador` (escreve o operacional:
+    notas/fornecedores/categorias/guias/avisos), `administrador` (+ config:
+    gestores/configuracoes/delegacoes/regras) e `admin_principal` (+ a área de
+    **Usuários**, "só eu vejo"). Criação de acesso = **só o admin cria**
+    (escolha do Guilherme; sem tela de cadastro pública).
+  - **Migration 0026** (aditiva): tabela `usuarios` (nome, login único, senha
+    só como HASH, papel, status) + `admin_sessoes.usuario_id` + seed da âncora
+    `admin-principal` (login `admin`, sem senha — entra pela senha mestre até
+    definir a própria). Sessões legadas (usuario_id NULL) mapeiam pra âncora via
+    COALESCE → ninguém é deslogado no deploy.
+  - **Segurança:** senha em **PBKDF2-HMAC-SHA256 + sal por usuário** (nunca a
+    senha; `lib/senha.ts`; 100k iterações — dá pra subir p/ ~600k em plano pago,
+    o campo de iterações é por usuário). RBAC checado NO SERVIDOR em toda rota
+    (`middleware/autenticacao.ts`: `exigirAutenticacao` + `bloquearLeituraSomente`
+    + `exigirEscritaConfig` + `exigirPapel`; wiring por grupo no `index.ts`).
+    Desativar/trocar senha derruba sessões na hora. Login sem enumeração (401
+    genérico + PBKDF2 "à toa" quando o usuário não existe; conta desativada cai
+    no mesmo 401). Bloqueio por tentativas (por IP) + rate-limit mantidos.
+    Break-glass (ADMIN_PASSWORD) = entrada de emergência que loga SEMPRE como
+    admin principal (auditada em `login_mestre_usado`), desligável nas
+    Configurações (só principal, com guarda anti-lockout). Anti-lockout: a
+    âncora não pode ser rebaixada/desativada e nunca dá pra ficar sem um admin
+    principal que CONSIGA logar. Auditoria de todas as ações de usuário.
+  - **Frontend:** `Login` (usuário+senha), `stores/sessao.ts` (usuário atual),
+    `lib/permissoes.ts` (espelho do RBAC), menu do `Layout` filtrado por papel +
+    nome do usuário, `GuardaPapel` (rota bloqueada por URL), `ModalTrocarSenha`
+    (qualquer um troca a própria senha) e `SecaoUsuarios` em Configurações (só
+    principal: CRUD, papel, resetar senha, ativar/desativar, toggle da entrada
+    de emergência). Visualizador com telas em modo leitura (Notas sem seleção;
+    Fornecedores sem formulários/ações).
+  - **Validado:** **revisão adversarial de segurança** (workflow, 4 lentes +
+    verificação: 0 crítico/alto — sem bypass, sem escalação, sem injeção;
+    achados médios de robustez do break-glass/anti-lockout CORRIGIDOS antes do
+    deploy). e2e local por curl (35 checagens de RBAC + 22 das correções),
+    9/9 suítes (`testa-usuarios` novo: hash + matriz de permissões), UI logada
+    pelos 3 papéis (visualizador em leitura, administrador sem a área de
+    Usuários, principal com a área). tsc limpo (API+web), build limpo. Migration
+    0026 aplicada em produção ANTES do deploy, API+Pages no ar, health/DB 200,
+    rotas protegidas 401. **Em produção o login nomeado + PBKDF2 e o fluxo
+    completo (criar usuários, papéis) o Guilherme testa — só ele tem a senha
+    mestre de produção.** Como você entra: deixe o campo Usuário em branco e use
+    a senha mestre atual (ADMIN_PASSWORD) → entra como admin principal; depois
+    crie seu usuário/senha em Configurações → Usuários.
+- [x] **Fluidez total ("120fps")** *(10/07/2026, no ar; SÓ frontend, sem
+  migration)* — pedido do Guilherme: o sistema ainda não parecia fluido.
+  Ataquei a PERCEPÇÃO de velocidade em 4 frentes:
+  - **Arranque instantâneo:** o usuário logado agora é PERSISTIDO em
+    localStorage (`stores/sessao.ts`, só nome/login/papel — nada sensível) e o
+    `RequireAuth` virou OTIMISTA: com sessão+usuário em cache renderiza o app
+    NA HORA (zero "Carregando…") e valida a sessão em segundo plano (derruba
+    se inválida; a trava real segue no servidor).
+  - **Navegação instantânea:** (1) o `Layout` baixa os chunks de TODAS as
+    telas em `requestIdleCallback` (1× por sessão, `precarregarChunks`) — a 1ª
+    visita a qualquer tela não espera download; roda só na área admin (a
+    página pública do gestor segue leve); (2) **hover-prefetch de DADOS** nos
+    itens do menu (`prefetchDadosRota`: a-pagar, fornecedores c/ página+busca
+    do store, desempenho, avisos, gestores) e no sininho; (3) **hover na linha**
+    de Notas e da Fila a pagar pré-carrega o DETALHE da nota (`prefetchQuery`
+    com staleTime 30s) — o clique abre a tela pronta, sem skeleton.
+  - **Ações instantâneas (optimistic updates):** resolver/ignorar AVISO some
+    da lista na hora (rollback automático em erro; cuidado com a chave do
+    contador ['avisos','contador'] que casa o prefixo — o update checa a forma
+    do dado); `marcarAvisosLidos` zera o badge na hora; **enviar ao
+    financeiro** tira a linha da fila e ajusta o total na hora (rollback em
+    erro); em Fornecedores, trocar destinatário e o toggle 📦 estoque aplicam
+    otimista (select responde em ms, sem disabled; rollback + toast se o
+    servidor recusar).
+  - **Animações ágeis:** fade-in 0.4s→0.18s (translateY 10→5px), sheet-in
+    0.3s→0.22s, pop-in 0.28s→0.18s — entrada de tela acima de ~250ms lê como
+    "carregando"; abaixo de 200ms lê como instantâneo.
+  - **Validado no navegador** (API local + preview): reload abre direto com
+    header+tabela; TODOS os chunks baixados em idle sem visitar as telas;
+    hover no menu/linha dispara os fetches (visto na aba de rede); aviso
+    resolvido some em 30ms; select de fornecedor responde em 30ms sem travar;
+    animação computada 0.18s; console sem erros. tsc + build limpos (bundle →
+    workers.dev, chunks separados), deploy só Pages (API intocada), site 200.
+- [x] **GO-LIVE — produção limpa pra uso real** *(10/07/2026, autorizado pelo
+  Guilherme na conversa: "pode limpar as notas e fornecedores pra iniciarmos
+  do zero")*: o banco de produção foi zerado do conteúdo de teste pra começar
+  o uso de verdade. **A 1ª nota real antiga (J E TRUCK) também foi apagada
+  nesta limpeza — a observação histórica lá em cima na Etapa 3 não vale mais.**
+  - **Backup ANTES de apagar:** `wrangler d1 export` completo salvo em
+    `backup-pre-limpeza-2026-07-10.sql` na raiz do projeto (228 INSERTs — dá
+    pra recuperar qualquer coisa se precisar; NÃO commitar, contém dados).
+  - **Apagado (D1):** notas (13), fornecedores (11), tokens (23), guias (4) +
+    guia_notas, avisos (6), anexos (2), comentários/rateio/cache e os eventos
+    de auditoria ligados a notas/fornecedores (103 + breadcrumbs). Ordem
+    FK-safe, batch único. **Apagado (R2):** os 25 objetos referenciados pelo
+    banco (13 documentos, 6 snapshots, 4 PDFs de guia, 2 anexos), um a um por
+    `wrangler r2 object delete`, 25/25 ok (a métrica do `bucket info` atrasa;
+    órfão antigo, se houver, é inalcançável — as rotas só servem chave
+    registrada no banco).
+  - **Preservado:** gestores (4), usuários (2 — o Guilherme já criou o dele),
+    categorias (9), regras/delegações (0), configurações e a auditoria de
+    sistema/usuários (11 eventos). Numeração de guia RECOMEÇA em GP-2026-0001
+    (deriva da tabela, que está vazia).
+  - health/DB 200 pós-limpeza. **O sistema está EM USO REAL a partir de agora
+    — dados de produção não são mais descartáveis. Volume de teste NUNCA em
+    produção (só --local), e qualquer limpeza futura só com autorização
+    explícita + backup antes.**
+- [x] **Leitura de PDF nunca mais "não lida"** *(10/07/2026, no ar — reclamação
+  do Guilherme em uso real: NFs voltando com erro de leitura; SÓ API, sem
+  migration, sem mudança de contrato/front)*:
+  - **Busca de chave robusta** (`buscarChaveNoTexto`, movida pro
+    `parser-fiscal.ts` pra ser testável): além da janela após o rótulo
+    "CHAVE DE ACESSO" (agora tolerante a espaços múltiplos/quebras E deslizando
+    pela janela quando há protocolo/outros números antes da chave), VARRE o
+    texto inteiro atrás de 44 dígitos mesmo agrupados ("1234 5678 …", como o
+    DANFE imprime), preferindo sempre candidato com DV válido e modelo 55/57.
+    DANFE com chave válida entra no fluxo mesmo SEM o rótulo no texto.
+  - **Fallback universal por IA** (`lerDocumentoInteiroComIa`, refactor do
+    antigo `analisarPdfEscaneado`): em QUALQUER falha do caminho padrão de PDF
+    com texto (chave não achada/incompleta, modelo estranho, valor não achado,
+    NFS-e que falhou nas duas leituras, documento não reconhecido), a IA lê o
+    documento INTEIRO por conta própria — mesma ferramenta dos escaneados
+    (chave só vale com DV conferido; sem chave válida vira NFS-e editável).
+    Aviso claro quando tudo veio por IA. "Não lida" só resta se a IA estiver
+    indisponível/falhar (sem o quê ler não há milagre).
+  - **Cache não envenena:** `analises_cache` só guarda SUCESSO — PDF que
+    falhou antes do deploy re-analisa com o código novo.
+  - **Validado:** 6 testes novos em `testa-parser` (77 total; rótulo com
+    espaço duplo, dígitos agrupados sem rótulo, protocolo antes da chave, DV
+    errado→usa e avisa), 9/9 suítes, tsc limpo; **e2e local** (wrangler dev +
+    curl com 2 PDFs gerados por pdf-lib reproduzindo os modos de falha):
+    "protocolo antes da chave" (antes: 'chave incompleta') e "sem rótulo"
+    (antes: 'não reconhecido') → ambos ok=true com chave/valor/número/UF
+    corretos SEM IA (paths determinísticos). O fallback total por IA usa o
+    mesmo código do fluxo de escaneado, já provado em produção. Deploy só da
+    API, health/DB 200.
+- [x] **Desvio pontual de gestor não reprograma mais o fornecedor**
+  *(10/07/2026, no ar — pedido do Guilherme: nota lida pela IA pode ser de
+  OUTRO gestor periódico; trocar o destinatário daquela nota não pode bagunçar
+  o padrão; SÓ backend, sem migration)*: `memorizarFornecedor`
+  (`routes/notas.ts`) agora só APRENDE o destinatário na PRIMEIRA vez
+  (`destinatario_id = COALESCE(fornecedores.destinatario_id, excluded...)`) —
+  antes, todo cadastro sobrescrevia o padrão com o gestor escolhido, então um
+  desvio pontual reprogramava o fornecedor sem querer. Mudar o padrão de
+  verdade continua explícito: tela do fornecedor (aba Padrões) ou a coluna
+  Destinatário na lista. Trocar o gestor de UMA nota já existia em todos os
+  pontos (select no preview da Nova nota, select por linha no Importar Lote,
+  ✏️ Editar no detalhe — este último inclusive depois de enviada, invalidando
+  o link antigo) — o que faltava era o desvio não ter efeito colateral. As
+  etiquetas "memoriza sua escolha" da Nova nota continuam verdadeiras (só
+  aparecem nos casos sem padrão, onde o aprendizado segue valendo).
+  **Validado:** tsc limpo, 9/9 suítes, e2e local (fornecedor com padrão sul +
+  nota pontual pro norte → padrão CONTINUA sul; fornecedor sem padrão →
+  aprende), deploy só da API, health/DB 200.
+- [x] **Lote "melhorias de resumo/placa/busca" (itens 0–6)** *(11/07/2026 —
+  NO AR)*. Migration **0027** aplicada em produção (colunas conferidas), API +
+  Pages publicados, health/DB 200 (6 gestores intactos), site 200 com bundle
+  sem localhost. ⚠️ **Ordem de deploy que vale pra sempre neste projeto:** o
+  `deploy.ps1` NÃO aplica migration — rode `apps\api\scripts\migrar.ps1`
+  (remoto) ANTES do `deploy.ps1`, senão o código novo bate em coluna que não
+  existe (500). O `migrar.ps1` deu um crash intermitente do node no Windows
+  (libuv assertion) — reexecutar resolveu. O `pages deploy` emite um WARNING de
+  "uncommitted changes" no stderr que o `$ErrorActionPreference='Stop'` do
+  deploy.ps1 trata como erro e aborta DEPOIS de já ter publicado a API e subido
+  os arquivos do site — não é falha real; refazer o `pages deploy` (ou rodar
+  com ErrorActionPreference=Continue) conclui. Detalhe de cada item abaixo:
+  - **Item 0 — `deploy.ps1` (rede de segurança):** script na raiz que só
+    publica se tudo passar — guarda o `.env.local` de lado, roda typecheck +
+    testes + build, confere que o bundle não tem `localhost`, e só então sobe.
+    Modos `-Api`, `-Web`, `-Validar`.
+  - **Item 1 — sanfona nas Configurações:** toda seção com título recolhe/
+    expande no clique e lembra o que foi fechado (no navegador). Só a seção
+    "Usuários" ficou de fora (componente separado).
+  - **Item 2 — link SEMPRE válido:** trava no envio — se a config do link
+    (PUBLIC_BASE_URL) estiver vazia/errada, barra o envio com aviso claro em
+    vez de mandar link quebrado pro gestor (+ 13 testes, `testa-tokens.ts`). O
+    nome do aprovador na mensagem do WhatsApp já ia certo no override/delegação
+    (confirmado no código).
+  - **Item 3 — "placa NÃO obrigatória" por fornecedor** *(corrigido em
+    11/07/2026 — a 1ª versão inverteu demais; ver nota abaixo)*: a placa
+    **nunca** é obrigatória (nunca trava cadastro nem autorização — sempre foi
+    só um aviso). O aviso "⚠ sem placa" continua aparecendo SÓ em nota de
+    **manutenção** (veículo) sem placa — como sempre foi. O que mudou: um
+    fornecedor pode ser marcado **"🚫🚚 Placa NÃO obrigatória"** (aba Padrões),
+    e aí o gestor NÃO vê "sem placa"/campo de preencher e o admin vê o selo
+    neutro **"placa não obrigatória"** (na lista e no detalhe da nota).
+    Migration **0027** adiciona `fornecedores.placa_dispensada` (0/1);
+    `placa_obrigatoria` (o opt-in antigo) virou LEGADO (coluna morta). Regra
+    `placa_ausente = placa vazia && gestor é manutenção && !placa_dispensada`
+    nos 4 pontos (cadastro, `PUT /:id`, `PUT /:id/placa`, override do
+    enviar-lote); `/analisar` só avisa se o gestor SUGERIDO é manutenção e o
+    fornecedor não é dispensado; `/analisar` devolve `fornecedor_placa_dispensada`
+    (pro preview/lote). GET `/api/notas` e `montarNotaDetalhe` devolvem
+    `fornecedor_placa_dispensada` (pro selo neutro do admin).
+    ⚠️ **ERRO INICIAL (corrigido no mesmo dia):** a 1ª versão publicada fez
+    TODA nota sem placa avisar (opt-out global) — virou barulho em fornecedor
+    sem veículo. O Guilherme esclareceu: placa nunca obrigatória; o flag só
+    SERVE PRA ESCONDER o "sem placa". Revertido pro gatilho de manutenção +
+    flag que suprime.
+  - **Item 4 — ver/editar o resumo da nota:** rota `PUT /api/notas/:id/resumo`
+    (trim, ≤500, vazio→null, auditado `resumo_editado` antes/depois, não audita
+    à toa quando não muda). No detalhe da nota, a frase ✨ do cabeçalho virou
+    editável inline (✏️ editar / ＋ escrever / Salvar-Cancelar-Limpar). A fila
+    lê `resumo_ia` ao vivo → dá pra corrigir até já enviado.
+  - **Item 5 — busca global (⌘K / Ctrl+K):** lupa ao lado da marca "AutorizaNF"
+    abre uma paleta (`components/BuscaGlobal.tsx`): **Ir para** (áreas filtradas
+    por papel) + busca AO VIVO (debounce 250ms, guard por reqId) de **Notas**
+    (nº/emitente/chave) e **Fornecedores** (nome/apelido/CNPJ, casa o grupo
+    matriz/filial), reusando os endpoints `busca` já existentes. Teclado ↑↓/
+    Enter/Esc; clique navega pro detalhe.
+  - **Item 6 — resumo PADRÃO do fornecedor:** campo dedicado
+    `fornecedores.resumo_padrao` (migration **0027**, junto do placa_dispensada)
+    — um texto fixo que vira o resumo de TODA nota nova do fornecedor (ex.:
+    METAORA → "checklist mensal"). Pré-preenche `resumo_ia` no cadastro (a IA
+    em background NÃO sobrescreve); fallback na fila (`resumo_ia ?? resumo_padrao`);
+    editável por nota pelo item 4. **Substituiu** o "usar observação como resumo"
+    que o item 3 tinha cogitado (Observações voltou a ser só anotação interna) —
+    decisão de convergência, alinhada com o Guilherme (o campo dedicado é mais
+    claro). Campo "📝 Resumo padrão" na aba Geral do fornecedor.
+  - **Validação:** `tsc` limpo (API+web), **10/10 suítes** (`testa-tokens` novo),
+    build do web limpo (bundle → workers.dev, sem localhost); **e2e local**
+    (wrangler dev + curl): item 3 (queries da política/fila/lote + GET com as
+    colunas novas), item 4 (editar/limpar/401/404/400 + auditoria), item 6
+    (PUT/GET resumo_padrao, POST real de nota → resumo_ia = resumo padrão do
+    fornecedor sem a IA sobrescrever, fallback na fila); e **no navegador**
+    (preview local, sessão injetada pra não digitar senha): lupa + ⌘K + áreas
+    por papel + busca ao vivo (notas E fornecedores) + navegação por clique/
+    Enter, console limpo, e a UI dos toggles do item 3/6 no detalhe do
+    fornecedor. `.env.local` temporário do teste foi apagado e conferido.
+  - **PENDENTE (fora do lote, combinado de tratar à parte):** **regra
+    transversal "IA nunca decide valor sozinha"** (escada regra por rótulo →
+    IA tenta → se sem certeza marca "revisar valor") — mudança no pipeline de
+    EXTRAÇÃO DE VALOR, ainda não feita.
+  - **Teste manual pela UI fica pro Guilherme** (fluxo com PIN, placa exigida
+    em nota nova, resumo padrão do fornecedor aparecendo pro gestor, busca ⌘K).
+- [x] **Conversor XML → DANFE (documento auxiliar)** *(13/07/2026 — NO AR;
+  migration **0028** aplicada em produção, API + Pages publicados, health/DB
+  200 com 7 gestores, site 200 bundle sem localhost)*. Pedido do Guilherme:
+  "gere o Danfe baseado no xml quando eu importar XML". NF-e (modelo 55) só;
+  CT-e/DACTE fica pra depois.
+  ⚠️ **Quirk do deploy:** o `migrar.ps1` aplicou a 0028 mas o exit 255 (stderr
+  do PowerShell) interrompeu ANTES de registrar no `_migrations` — tive que
+  rodar `INSERT OR IGNORE INTO _migrations (nome) VALUES ('0028_nota_danfe.sql')`
+  à mão. Sempre confirmar `SELECT count(*) FROM _migrations WHERE nome='NNNN...'`
+  depois de aplicar; se faltar, registrar à mão (senão a próxima migração
+  tenta re-aplicar e dá "duplicate column").
+  O DANFE é documento AUXILIAR (o legal é o XML autorizado) — o sistema só o
+  RE-DESENHA a partir do XML pra visualização (o XML cru não abre no celular).
+  - **`lib/danfe-dados.ts`** (`montarDanfeNFe`): extrai do XML TODOS os campos
+    do DANFE (emitente completo, destinatário, local de entrega, itens com
+    NCM/CST/CFOP/un/qtd/vUnit/vTotal/desc/ICMS/IPI/infAdProd, totais com
+    PIS/COFINS/II/FCP/ICMS-UF-dest-remet/trib-aprox, transporte). Reusa os
+    helpers do parser-fiscal (agora exportados: texto/objeto/lista/
+    valorParaCentavos). Devolve null pra CT-e (cai no fallback sem DANFE).
+  - **`lib/codigo-barras.ts`** (`code128cPattern`): Code128-C da chave (44
+    dígitos). Tabela oficial + DV; testado com vetores conhecidos + integridade
+    (cada padrão soma 11 módulos; stop 13). ⚠️ Não testado em leitor FÍSICO —
+    pra aprovação interna serve; validar com scanner se precisar.
+  - **`lib/danfe-pdf.ts`** (`gerarPdfDanfe`): desenha no estilo clássico
+    (danfeonline) — fonte serifada Times, canhoto, cabeçalho de 3 colunas com
+    a caixinha "1" entrada/saída + código de barras + chave, cálculo do imposto
+    completo, transportador, tabela de produtos com separadores pontilhados +
+    preenchimento, dados adicionais em 2 colunas (Informações Complementares |
+    Reservado ao Fisco), rodapé "Impresso em". Multipágina. pdf-lib (roda no
+    Worker). Estilo aprovado pelo Guilherme conferindo o PDF de exemplo.
+  - **Fluxo (routes/notas.ts):** `gerarEGuardarDanfe()` (helper) desenha →
+    guarda no R2 (`danfe/{ano}/{id}.pdf`) → grava `notas.danfe_r2_key`
+    (migration **0028**). Roda em BACKGROUND (`waitUntil`) no `POST /notas`
+    quando o arquivo é XML de NF-e (não trava a importação). `GET /:id/danfe`
+    (admin) serve o PDF; `POST /:id/gerar-danfe` (re)gera pras notas XML
+    ANTIGAS (botão), auditado `danfe_gerado`. O DELETE da nota apaga o DANFE
+    do R2 junto.
+  - **Gestor (publico.ts):** a fila devolve `tem_pdf=true` quando há PDF OU
+    DANFE; `GET /:token/arquivo` serve o DANFE quando o documento é XML (mesmas
+    guardas: token ativo + passe pós-PIN). O "📄 Ver a nota" passou a funcionar
+    pra nota que entrou só em XML.
+  - **Admin (DetalheNota):** card Arquivos ganhou "📄 Ver DANFE" (quando existe)
+    + "Ver XML" + "🧾 Gerar DANFE" (nota XML sem DANFE). `caminhoDanfe`/
+    `gerarDanfeNota` no api.ts, `useGerarDanfe` nos hooks.
+  - **Validado:** `tsc` limpo (API+web), **11/11 suítes** (`testa-danfe` nova,
+    89 asserções: extração do XML rico + fixture + Code128), build limpo; e2e
+    local (wrangler dev + curl): cadastro de XML → DANFE gerado em background
+    (`danfe_r2_key` gravado), download admin 200 %PDF, 401 sem sessão, backfill
+    `/gerar-danfe` + auditoria, fila `tem_pdf=true`, `/arquivo` público
+    servindo o DANFE. **PENDENTE:** aplicar a **0028** em produção
+    (`migrar.ps1` ANTES do deploy) + publicar. CT-e/DACTE numa próxima fatia.
+- [x] **Área Lembretes (agenda pessoal privada)** *(14/07/2026 — NO AR;
+  migrations **0031** e **0033**; entregue em 3 fatias)*. Pedido do Guilherme:
+  uma agenda dele, separada do sino. **É PRIVADA por usuário** — toda consulta
+  filtra por `c.get('usuario').id` e ninguém vê o lembrete do outro. Por isso
+  a rota entra no `index.ts` só com `exigirAutenticacao`, **sem**
+  `bloquearLeituraSomente`: até o visualizador gerencia a própria lista.
+  Decisão de design: **NÃO usar a Central de Avisos** (o sino é COMPARTILHADO,
+  sem dono) — o aviso é um badge próprio no menu.
+  - **Fatia 1 — CRUD** (migration **0031**): tabela `lembretes`. Um mesmo
+    registro serve pra tarefa solta ("ligar pro contador") e pra fatura que
+    repete todo mês ("aluguel dia 10"), controlado pelo liga/desliga
+    `repete_mensal` (que troca `data` por `dia_mes`). Mensal usa
+    `pago_referencia` ('AAAA-MM' do último mês pago → volta a cobrar sozinho no
+    mês seguinte); data única usa `concluido`. Tela `/lembretes` + link no menu.
+  - **Fatia 2 — badge/aviso** (sem migration): helper `derivar()` calcula
+    `resolvido` + `chegando` (entrou na janela `dias_antes` antes do dia,
+    inclui atrasados; mensal limita o dia ao último do mês, ex. 31 em fev;
+    lembrete sem prazo nunca "chega"). `GET /api/lembretes/contador` alimenta o
+    badge âmbar no menu (polling 60s; a chave `['lembretes','contador']` é
+    prefixo de `['lembretes']`, então toda mutação revalida o badge).
+  - **Fatia 3 — casar a fatura com a nota REAL** (migration **0033**): o
+    lembrete pode apontar pra um fornecedor e a lista mostra "✅ Nota chegou —
+    NF X · R$ Y" (link pro detalhe) quando a nota dele entrou no mês.
+    **Decisão do Guilherme: só AVISA — nada resolve sozinho** (nota chegou ≠
+    nota paga; marcar pago segue manual). Guardamos o **CNPJ**
+    (`lembretes.fornecedor_cnpj`), não o id do cadastro: é o que a nota carrega
+    em `emitente_cnpj`, sobrevive a merge/recadastro de fornecedor e cai no
+    índice `idx_notas_emitente_cnpj` que já existe. `notasDoMesPorCnpj` busca a
+    nota mais recente de cada CNPJ **numa viagem só** (`db.batch` em blocos de
+    50 — teto de parâmetros do D1 + a regra de ouro de performance), ignora
+    `recusada`, e resolve o mês no **fuso do Brasil**
+    (`strftime('%Y-%m', criada_em, '-3 hours')` — `criada_em` é UTC; sem isso a
+    nota cadastrada às 22h do dia 31 cairia no mês seguinte).
+  - **Validado:** tsc limpo (API+web), 11/11 suítes, `deploy.ps1 -Validar` OK;
+    **e2e local** (wrangler dev + curl): CNPJ pontuado normaliza, CNPJ inválido
+    400, nota recusada e nota do mês passado NÃO contam, os dois casos de fuso
+    (30/06 23h BR fora de julho / 31/07 22h BR dentro), desvincular com `null`.
+    Migrations 0033 (+0032, que estava pendente) aplicadas e **registradas** no
+    remoto, deploy API+Pages, health/DB 200 (8 gestores), `/api/lembretes` 401
+    sem login. **Teste manual pela UI fica pro Guilherme.**
+  - ⚠️ **Banco LOCAL desalinhado (corrigido 14/07):** o `_migrations` local
+    tinha parado na 0017 embora as tabelas até a 0028 já existissem → o
+    `migrar.ps1 -Local` quebrava com "table já existe". Registrei 0018–0028 à
+    mão (`INSERT OR IGNORE INTO _migrations`); o local está em 33/33.
+- [x] **Valor BRUTO x LÍQUIDO na NFS-e** *(14/07/2026 — NO AR; migration
+  **0032**)*. Numa NFS-e o valor dos serviços (BRUTO) pode ser maior que o que
+  a empresa realmente paga (LÍQUIDO), por causa das retenções de ISS/IR/INSS/
+  PIS/COFINS. O que importa pro pagamento e pro aprovador é o LÍQUIDO.
+  - **Regra que vale pra sempre:** `notas.valor` é o CANÔNICO e é o **LÍQUIDO**
+    — é ele que corre na fila a pagar, na guia, no score, no SLA e na tela do
+    gestor. `notas.valor_bruto` (0032) só é preenchido quando é **MAIOR** que o
+    líquido; ou seja **`valor_bruto != NULL` ⟺ há retenção**. NULL = sem
+    retenção / NF-e / CT-e. **O gestor NUNCA vê o bruto** (conferido: a rota
+    pública não expõe o campo) — é conferência do admin.
+  - **Backend** (feito de manhã, publicado só à tarde): a IA extrai bruto e
+    líquido (`ia-extracao.ts`, `valoresBrutoLiquido`), `parser-pdf.ts` e
+    `/analisar` devolvem os dois, `POST /notas` valida (centavos inteiros) e só
+    guarda o bruto se for maior que o líquido.
+  - **Frontend** *(a metade que faltava, feita 14/07 à tarde)*: **Nova nota** —
+    rótulo virou "Valor a pagar — líquido (R$)" + campo "Valor bruto (R$)" com
+    a faixa `FaixaRetencao` mostrando a conta ao vivo; **ImportarLote** repassa
+    `valor_bruto` (sem isso o lote PERDIA a retenção que a IA leu); **detalhe
+    da nota** mostra o líquido em destaque + "Bruto X · retenção Y" embaixo;
+    **editor** (`PUT`) ganhou o campo pra corrigir/limpar.
+  - **Invariante protegida no `PUT /api/notas/:id`** (a rota não conhecia o
+    campo): bruto enviado igual/menor que o líquido → **400** (era descarte
+    silencioso); e se o admin baixa só o LÍQUIDO deixando o bruto antigo sem
+    sentido, o bruto é **zerado** (senão a tela mostrava retenção NEGATIVA), com
+    antes/depois na auditoria.
+  - **Validado:** tsc limpo (API+web), 11/11 suítes, bundle limpo; **e2e local**
+    (wrangler dev + curl): cadastro com retenção grava 100000/92000, bruto igual
+    ao líquido grava NULL, bruto quebrado 400; no PUT os 4 casos (400 explícito,
+    corrigir, limpar, zerar automático ao subir o líquido — com auditoria
+    `105000 → null`); rota pública sem `valor_bruto`. Deploy API+Pages,
+    health/DB 200 (8 gestores), site 200. **Teste manual pela UI fica pro
+    Guilherme** (cadastrar uma NFS-e real com retenção e conferir a conta).
+  - ⚠️ **Quase deu ruim:** a 0032 ficou PENDENTE no D1 remoto o dia todo
+    enquanto o código que a usa já estava escrito. O deploy das 10:58 salvou por
+    cronologia (foi antes do código existir) — se tivesse ido ao ar, TODO
+    cadastro de nota daria 500 (`no such column: valor_bruto`). Reforça a regra:
+    **`migrar.ps1` remoto ANTES do `deploy.ps1`, sempre**, e conferir o
+    `_migrations` depois.
+- [~] **Papel "estoque" (fila compartilhada) — EM ANDAMENTO, ainda NÃO
+  deployado** *(16/07/2026; migrations 0034/0035/0036 aplicadas SÓ no banco
+  LOCAL)*: papel novo `estoque` (Thales/Vinícius etc., login próprio) que só vê
+  a **fila de estoque compartilhada** — todos do estoque veem as mesmas notas.
+  - **Fatia 1 (papel+login, já estava pronta do outro Claude):** papel
+    `estoque` no CHECK de `usuarios` (migration **0034**, recria a tabela);
+    `bloquearEstoque` no `middleware/autenticacao.ts` barra o resto do admin;
+    `/api/estoque` liberada pra estoque+operador+ (`exigirPapel`); login
+    redireciona pra `/estoque` (`Login.tsx`), `RequireAuth` guarda. `ehEstoque`
+    em `lib/usuarios.ts` (API) e `lib/permissoes.ts` (web).
+  - **Fatia 2 (direcionar pro estoque, já estava pronta):** nota "de estoque" é
+    **bloqueada** de ir pro gestor (enviar-whatsapp e enviar-lote) — fica
+    `recebida` até o estoque decidir.
+  - **Fatia 3 (tela + ações, FEITA nesta sessão):** `routes/estoque.ts` ganhou
+    `POST /:id/autorizar` (estoque é o **aprovador FINAL** → vira `autorizada`,
+    segue pro financeiro; NÃO grava respondida_em/ressalva, mesma lição do
+    autorizar-admin — senão bagunça SLA/score), `POST /:id/recusar` {motivo≥3},
+    `POST /:id/codigo` (ação **separada** da decisão — grava `codigos_itens`,
+    mesma validação do gestor) e `GET /:id/arquivo` (serve PDF/DANFE só de nota
+    de estoque; XML cai no DANFE). Tela `pages/AreaEstoque.tsx` (mobile-first,
+    fora do Layout admin): fila, ver documento, itens, campo de código 📦
+    quando pede, Autorizar/Recusar. Todas as transições atômicas (409 se já
+    respondida).
+  - **Fatia 4 (sininho, FEITA):** cada ação do estoque cria aviso
+    `estoque_acao` (novo TipoAviso) pro admin — "autorizou/recusou/conferiu com
+    código". Precisou da migration **0035** (recria `avisos` pro CHECK aceitar
+    o tipo novo — senão `criarAviso` engolia o erro em silêncio).
+  - **Rota vs código separados (FEITO nesta sessão, pedido do Guilherme —
+    migration 0036):** ANTES a flag `estoque` fazia DUAS coisas (roteava pro
+    estoque E pedia código), o que impedia uma nota de GESTOR de pedir código.
+    Agora `notas/fornecedores.rota_estoque` (0/1) decide a **ROTA** (fila do
+    estoque) e `estoque` fica SÓ como "pede código" (vale pra gestor OU
+    estoque). O **"aprovador padrão" do fornecedor** ganhou a opção **"📦
+    Estoque (fila compartilhada)"** no seletor (FornecedorDetalhe aba Padrões E
+    a lista de Fornecedores, valor sentinela `__estoque__`) — escolher isso liga
+    `rota_estoque=1` e zera o destinatário de gestor (exclusivos). `/analisar`
+    devolve `fornecedor_rota_estoque` → preview da Nova nota e do lote mostram
+    "📦 Vai pra fila do Estoque". Isso conserta a regressão da Fatia 2 (nota só
+    com 📦 agora volta a poder ir pro gestor).
+  - **Validado (LOCAL):** tsc limpo (API+web), 11/11 suítes, build sem
+    localhost; e2e por curl: estoque barrado de `/api/notas` (403), fila só com
+    as notas roteadas, 3 ações (código por item/geral, recusar, autorizar) +
+    409 em reautorizar + aviso no sininho conferido no banco; roteamento por
+    `rota_estoque` (fornecedor E override por nota) na fila E no bloqueio do
+    gestor, nota "só código" volta a passar pro gestor.
+  - **NO AR (16/07/2026):** as migrations 0034/0035/0036 JÁ estavam aplicadas
+    em produção (confirmado no `_migrations`); deploy API+Pages feito, health/DB
+    200 (8 gestores). **Teste manual pela UI fica pro Guilherme** (criar login
+    do estoque em Configurações→Usuários, marcar um fornecedor como aprovador
+    "📦 Estoque", lançar nota dele e ver cair na fila `/estoque`).
+  - **Resumo compacto/expansível na tela do estoque** *(16/07/2026, no ar; SÓ
+    frontend, `AreaEstoque.tsx`, sem migration)* — pedido do Guilherme (cada
+    nota aparecia grande demais): fila enxuta = cada nota FECHADA vira um card
+    compacto (bolinha 📦 quando pede código / 📄 senão + emitente + "X peças"
+    quando >1 + etiqueta "📦 código pendente/registrado" + valor + "Abrir ›").
+    Clicar EXPANDE no mesmo tamanho de antes com tudo (resumo IA, dados,
+    placas, itens, ver documento, campos de código POR PEÇA, Autorizar/Recusar,
+    observação opcional) + barra "Recolher ⌃" pra fechar. O código por peça já
+    funcionava (SecaoCodigo). tsc limpo, deploy.ps1 (11 suítes).
+- [x] **Página permanente do aprovador (/p/:token) + modo "aviso" no envio**
+  *(16/07/2026 — NO AR; SEM migration; feito com 3 forks paralelos + parte
+  local)*: cada aprovador (menos gestores de manutenção, que ficam no fluxo
+  atual — o Guilherme quer algo diferente pra eles depois) ganhou uma "aba"
+  própria estilo área do estoque, num link FIXO.
+  - **Token permanente DERIVADO, sem banco:** `tokenPaginaAprovador(gestorId,
+    TOKEN_SECRET)` em `lib/tokens.ts` = HMAC hex 64 do id do gestor — o link
+    `/p/<token>` é sempre o mesmo e é reconstruível a qualquer momento.
+    Resolver = comparar contra todos os gestores ativos (poucos). ⚠️ Revogação
+    individual não existe (precisaria de nonce por gestor); trocar o
+    TOKEN_SECRET troca todos.
+  - **`routes/aprovador.ts` (público, rate limit 30/min):** GET /:token
+    (precisa_pin), POST /:token/fila {pin} (PIN com bloqueio persistido, chave
+    `pin:<gestorId>` COMPARTILHADA com o magic link; lista `recebida` +
+    `enviada_gestor` do gestor, EXCLUINDO rota de estoque; devolve
+    `acesso_arquivos` — passe importado de `./publico`, agora exportado),
+    POST /:token/responder (atômico, motivo ≥10, ressalva opcional,
+    `codigos_lista` livre, auditoria com `origem:'pagina_aprovador'`, grava
+    respondida_em — é o gestor decidindo; nota `recebida` respondida aqui fica
+    fora do SLA por não ter token), GET /:token/arquivo (passe pós-PIN,
+    PDF→DANFE→XML).
+  - **Modo 'aviso' no enviar-lote:** corpo aceita `modo:'link'|'aviso'`. TUDO
+    da mecânica fica igual (status, token novo, eventos, lotes — SLA
+    preservado, magic link segue de fallback); só a MENSAGEM muda: aviso =
+    "você tem N notas novas" + link /p/ permanente
+    (`montarMensagemAviso`/`montarLinkWhatsAppAviso` em notificacao.ts).
+    Manutenção e destino de delegação SEMPRE recebem a mensagem normal.
+    `enviados[]` ganhou `modo_aviso`; evento link_enviado ganha `modo:'aviso'`.
+  - **Frontend:** `PaginaAprovador.tsx` (rota `/p/:token`, pública, lazy) —
+    PIN simples (input numérico grande) → fila compacta expansível igual à
+    AreaEstoque, com autorizar (obs opcional = ressalva + códigos livres
+    quando pede_estoque)/recusar/ver documento. `ModalConfirmarEnvio` ganhou a
+    escolha "📤 Link de autorização" vs "🔔 Só avisar (página do aprovador)";
+    ModalResultado marca "· 🔔 aviso" por gestor.
+  - **Validado:** tsc limpo (API+web), 11/11 suítes, deploy.ps1 completo,
+    smoke em produção (token inválido → 404). **Teste manual pela UI fica pro
+    Guilherme** (enviar um lote no modo aviso pra um aprovador avulso com PIN
+    e abrir a página /p/ pelo WhatsApp).
+  - **Ideias pendentes:** página diferente pros gestores de manutenção (a
+    definir com o Guilherme).
+- [x] **Botão "copiar link da página" no card do aprovador** *(17/07/2026 —
+  NO AR; SEM migration)*: em Configurações → Outros aprovadores, cada card
+  ativo ganhou a caixinha "Página do aprovador" com **"🔗 Copiar link da
+  página"** — copia o link permanente `/p/…` pro clipboard (fallback
+  `execCommand` pra navegador sem clipboard API).
+  - **Rota admin `GET /api/gestores/:id/link-pagina`** (`routes/gestores.ts`):
+    deriva o token com `tokenPaginaAprovador` + `normalizarBaseUrl` (mesma
+    trava do "link sempre válido"); **400** pra gestor de manutenção (segue no
+    magic link) e pra aprovador **inativo** (a página dele nem resolve — o
+    /p/ só compara contra gestores ativos); 404 inexistente.
+  - Validado: `deploy.ps1` completo (tsc + 11/11 suítes + bundle limpo);
+    e2e local (wrangler dev + curl): link do avulso resolve na rota pública
+    `/api/aprovador/<token>` (200), manutenção 400, inativo 400 e volta ao
+    reativar, inexistente 404, sem sessão 401; smoke em produção (rota nova
+    401 sem sessão). **Teste manual pela UI fica pro Guilherme** (clicar
+    copiar e abrir o link no celular).
+- [ ] **Depois:** repositório GitHub + CI/CD (ainda não criado — só git
+  local).
 
 ---
 

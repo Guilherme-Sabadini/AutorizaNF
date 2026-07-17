@@ -1,0 +1,6 @@
+# Artefato de inspeção do testa-guia. O script agora grava na pasta temporária
+# do sistema; isto é só um cinto de segurança caso rode uma versão antiga.
+guia-exemplo.pdf
+
+# Estado local do wrangler dev
+.wrangler/

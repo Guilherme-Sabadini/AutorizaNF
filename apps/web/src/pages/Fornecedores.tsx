@@ -1,23 +1,38 @@
 // Fornecedores (Etapa 5): o "histórico" que liga cada CNPJ ao destinatário
 // padrão. Preenche sozinho ao salvar notas (aprende pelo CNPJ) e é editável
 // aqui — trocar o destinatário, adicionar ou remover.
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import SelectBonito from '../components/SelectBonito'
+import { Link } from 'react-router-dom'
+import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import {
   ApiError,
   excluirFornecedor,
-  listarFornecedores,
-  listarGestores,
+  fundirFornecedores,
+  listarFornecedoresPagina,
   salvarFornecedor,
   type FaixaScore,
   type Fornecedor,
   type Gestor,
+  type Paginacao,
   type ScoreFornecedor,
   type TipoPix,
 } from '../lib/api'
 import { cnpj as formatarCnpj } from '../lib/formato'
+import { chaves, useFornecedoresPagina, useGestores } from '../hooks/queries'
 import { useTelas } from '../stores/telas'
+import { useSessao } from '../stores/sessao'
+import { ehSomenteLeitura } from '../lib/permissoes'
 import { useTitulo } from '../lib/titulo'
+import NomeCompleto from '../components/NomeCompleto'
+import Paginador from '../components/Paginador'
+
+const POR_PAGINA = 50
+
+// Valor sentinela do seletor de destinatário pra "aprovador padrão = Estoque"
+// (0036): a nota vai pra fila do estoque em vez do gestor regional.
+const ROTA_ESTOQUE = '__estoque__'
 
 // "12.345.678/0001-95" -> "12345678000195" (aceita o CNPJ alfanumérico novo)
 function limparCnpjDigitado(texto: string): string {
@@ -86,24 +101,21 @@ function FormPagamento({
     <div className="mt-3 rounded-2xl bg-gray-50 p-4">
       <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">
         💳 Dados de pagamento{' '}
-        <span className="font-normal normal-case text-gray-400">
+        <span className="font-normal normal-case text-gray-500">
           (usados na Guia de Pagamento — tudo opcional)
         </span>
       </p>
       <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <select
-          value={pixTipo}
-          onChange={(e) => setPixTipo(e.target.value as TipoPix | '')}
-          className="campo"
-          aria-label="Tipo da chave Pix"
-        >
-          <option value="">Pix — tipo da chave…</option>
-          {TIPOS_PIX.map((t) => (
-            <option key={t.valor} value={t.valor}>
-              Pix · {t.label}
-            </option>
-          ))}
-        </select>
+        <SelectBonito
+          rotulo="Tipo da chave Pix"
+          valor={pixTipo}
+          aoMudar={(v) => setPixTipo(v as TipoPix | '')}
+          classeGatilho="w-full"
+          opcoes={[
+            { valor: '', label: 'Pix — tipo da chave…' },
+            ...TIPOS_PIX.map((t) => ({ valor: t.valor, label: `Pix · ${t.label}` })),
+          ]}
+        />
         <input
           type="text"
           value={pixChave}
@@ -134,16 +146,17 @@ function FormPagamento({
             className="campo"
           />
         </div>
-        <select
-          value={bancoTipoConta}
-          onChange={(e) => setBancoTipoConta(e.target.value)}
-          className="campo"
-          aria-label="Tipo da conta"
-        >
-          <option value="">Tipo da conta…</option>
-          <option value="corrente">Corrente</option>
-          <option value="poupanca">Poupança</option>
-        </select>
+        <SelectBonito
+          rotulo="Tipo da conta"
+          valor={bancoTipoConta}
+          aoMudar={setBancoTipoConta}
+          classeGatilho="w-full"
+          opcoes={[
+            { valor: '', label: 'Tipo da conta…' },
+            { valor: 'corrente', label: 'Corrente' },
+            { valor: 'poupanca', label: 'Poupança' },
+          ]}
+        />
         <input
           type="text"
           value={favorecidoNome}
@@ -175,6 +188,167 @@ function rotuloDestinatario(g: Gestor): string {
   return `${g.nome} (aprovador)`
 }
 
+// Fusão de duplicados (Fase 1): comparação lado a lado + escolha do vencedor.
+// Regras no servidor: só mesmo CNPJ (grafia diferente) ou mesma raiz
+// (matriz/filial); notas SÓ mudam de CNPJ quando é o MESMO CNPJ (Opção A).
+function ModalFundir({
+  a,
+  b,
+  onFechar,
+  onFundido,
+}: {
+  a: Fornecedor
+  b: Fornecedor
+  onFechar: () => void
+  onFundido: (vencedor: Fornecedor, perdedorId: string) => void
+}) {
+  const [vencedorId, setVencedorId] = useState(a.id)
+  const [confirmando, setConfirmando] = useState(false)
+  const [fundindo, setFundindo] = useState(false)
+
+  const linhas: { campo: string; va: string | null; vb: string | null }[] = [
+    { campo: 'Nome', va: a.nome, vb: b.nome },
+    { campo: 'Apelido', va: a.apelido, vb: b.apelido },
+    { campo: 'CNPJ', va: formatarCnpj(a.cnpj), vb: formatarCnpj(b.cnpj) },
+    { campo: 'Destinatário', va: a.destinatario_nome, vb: b.destinatario_nome },
+    {
+      campo: 'Pagamento',
+      va: (a.pix_tipo && a.pix_chave) || a.banco_conta ? 'cadastrado' : null,
+      vb: (b.pix_tipo && b.pix_chave) || b.banco_conta ? 'cadastrado' : null,
+    },
+    { campo: 'Categoria padrão', va: a.categoria_padrao, vb: b.categoria_padrao },
+    {
+      campo: 'Prazo de pagamento',
+      va: a.prazo_pagamento_dias !== null ? `${a.prazo_pagamento_dias} dias` : null,
+      vb: b.prazo_pagamento_dias !== null ? `${b.prazo_pagamento_dias} dias` : null,
+    },
+    { campo: 'Estado', va: a.estado, vb: b.estado },
+  ]
+
+  const mesmaRaiz = a.cnpj_raiz === b.cnpj_raiz
+  const perdedor = vencedorId === a.id ? b : a
+
+  async function fundir() {
+    setFundindo(true)
+    try {
+      const salvo = await fundirFornecedores(vencedorId, perdedor.id)
+      onFundido(salvo, perdedor.id)
+      toast.success('Cadastros fundidos — tudo registrado na auditoria.')
+    } catch (e) {
+      toast.error((e as Error).message)
+      setFundindo(false)
+      setConfirmando(false)
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4">
+      <div className="max-h-[90vh] w-full max-w-xl animate-sheet-in overflow-y-auto card p-6 shadow-2xl">
+        <h2 className="text-lg font-semibold tracking-tight text-gray-900">
+          🔗 Fundir cadastros duplicados
+        </h2>
+        <p className="mt-1 text-sm text-gray-500">
+          Escolha qual cadastro FICA (vencedor). Ele herda os dados que não tem; o outro é
+          apagado. Tudo vai pra trilha de auditoria.
+        </p>
+
+        {!mesmaRaiz && (
+          <div className="mt-3 rounded-2xl border border-red-100 bg-red-50 p-3 text-sm text-red-700">
+            Estes dois CNPJs não são do mesmo grupo (raiz diferente) — a fusão será
+            recusada pelo servidor.
+          </div>
+        )}
+
+        {/* Escolha do vencedor */}
+        <div className="mt-4 grid grid-cols-2 gap-2">
+          {[a, b].map((f) => (
+            <label
+              key={f.id}
+              className={`flex cursor-pointer flex-col gap-1 rounded-2xl border-2 p-3 text-sm transition-colors ${
+                vencedorId === f.id ? 'border-blue-400 bg-blue-50' : 'border-gray-200 bg-white'
+              }`}
+            >
+              <span className="flex items-center gap-2">
+                <input
+                  type="radio"
+                  name="vencedor"
+                  checked={vencedorId === f.id}
+                  onChange={() => setVencedorId(f.id)}
+                  className="h-4 w-4 accent-blue-600"
+                />
+                <span className="font-medium text-gray-900">
+                  {vencedorId === f.id ? 'FICA' : 'sai'}
+                </span>
+              </span>
+              <span className="truncate text-gray-800">{f.apelido ?? f.nome ?? '(sem nome)'}</span>
+              <span className="font-mono text-xs text-gray-500">{formatarCnpj(f.cnpj)}</span>
+            </label>
+          ))}
+        </div>
+
+        {/* Comparação lado a lado */}
+        <div className="mt-4 overflow-hidden rounded-2xl border border-gray-200">
+          <div className="grid grid-cols-[minmax(0,130px)_1fr_1fr] bg-gray-50 text-xs font-semibold uppercase tracking-wide text-gray-500">
+            <div className="px-3 py-2">Campo</div>
+            <div className="px-3 py-2">{vencedorId === a.id ? '✓ Fica' : 'Sai'}</div>
+            <div className="px-3 py-2">{vencedorId === b.id ? '✓ Fica' : 'Sai'}</div>
+          </div>
+          {linhas.map((l, i) => {
+            const difere = (l.va ?? '') !== (l.vb ?? '') && l.va !== null && l.vb !== null
+            return (
+              <div
+                key={i}
+                className={`grid grid-cols-[minmax(0,130px)_1fr_1fr] border-t border-gray-100 text-sm ${
+                  difere ? 'bg-amber-50' : ''
+                }`}
+              >
+                <div className="px-3 py-2 text-gray-500">{l.campo}</div>
+                <div className="truncate px-3 py-2 text-gray-800">{l.va ?? '—'}</div>
+                <div className="truncate px-3 py-2 text-gray-800">{l.vb ?? '—'}</div>
+              </div>
+            )
+          })}
+        </div>
+
+        <p className="mt-3 text-xs text-gray-500">
+          {a.cnpj === b.cnpj || a.cnpj.replace(/\D/g, '') === b.cnpj.replace(/\D/g, '')
+            ? 'Mesmo CNPJ com grafia diferente: as notas do lado que sai passam pra grafia do vencedor.'
+            : 'Matriz/filial: as notas NÃO mudam de CNPJ (dado fiscal do documento) — só o cadastro é unificado.'}
+        </p>
+
+        <div className="mt-5 flex gap-2">
+          <button
+            type="button"
+            onClick={onFechar}
+            disabled={fundindo}
+            className="flex-1 rounded-full px-4 py-2.5 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-100"
+          >
+            Cancelar
+          </button>
+          {confirmando ? (
+            <button
+              type="button"
+              onClick={fundir}
+              disabled={fundindo}
+              className="flex-1 rounded-full bg-red-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-red-700 disabled:opacity-50"
+            >
+              {fundindo ? 'Fundindo…' : `Confirmar: apagar "${perdedor.apelido ?? perdedor.nome ?? formatarCnpj(perdedor.cnpj)}"`}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirmando(true)}
+              className="btn-primary flex-1"
+            >
+              🔗 Fundir cadastros
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
 const FAIXA_COR: Record<FaixaScore, string> = {
   confiavel: 'bg-green-100 text-green-700',
   atencao: 'bg-amber-100 text-amber-700',
@@ -200,7 +374,7 @@ function ChipScore({
   if (!score) {
     return (
       <span
-        className="shrink-0 rounded-full bg-gray-100 px-2 py-0.5 text-[11px] font-medium text-gray-400"
+        className="shrink-0 rounded-full bg-gray-100 px-2 py-0.5 text-[11px] font-medium text-gray-500"
         title="Menos de 3 notas decididas — ainda sem histórico pra calcular o score"
       >
         sem histórico
@@ -240,13 +414,13 @@ function BreakdownScore({ score }: { score: ScoreFornecedor }) {
             <span className="text-gray-600">
               {l.rotulo}: <span className="font-medium text-gray-800">{l.valor}</span>
             </span>
-            <span className={l.penal > 0 ? 'font-medium text-red-600' : 'text-gray-400'}>
+            <span className={l.penal > 0 ? 'font-medium text-red-600' : 'text-gray-500'}>
               {l.penal > 0 ? `−${l.penal} pts` : '—'}
             </span>
           </div>
         ))}
       </div>
-      <p className="mt-3 text-xs text-gray-400">
+      <p className="mt-3 text-xs text-gray-500">
         Começa em 100 e desconta por recusas, ressalvas, cobranças repetidas de
         algo já recusado e valores muito fora do padrão do fornecedor.
       </p>
@@ -256,16 +430,18 @@ function BreakdownScore({ score }: { score: ScoreFornecedor }) {
 
 export default function Fornecedores() {
   useTitulo('Fornecedores · AutorizaNF')
+  const qc = useQueryClient()
+  const somenteLeitura = ehSomenteLeitura(useSessao((s) => s.usuario?.papel ?? null))
 
-  const [fornecedores, setFornecedores] = useState<Fornecedor[]>([])
-  const [gestores, setGestores] = useState<Gestor[]>([])
-  const [carregando, setCarregando] = useState(true)
-  const [erro, setErro] = useState<string | null>(null)
   const [salvandoId, setSalvandoId] = useState<string | null>(null)
   // fornecedor com o detalhamento do score aberto
   const [expandidoId, setExpandidoId] = useState<string | null>(null)
   // fornecedor com o formulário de pagamento aberto (Etapa 2)
   const [pagamentoAbertoId, setPagamentoAbertoId] = useState<string | null>(null)
+  // modo "fundir duplicados" (Fase 1): seleciona 2 e compara lado a lado
+  const [modoFusao, setModoFusao] = useState(false)
+  const [selecaoFusao, setSelecaoFusao] = useState<string[]>([])
+  const [modalFusao, setModalFusao] = useState(false)
 
   // formulário de novo fornecedor
   const [novoCnpj, setNovoCnpj] = useState('')
@@ -279,12 +455,70 @@ export default function Fornecedores() {
     nome: string | null
   } | null>(null)
 
-  // busca por nome/CNPJ — casa o GRUPO inteiro (digitar "thermodalla" mostra
-  // a matriz e as filiais juntas). Persistente entre telas (Etapa 6.1).
+  // busca por nome/CNPJ (server-side, casa o GRUPO inteiro) + página, ambos
+  // persistentes entre telas (Etapa 6.1 / Fase 1). Debounce pra não bater no
+  // servidor a cada tecla.
   const busca = useTelas((s) => s.fornecedoresBusca)
   const setBusca = useTelas((s) => s.setFornecedoresBusca)
+  const pagina = useTelas((s) => s.fornecedoresPagina)
+  const setPagina = useTelas((s) => s.setFornecedoresPagina)
+  const [buscaDebounced, setBuscaDebounced] = useState(busca.trim())
+  useEffect(() => {
+    const t = setTimeout(() => setBuscaDebounced(busca.trim()), 400)
+    return () => clearTimeout(t)
+  }, [busca])
 
-  // Agrupamento por raiz de CNPJ (Etapa 1.2): filiais aparecem aninhadas
+  const params = useMemo(
+    () => ({ pagina, por_pagina: POR_PAGINA, busca: buscaDebounced || undefined }),
+    [pagina, buscaDebounced],
+  )
+  const { data, isLoading, isError, error } = useFornecedoresPagina(params)
+  const fornecedores = useMemo(() => data?.fornecedores ?? [], [data])
+  const paginacao = data?.paginacao ?? null
+  const { data: gestores = [] } = useGestores()
+  const erro = isError ? (error as Error).message : null
+
+  // Página fora do range (busca reduziu o total de grupos) → última válida
+  useEffect(() => {
+    if (paginacao && pagina > paginacao.total_paginas) setPagina(paginacao.total_paginas)
+  }, [paginacao, pagina, setPagina])
+
+  // Prefetch da próxima página em background — avançar parece instantâneo
+  useEffect(() => {
+    if (!paginacao || pagina >= paginacao.total_paginas) return
+    const prox = { ...params, pagina: pagina + 1 }
+    void qc.prefetchQuery({
+      queryKey: chaves.fornecedores(prox),
+      queryFn: () => listarFornecedoresPagina(prox),
+    })
+  }, [qc, params, pagina, paginacao])
+
+  // Atualiza uma linha em TODAS as páginas em cache (troca de destinatário,
+  // estoque, pagamento) — instantâneo, sem ir ao servidor de novo.
+  const atualizarNoCache = useCallback(
+    (novo: Fornecedor) => {
+      qc.setQueriesData<{ fornecedores: Fornecedor[]; paginacao: Paginacao }>(
+        { queryKey: chaves.fornecedoresTodos },
+        (dados) =>
+          dados
+            ? {
+                ...dados,
+                fornecedores: dados.fornecedores.map((x) => (x.id === novo.id ? novo : x)),
+              }
+            : dados,
+      )
+    },
+    [qc],
+  )
+
+  // Add/remove/fusão mudam a estrutura da lista → revalida (com placeholderData
+  // a troca não pisca).
+  const invalidar = useCallback(() => {
+    void qc.invalidateQueries({ queryKey: chaves.fornecedoresTodos })
+  }, [qc])
+
+  // Agrupamento por raiz de CNPJ (Etapa 1.2): o backend já traz as unidades de
+  // cada grupo juntas e em ordem; aqui só aninhamos matriz/filiais da página.
   const grupos = useMemo(() => {
     const mapa = new Map<string, Fornecedor[]>()
     for (const f of fornecedores) {
@@ -293,68 +527,37 @@ export default function Fornecedores() {
       lista.push(f)
       mapa.set(raiz, lista)
     }
-    let resultado = [...mapa.entries()].map(([raiz, unidades]) => ({
+    return [...mapa.entries()].map(([raiz, unidades]) => ({
       raiz,
       unidades,
-      // nome do grupo: o primeiro com nome preenchido
       nome: unidades.find((u) => u.nome)?.nome ?? null,
     }))
-    const termo = busca.trim().toLowerCase()
-    if (termo) {
-      const termoCnpj = limparCnpjDigitado(busca).toLowerCase()
-      resultado = resultado.filter((g) =>
-        g.unidades.some(
-          (u) =>
-            (u.nome ?? '').toLowerCase().includes(termo) ||
-            (termoCnpj.length >= 3 && u.cnpj.toLowerCase().includes(termoCnpj)),
-        ),
-      )
-    }
-    return resultado
-  }, [fornecedores, busca])
+  }, [fornecedores])
 
-  // Dica de filial ao digitar o CNPJ novo: raiz já conhecida = mesmo grupo
-  const filialDoNovo = useMemo(() => {
-    const limpo = limparCnpjDigitado(novoCnpj)
-    if (limpo.length < 8) return null
-    const raiz = limpo.slice(0, 8)
-    const jaCompleto = fornecedores.some((f) => f.cnpj === limpo)
-    if (jaCompleto) return null // é conflito, não filial — o salvar avisa
-    const irmao = fornecedores.find((f) => (f.cnpj_raiz ?? f.cnpj.slice(0, 8)) === raiz)
-    return irmao ?? null
-  }, [novoCnpj, fornecedores])
-
-  async function carregar() {
-    setCarregando(true)
-    try {
-      const [f, g] = await Promise.all([listarFornecedores(), listarGestores()])
-      setFornecedores(f)
-      setGestores(g)
-      setErro(null)
-    } catch (e) {
-      setErro((e as Error).message)
-    } finally {
-      setCarregando(false)
-    }
-  }
-
-  useEffect(() => {
-    void carregar()
-  }, [])
-
-  async function trocarDestinatario(f: Fornecedor, destinatarioId: string) {
-    setSalvandoId(f.id)
+  // Fluidez: atualização OTIMISTA — o select mostra o valor novo na hora; se o
+  // servidor recusar, volta como estava (rollback) e o toast avisa. O valor
+  // ROTA_ESTOQUE liga a rota da fila do estoque (aprovador padrão = Estoque).
+  async function trocarDestinatario(f: Fornecedor, valor: string) {
+    const paraEstoque = valor === ROTA_ESTOQUE
+    const destinatarioId = paraEstoque ? '' : valor
+    const g = gestores.find((x) => x.id === destinatarioId) ?? null
+    atualizarNoCache({
+      ...f,
+      rota_estoque: paraEstoque ? 1 : 0,
+      destinatario_id: destinatarioId || null,
+      destinatario_nome: g?.nome ?? null,
+      destinatario_tipo: g?.tipo ?? null,
+    })
     try {
       const salvo = await salvarFornecedor({
         cnpj: f.cnpj,
-        destinatario_id: destinatarioId || null,
+        rota_estoque: paraEstoque,
+        destinatario_id: paraEstoque ? null : destinatarioId || null,
       })
-      setFornecedores((lista) => lista.map((x) => (x.id === f.id ? salvo : x)))
-      toast.success('Fornecedor atualizado.')
+      atualizarNoCache(salvo)
     } catch (e) {
+      atualizarNoCache(f) // rollback
       toast.error((e as Error).message)
-    } finally {
-      setSalvandoId(null)
     }
   }
 
@@ -362,7 +565,7 @@ export default function Fornecedores() {
     setSalvandoId(f.id)
     try {
       await excluirFornecedor(f.id)
-      setFornecedores((lista) => lista.filter((x) => x.id !== f.id))
+      invalidar()
       toast.success('Fornecedor removido.')
     } catch (e) {
       toast.error((e as Error).message)
@@ -372,25 +575,24 @@ export default function Fornecedores() {
   }
 
   // Flag de estoque (Etapa 5): TODAS as notas deste fornecedor pedem código
-  // de estoque na aprovação do gestor
+  // de estoque na aprovação do gestor. Otimista: o botão vira na hora.
   async function alternarEstoque(f: Fornecedor) {
-    setSalvandoId(f.id)
+    atualizarNoCache({ ...f, estoque: f.estoque === 1 ? 0 : 1 })
     try {
       const salvo = await salvarFornecedor({
         cnpj: f.cnpj,
         destinatario_id: f.destinatario_id,
         estoque: f.estoque !== 1,
       })
-      setFornecedores((lista) => lista.map((x) => (x.id === f.id ? salvo : x)))
+      atualizarNoCache(salvo)
       toast.success(
         f.estoque === 1
           ? `${f.nome ?? 'Fornecedor'}: notas não pedem mais códigos de estoque.`
           : `${f.nome ?? 'Fornecedor'}: TODAS as notas vão pedir códigos de estoque.`,
       )
     } catch (e) {
+      atualizarNoCache(f) // rollback
       toast.error((e as Error).message)
-    } finally {
-      setSalvandoId(null)
     }
   }
 
@@ -415,7 +617,7 @@ export default function Fornecedores() {
       setNovoNome('')
       setNovoDestinatario('')
       toast.success('Fornecedor cadastrado.')
-      await carregar()
+      invalidar()
     } catch (e) {
       if (e instanceof ApiError && e.fornecedor_existente) {
         setConflitoNovo(e.fornecedor_existente)
@@ -427,7 +629,7 @@ export default function Fornecedores() {
   }
 
   return (
-    <div className="mx-auto max-w-3xl space-y-6">
+    <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight text-gray-900">
           Fornecedores
@@ -438,7 +640,8 @@ export default function Fornecedores() {
         </p>
       </div>
 
-      {/* Adicionar fornecedor */}
+      {/* Adicionar fornecedor (escrita — escondido pro visualizador) */}
+      {!somenteLeitura && (
       <form onSubmit={adicionar} className="card p-6">
         <h2 className="text-sm font-semibold text-gray-900">Adicionar fornecedor</h2>
         <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -455,7 +658,7 @@ export default function Fornecedores() {
           </div>
           <div>
             <label className="mb-1.5 block text-sm font-medium text-gray-700">
-              Nome <span className="font-normal text-gray-400">(opcional)</span>
+              Nome <span className="font-normal text-gray-500">(opcional)</span>
             </label>
             <input
               type="text"
@@ -469,28 +672,18 @@ export default function Fornecedores() {
             <label className="mb-1.5 block text-sm font-medium text-gray-700">
               Destinatário
             </label>
-            <select
-              value={novoDestinatario}
-              onChange={(e) => setNovoDestinatario(e.target.value)}
-              className="campo"
-            >
-              <option value="">Sem destinatário definido</option>
-              {gestores.map((g) => (
-                <option key={g.id} value={g.id}>
-                  {rotuloDestinatario(g)}
-                </option>
-              ))}
-            </select>
+            <SelectBonito
+              rotulo="Destinatário"
+              valor={novoDestinatario}
+              aoMudar={setNovoDestinatario}
+              classeGatilho="w-full"
+              opcoes={[
+                { valor: '', label: 'Sem destinatário definido' },
+                ...gestores.map((g) => ({ valor: g.id, label: rotuloDestinatario(g) })),
+              ]}
+            />
           </div>
         </div>
-        {filialDoNovo && (
-          <div className="mt-4 rounded-2xl border border-blue-100 bg-blue-50 p-4 text-sm text-blue-800">
-            🏢 Possível filial de{' '}
-            <strong>{filialDoNovo.nome ?? formatarCnpj(filialDoNovo.cnpj)}</strong> — a
-            raiz do CNPJ é a mesma. Ao adicionar, as unidades aparecem agrupadas na
-            lista.
-          </div>
-        )}
 
         {conflitoNovo && (
           <div className="mt-4 rounded-2xl border border-red-100 bg-red-50 p-4 text-sm text-red-700">
@@ -515,17 +708,54 @@ export default function Fornecedores() {
           </button>
         </div>
       </form>
+      )}
 
       {/* Busca — casa o grupo inteiro (nome de qualquer unidade ou CNPJ) */}
       {fornecedores.length > 0 && (
-        <input
-          type="search"
-          value={busca}
-          onChange={(e) => setBusca(e.target.value)}
-          placeholder="Buscar por nome ou CNPJ…"
-          className="campo"
-          aria-label="Buscar fornecedor"
-        />
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="search"
+            value={busca}
+            onChange={(e) => setBusca(e.target.value)}
+            placeholder="Buscar por nome ou CNPJ…"
+            className="campo flex-1"
+            aria-label="Buscar fornecedor"
+          />
+          {!somenteLeitura && (
+            <button
+              type="button"
+              onClick={() => {
+                setModoFusao((v) => !v)
+                setSelecaoFusao([])
+              }}
+              className={`shrink-0 rounded-full px-4 py-2.5 text-sm font-medium transition-colors ${
+                modoFusao
+                  ? 'bg-blue-600 text-white'
+                  : 'border border-gray-200 bg-white text-gray-700 hover:bg-gray-50'
+              }`}
+              title="Escolha 2 cadastros duplicados (mesmo CNPJ ou mesmo grupo) pra fundir num só"
+            >
+              🔗 {modoFusao ? 'Cancelar fusão' : 'Fundir duplicados'}
+            </button>
+          )}
+        </div>
+      )}
+
+      {modoFusao && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-blue-100 bg-blue-50 p-4 text-sm text-blue-800">
+          <p>
+            Marque <strong>2 cadastros do mesmo grupo</strong> pra comparar e fundir
+            ({selecaoFusao.length}/2 selecionado{selecaoFusao.length === 1 ? '' : 's'}).
+          </p>
+          <button
+            type="button"
+            onClick={() => setModalFusao(true)}
+            disabled={selecaoFusao.length !== 2}
+            className="btn-primary px-5 disabled:opacity-50"
+          >
+            ⚖️ Comparar e fundir
+          </button>
+        </div>
       )}
 
       {erro && (
@@ -535,7 +765,7 @@ export default function Fornecedores() {
       )}
 
       {/* Lista */}
-      {carregando ? (
+      {isLoading ? (
         <div className="card p-6">
           <div className="skeleton h-5 w-40" />
           <div className="mt-4 space-y-3">
@@ -546,18 +776,32 @@ export default function Fornecedores() {
       ) : fornecedores.length === 0 ? (
         <div className="card p-10 text-center">
           <p className="text-sm text-gray-500">
-            Nenhum fornecedor no histórico ainda. Eles aparecem aqui conforme
-            você cadastra notas — ou adicione um acima.
-          </p>
-        </div>
-      ) : grupos.length === 0 ? (
-        <div className="card p-10 text-center">
-          <p className="text-sm text-gray-500">
-            Nenhum fornecedor encontrado pra “{busca}”.
+            {buscaDebounced
+              ? `Nenhum fornecedor encontrado pra “${busca}”.`
+              : 'Nenhum fornecedor no histórico ainda. Eles aparecem aqui conforme você cadastra notas — ou adicione um acima.'}
           </p>
         </div>
       ) : (
+        <>
         <div className="card divide-y divide-gray-100 overflow-hidden">
+          {modalFusao && selecaoFusao.length === 2 && (() => {
+            const fa = fornecedores.find((f) => f.id === selecaoFusao[0])
+            const fb = fornecedores.find((f) => f.id === selecaoFusao[1])
+            if (!fa || !fb) return null
+            return (
+              <ModalFundir
+                a={fa}
+                b={fb}
+                onFechar={() => setModalFusao(false)}
+                onFundido={() => {
+                  invalidar()
+                  setModalFusao(false)
+                  setModoFusao(false)
+                  setSelecaoFusao([])
+                }}
+              />
+            )
+          })()}
           {grupos.map((grupo) =>
             grupo.unidades.length === 1 ? (
               <div key={grupo.raiz}>{linhaFornecedor(grupo.unidades[0], null)}</div>
@@ -584,6 +828,17 @@ export default function Fornecedores() {
             ),
           )}
         </div>
+        {paginacao && (
+          <Paginador
+            pagina={paginacao.pagina}
+            totalPaginas={paginacao.total_paginas}
+            total={paginacao.total}
+            onMudar={setPagina}
+            rotulo={{ singular: 'fornecedor', plural: 'fornecedores' }}
+            className="pt-1"
+          />
+        )}
+        </>
       )}
     </div>
   )
@@ -593,6 +848,24 @@ export default function Fornecedores() {
     return (
       <div className="p-4">
         <div className="flex flex-wrap items-center gap-4 sm:flex-nowrap">
+          {modoFusao && (
+            <input
+              type="checkbox"
+              checked={selecaoFusao.includes(f.id)}
+              onChange={(e) => {
+                setSelecaoFusao((atual) => {
+                  if (!e.target.checked) return atual.filter((x) => x !== f.id)
+                  if (atual.length >= 2) {
+                    toast.error('Só dá pra fundir 2 de cada vez — desmarque um primeiro.')
+                    return atual
+                  }
+                  return [...atual, f.id]
+                })
+              }}
+              className="h-5 w-5 shrink-0 rounded accent-blue-600"
+              aria-label={`Selecionar ${f.nome ?? f.cnpj} pra fusão`}
+            />
+          )}
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               {unidade && (
@@ -606,9 +879,24 @@ export default function Fornecedores() {
                   {unidade}
                 </span>
               )}
-              <p className="truncate text-sm font-medium text-gray-900">
-                {f.nome ?? '(sem nome)'}
-              </p>
+              <NomeCompleto
+                texto={f.apelido ?? f.nome}
+                vazio="(sem nome)"
+                className="text-sm font-medium text-gray-900"
+              />
+              {f.apelido && f.nome && (
+                <span className="hidden truncate text-xs text-gray-500 sm:inline">{f.nome}</span>
+              )}
+              {f.estado === 'bloqueado' && (
+                <span className="shrink-0 rounded-full bg-red-100 px-2 py-0.5 text-[11px] font-medium text-red-700">
+                  🚫 bloqueado
+                </span>
+              )}
+              {f.estado === 'inativo' && (
+                <span className="shrink-0 rounded-full bg-gray-200 px-2 py-0.5 text-[11px] font-medium text-gray-600">
+                  inativo
+                </span>
+              )}
               <ChipScore
                 score={f.score}
                 expandido={expandidoId === f.id}
@@ -619,20 +907,24 @@ export default function Fornecedores() {
             </div>
             <p className="font-mono text-xs text-gray-500">{formatarCnpj(f.cnpj)}</p>
           </div>
-          <select
-            value={f.destinatario_id ?? ''}
-            disabled={salvandoId === f.id}
-            onChange={(e) => trocarDestinatario(f, e.target.value)}
-            className="campo h-10 w-full sm:w-64"
-            aria-label={`Destinatário de ${f.nome ?? f.cnpj}`}
-          >
-            <option value="">Sem destinatário</option>
-            {gestores.map((g) => (
-              <option key={g.id} value={g.id}>
-                {rotuloDestinatario(g)}
-              </option>
-            ))}
-          </select>
+          {somenteLeitura ? (
+            <span className="shrink-0 text-xs text-gray-500">
+              {f.rota_estoque === 1 ? '📦 Estoque' : f.destinatario_nome ?? 'Sem destinatário'}
+            </span>
+          ) : (
+          <>
+          <SelectBonito
+            rotulo={`Destinatário de ${f.nome ?? f.cnpj}`}
+            valor={f.rota_estoque === 1 ? ROTA_ESTOQUE : f.destinatario_id ?? ''}
+            desabilitado={salvandoId === f.id}
+            aoMudar={(v) => trocarDestinatario(f, v)}
+            classeGatilho="w-full sm:w-64"
+            opcoes={[
+              { valor: '', label: 'Sem destinatário' },
+              { valor: ROTA_ESTOQUE, label: '📦 Estoque (fila compartilhada)' },
+              ...gestores.map((g) => ({ valor: g.id, label: rotuloDestinatario(g) })),
+            ]}
+          />
           <button
             type="button"
             onClick={() => alternarEstoque(f)}
@@ -674,13 +966,23 @@ export default function Fornecedores() {
           >
             Remover
           </button>
+          </>
+          )}
+          <Link
+            to={`/fornecedores/${f.id}`}
+            title="Ver detalhes do fornecedor"
+            aria-label={`Ver detalhes de ${f.apelido ?? f.nome ?? f.cnpj}`}
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xl leading-none text-gray-400 transition-colors hover:bg-blue-50 hover:text-blue-600"
+          >
+            ›
+          </Link>
         </div>
         {expandidoId === f.id && f.score && <BreakdownScore score={f.score} />}
         {pagamentoAbertoId === f.id && (
           <FormPagamento
             fornecedor={f}
             aoSalvar={(novo) => {
-              setFornecedores((lista) => lista.map((x) => (x.id === novo.id ? novo : x)))
+              atualizarNoCache(novo)
               setPagamentoAbertoId(null)
             }}
           />

@@ -48,3 +48,21 @@ export function extrairPlacaDeTextos(textos: Array<string | null | undefined>): 
   }
   return null;
 }
+
+/**
+ * Normaliza uma LISTA de placas (Fase 3C — uma nota pode cobrir vários
+ * veículos): cada uma pro formato canônico, descartando inválidas e
+ * duplicadas, preservando a ordem. Devolve [] se nada válido.
+ */
+export function normalizarPlacas(brutos: Array<string | null | undefined>): string[] {
+  const vistas = new Set<string>();
+  const placas: string[] = [];
+  for (const bruto of brutos) {
+    const p = normalizarPlaca(bruto);
+    if (p && !vistas.has(p)) {
+      vistas.add(p);
+      placas.push(p);
+    }
+  }
+  return placas;
+}

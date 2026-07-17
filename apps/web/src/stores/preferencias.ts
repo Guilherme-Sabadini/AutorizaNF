@@ -1,0 +1,33 @@
+// Preferências de navegação por NAVEGADOR (Fase 2). Em localStorage — duram
+// entre sessões (diferente do estado das telas, que é sessionStorage e some ao
+// fechar o navegador). Hoje guarda só o toggle do "lembrar histórico de tela".
+import { create } from 'zustand'
+import { persist, createJSONStorage } from 'zustand/middleware'
+
+/** Largura do conteúdo — quanto o app aproveita a tela (por navegador). */
+export type LarguraLayout = 'padrao' | 'larga' | 'cheia'
+
+interface EstadoPreferencias {
+  /** Voltar pra última tela aberta em cada seção do menu (Notas, Fornecedores).
+   *  Ligado por padrão; a pessoa pode desligar em Configurações. */
+  lembrarHistorico: boolean
+  setLembrarHistorico: (valor: boolean) => void
+  /** Largura do layout: 'padrao' (como sempre), 'larga' ou 'cheia' */
+  larguraLayout: LarguraLayout
+  setLarguraLayout: (valor: LarguraLayout) => void
+}
+
+export const usePreferencias = create<EstadoPreferencias>()(
+  persist(
+    (set) => ({
+      lembrarHistorico: true,
+      setLembrarHistorico: (valor) => set({ lembrarHistorico: valor }),
+      larguraLayout: 'padrao',
+      setLarguraLayout: (valor) => set({ larguraLayout: valor }),
+    }),
+    {
+      name: 'autorizanf-preferencias',
+      storage: createJSONStorage(() => localStorage),
+    },
+  ),
+)

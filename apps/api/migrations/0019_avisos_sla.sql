@@ -1,0 +1,29 @@
+-- 0019_avisos_sla.sql — Fase 2: o aviso novo 'sla_parada' (nota parada há mais
+-- de 48h com o gestor) não passa no CHECK de avisos.tipo (fixado na 0013 e
+-- estendido na 0017). O SQLite não altera CHECK — a saída é recriar a tabela
+-- COPIANDO todos os dados (mesmo padrão das 0003/0017). `avisos` não é alvo de
+-- FK, então a troca é segura; os índices são recriados junto.
+
+CREATE TABLE avisos_novo (
+  id TEXT PRIMARY KEY,
+  tipo TEXT NOT NULL CHECK (tipo IN ('duplicata','filial','nome_parecido','divergencia','fornecedor_bloqueado','sla_parada')),
+  severidade TEXT NOT NULL DEFAULT 'info' CHECK (severidade IN ('info','atencao')),
+  titulo TEXT NOT NULL,
+  descricao TEXT,
+  payload TEXT,
+  chave TEXT,
+  lido INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'aberto' CHECK (status IN ('aberto','resolvido','ignorado')),
+  criado_em TEXT NOT NULL,
+  atualizado_em TEXT NOT NULL
+);
+
+INSERT INTO avisos_novo (id, tipo, severidade, titulo, descricao, payload, chave, lido, status, criado_em, atualizado_em)
+  SELECT id, tipo, severidade, titulo, descricao, payload, chave, lido, status, criado_em, atualizado_em
+  FROM avisos;
+
+DROP TABLE avisos;
+ALTER TABLE avisos_novo RENAME TO avisos;
+
+CREATE INDEX idx_avisos_status_lido ON avisos(status, lido);
+CREATE INDEX idx_avisos_chave ON avisos(chave);

@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react'
+import SelectBonito from '../components/SelectBonito'
 import { Link, useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
 import {
   analisarDocumento,
   ApiError,
   criarNota,
+  listarCategorias,
   listarGestores,
   type AlertaRecusa,
-  type CategoriaConta,
+  type Categoria,
   type DadosNovaNota,
   type Gestor,
   type NotaExistente,
@@ -113,8 +115,36 @@ function Rotulo({
   )
 }
 
-const inputClasses =
-  'h-11 w-full rounded-2xl border border-gray-200 bg-white px-4 text-sm text-gray-800 shadow-sm outline-none placeholder:text-gray-400 focus:border-blue-400 focus:ring-2 focus:ring-blue-100'
+/** Mostra a conta da retenção enquanto o admin digita — a diferença entre o
+ *  bruto e o líquido. Fica calado quando não há bruto; avisa quando o bruto
+ *  ficou igual/menor que o líquido (aí não é retenção, é engano). */
+function FaixaRetencao({ liquidoTexto, brutoTexto }: { liquidoTexto: string; brutoTexto: string }) {
+  if (!brutoTexto.trim()) return null
+  const bruto = parseDinheiroBr(brutoTexto)
+  const liquido = parseDinheiroBr(liquidoTexto)
+  if (bruto === null || liquido === null) return null
+  if (bruto <= liquido) {
+    return (
+      <p className="mt-1 text-xs font-medium text-amber-700">
+        O bruto precisa ser maior que o líquido. Sem retenção? Deixe em branco.
+      </p>
+    )
+  }
+  return (
+    <p className="mt-1 text-xs text-gray-500">
+      Retenção: <span className="font-medium text-gray-700">{dinheiro(bruto - liquido)}</span> — o
+      gestor vê só o líquido.
+    </p>
+  )
+}
+
+// Estilo canônico de input do design system (index.css) — era uma string
+// duplicada em 3 telas, cada uma ligeiramente diferente
+const inputClasses = 'campo'
+
+// Valor sentinela do seletor de destinatário: "Estoque" (fila compartilhada,
+// 0036). Não é id de gestor — o submit manda rota_estoque:true em vez de gestor_id.
+const ROTA_ESTOQUE = '__estoque__'
 
 // Rótulo de cada destinatário no select (manutenção mostra a região; avulso é "aprovador")
 function rotuloDestinatario(g: Gestor): string {
@@ -124,13 +154,49 @@ function rotuloDestinatario(g: Gestor): string {
   return `${g.nome} — aprovador`
 }
 
-const CATEGORIAS: { valor: CategoriaConta; label: string }[] = [
-  { valor: 'energia', label: 'Energia' },
-  { valor: 'aluguel', label: 'Aluguel' },
-  { valor: 'seguro', label: 'Seguro' },
-  { valor: 'gnre', label: 'GNRE' },
-  { valor: 'outros', label: 'Outros' },
-]
+// Categoria agora vem da lista EDITÁVEL do sistema (Fase 1) — exibe capitalizada
+function rotuloCategoria(nome: string): string {
+  if (nome.toLowerCase() === 'gnre') return 'GNRE'
+  return nome.charAt(0).toUpperCase() + nome.slice(1)
+}
+
+// Fase 4: uma regra do motor casou com esta nota — mostra o que vai acontecer
+// (em destaque forte quando ela AUTO-aprova, pra nunca aprovar em silêncio)
+function CaixaRegra({ regra }: { regra: { nome: string; auto_aprovavel: boolean } }) {
+  if (regra.auto_aprovavel) {
+    return (
+      <div className="rounded-2xl border-2 border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
+        <p className="font-semibold">⚡ Esta nota será AUTO-APROVADA ao salvar</p>
+        <p className="mt-1">
+          A regra “{regra.nome}” está com auto-aprovação ligada e esta nota se
+          encaixa nela (dentro do teto). Ao salvar, ela entra DIRETO na fila a
+          pagar, sem passar pelo gestor — fica registrado na auditoria.
+        </p>
+      </div>
+    )
+  }
+  return (
+    <div className="rounded-2xl bg-blue-50 p-4 text-sm text-blue-800">
+      📐 A regra “{regra.nome}” se aplica a esta nota (veja a tela Regras).
+    </div>
+  )
+}
+
+// Fase 1: fornecedor com estado "bloqueado" — aviso alto, não impede salvar
+function CaixaBloqueado({ nome }: { nome: string | null }) {
+  return (
+    <div className="rounded-2xl border-2 border-red-200 bg-red-50 p-4 text-sm text-red-800">
+      <p className="font-semibold">
+        🚫 Fornecedor BLOQUEADO{nome ? ` — ${nome}` : ''}
+      </p>
+      <p className="mt-1">
+        Este CNPJ está marcado como bloqueado no cadastro de fornecedores.
+        Você ainda pode salvar a nota, mas confira o motivo antes de seguir —
+        um aviso também vai pra Central (sininho).
+      </p>
+    </div>
+  )
+}
 
 const RECORRENCIAS: { valor: Recorrencia; label: string }[] = [
   { valor: 'mensal', label: 'Mensal' },
@@ -177,6 +243,10 @@ export default function NovaNota() {
   const [emitenteCnpj, setEmitenteCnpj] = useState('')
   const [numero, setNumero] = useState('')
   const [valorTexto, setValorTexto] = useState('')
+  // Valor BRUTO dos serviços (NFS-e com retenção de ISS/IR/INSS/PIS/COFINS…).
+  // Fica vazio quando não há retenção — aí o bruto é igual ao líquido e o
+  // sistema não guarda nada (o canônico é sempre o líquido, que é o que se paga).
+  const [valorBrutoTexto, setValorBrutoTexto] = useState('')
   const [dataEmissao, setDataEmissao] = useState('')
   const [ufEmitente, setUfEmitente] = useState('')
   const [placa, setPlaca] = useState('')
@@ -194,10 +264,16 @@ export default function NovaNota() {
   const [boletoVencimento, setBoletoVencimento] = useState('')
   const [boletoValorTexto, setBoletoValorTexto] = useState('')
 
-  // conta / recorrência (opcional)
-  const [categoria, setCategoria] = useState<CategoriaConta | ''>('')
+  // conta / recorrência (opcional) — categoria vem da lista editável (Fase 1)
+  const [categorias, setCategorias] = useState<Categoria[]>([])
+  const [categoria, setCategoria] = useState('')
+  const [categoriaSugerida, setCategoriaSugerida] = useState<string | null>(null)
   const [recorrente, setRecorrente] = useState(false)
   const [recorrencia, setRecorrencia] = useState<Recorrencia>('mensal')
+
+  // Política do fornecedor (Fase 1): origem do vencimento sugerido + bloqueio
+  const [vencimentoOrigem, setVencimentoOrigem] = useState<'documento' | 'fornecedor' | 'regra' | null>(null)
+  const [bloqueado, setBloqueado] = useState<{ nome: string | null } | null>(null)
 
   const [salvando, setSalvando] = useState(false)
   const [erroSalvar, setErroSalvar] = useState<string | null>(null)
@@ -206,6 +282,9 @@ export default function NovaNota() {
     listarGestores()
       .then(setGestores)
       .catch((e: Error) => setErroGestores(e.message))
+    listarCategorias()
+      .then(setCategorias)
+      .catch(() => setCategorias([])) // sem a lista, o campo fica vazio (não trava)
   }, [])
 
   function reiniciar() {
@@ -234,6 +313,9 @@ export default function NovaNota() {
     setBoletoVencimento('')
     setBoletoValorTexto('')
     setCategoria('')
+    setCategoriaSugerida(null)
+    setVencimentoOrigem(null)
+    setBloqueado(null)
     setRecorrente(false)
     setRecorrencia('mensal')
     setErroSalvar(null)
@@ -261,6 +343,11 @@ export default function NovaNota() {
     setOrigemPdf(ext === 'pdf')
     setAvisosManual([])
     setEmitenteNomePdf('')
+    // Sugestões da política do fornecedor (Fase 1) são POR ARQUIVO — zera as
+    // do anterior; a análise nova repõe o que existir
+    setCategoriaSugerida(null)
+    setVencimentoOrigem(null)
+    setBloqueado(null)
 
     setModo('analisando')
     analisarDocumento(file)
@@ -269,6 +356,15 @@ export default function NovaNota() {
         setNotaExistente(resultado.nota_existente)
         setPossivelFilial(resultado.possivel_filial)
         setDuplicataSalvar(null)
+        // Política do fornecedor (Fase 1): categoria padrão + vencimento
+        // sugerido já entram preenchidos (sempre editáveis) + aviso de bloqueio
+        setBloqueado(resultado.fornecedor_bloqueado)
+        setCategoriaSugerida(resultado.categoria_sugerida)
+        if (resultado.categoria_sugerida) setCategoria(resultado.categoria_sugerida)
+        if (resultado.vencimento_sugerido) {
+          setBoletoVencimento(resultado.vencimento_sugerido)
+          setVencimentoOrigem(resultado.vencimento_origem)
+        }
         if (resultado.dados.tipo === 'nfse') {
           // NFS-e: prefill do formulário manual — sempre editável antes de salvar
           setEmitenteNome(resultado.dados.emitente_nome ?? '')
@@ -277,6 +373,12 @@ export default function NovaNota() {
           setValorTexto(
             resultado.dados.valor !== null
               ? (resultado.dados.valor / 100).toFixed(2).replace('.', ',')
+              : '',
+          )
+          // Só vem preenchido quando a IA achou retenção (bruto > líquido)
+          setValorBrutoTexto(
+            resultado.dados.valor_bruto !== null
+              ? (resultado.dados.valor_bruto / 100).toFixed(2).replace('.', ',')
               : '',
           )
           setDataEmissao(resultado.dados.data_emissao ?? '')
@@ -288,7 +390,10 @@ export default function NovaNota() {
         }
         setAnalise(resultado)
         setEmitenteNomePdf(resultado.dados.emitente_nome ?? '')
-        setGestorId(resultado.gestor_sugerido_id ?? '')
+        // Fornecedor cujo aprovador padrão é o Estoque: já pré-seleciona "Estoque"
+        setGestorId(
+          resultado.fornecedor_rota_estoque ? ROTA_ESTOQUE : resultado.gestor_sugerido_id ?? '',
+        )
         setModo('preview')
       })
       .catch((e: Error) => {
@@ -326,13 +431,14 @@ export default function NovaNota() {
     setErroSalvar(null)
 
     if (!gestorId) {
-      setErroSalvar('Selecione o gestor responsável antes de salvar.')
+      setErroSalvar('Selecione quem aprova (um gestor ou o Estoque) antes de salvar.')
       return
     }
 
+    const paraEstoque = gestorId === ROTA_ESTOQUE
     const dados: DadosNovaNota = {
       tipo: modo === 'preview' && analise ? analise.dados.tipo : 'nfse',
-      gestor_id: gestorId,
+      ...(paraEstoque ? { rota_estoque: true } : { gestor_id: gestorId }),
     }
 
     // NF-e/CT-e lido de PDF: o nome pode ter sido corrigido/preenchido na tela
@@ -354,6 +460,23 @@ export default function NovaNota() {
       if (emitenteCnpj.trim()) dados.emitente_cnpj = emitenteCnpj.trim()
       if (numero.trim()) dados.numero = numero.trim()
       dados.valor = valorCentavos
+      // Bruto é opcional e só faz sentido MAIOR que o líquido (aí a diferença é
+      // a retenção). Preenchido igual/menor é engano — avisa em vez de deixar o
+      // servidor descartar em silêncio.
+      if (valorBrutoTexto.trim()) {
+        const brutoCentavos = parseDinheiroBr(valorBrutoTexto)
+        if (brutoCentavos === null || brutoCentavos <= 0) {
+          setErroSalvar('O valor bruto não parece válido (ex.: 1.234,56).')
+          return
+        }
+        if (brutoCentavos <= valorCentavos) {
+          setErroSalvar(
+            'O valor bruto precisa ser MAIOR que o líquido. Se não houve retenção, deixe o bruto em branco.',
+          )
+          return
+        }
+        dados.valor_bruto = brutoCentavos
+      }
       if (dataEmissao) dados.data_emissao = dataEmissao
       if (ufEmitente) dados.uf_emitente = ufEmitente
       if (placa.trim()) dados.placa = placa.trim()
@@ -385,8 +508,15 @@ export default function NovaNota() {
     setSalvando(true)
     setDuplicataSalvar(null)
     try {
-      const nota = await criarNota({ arquivo, boleto, dados })
-      toast.success('Nota cadastrada com sucesso!')
+      const { nota, auto_aprovada } = await criarNota({ arquivo, boleto, dados })
+      if (auto_aprovada) {
+        // Fase 4: dinheiro nunca é aprovado em silêncio — avisa em destaque
+        toast.success('⚡ Nota cadastrada e AUTO-APROVADA por regra — já está na fila a pagar.', {
+          duration: 8000,
+        })
+      } else {
+        toast.success('Nota cadastrada com sucesso!')
+      }
       navigate(`/notas/${nota.id}`)
     } catch (e) {
       const msg = (e as Error).message
@@ -427,7 +557,7 @@ export default function NovaNota() {
       </div>
 
       {/* Passo 1 — arquivo */}
-      <div className="rounded-3xl bg-white p-6 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
+      <div className="card p-6">
         <h2 className="text-sm font-semibold text-gray-900">1. Documento</h2>
 
         {!arquivo || modo === 'inicio' || modo === 'analisando' ? (
@@ -457,7 +587,7 @@ export default function NovaNota() {
                 <p className="text-sm font-medium text-gray-700">
                   Arraste o arquivo aqui ou clique para escolher
                 </p>
-                <p className="mt-1 text-xs text-gray-400">
+                <p className="mt-1 text-xs text-gray-500">
                   XML (NF-e/CT-e) ou PDF (DANFE ou NFS-e) · até 10 MB
                 </p>
               </>
@@ -479,7 +609,7 @@ export default function NovaNota() {
               <p className="truncate text-sm font-medium text-gray-800">
                 {arquivo.name}
               </p>
-              <p className="text-xs text-gray-400">
+              <p className="text-xs text-gray-500">
                 {(arquivo.size / 1024).toFixed(0)} KB
               </p>
             </div>
@@ -520,7 +650,7 @@ export default function NovaNota() {
 
       {/* Preview do XML analisado */}
       {modo === 'preview' && analise && (
-        <div className="rounded-3xl bg-white p-6 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
+        <div className="card p-6">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
               <span className="inline-block rounded-full bg-blue-100 px-2.5 py-1 text-xs font-medium text-blue-700">
@@ -544,7 +674,7 @@ export default function NovaNota() {
               </p>
             </div>
             <div className="shrink-0 text-right">
-              <p className="text-xs uppercase tracking-wide text-gray-400">
+              <p className="text-xs uppercase tracking-wide text-gray-500">
                 Valor
               </p>
               <p className="text-2xl font-semibold tracking-tight text-gray-900">
@@ -555,27 +685,27 @@ export default function NovaNota() {
 
           <dl className="mt-5 grid grid-cols-2 gap-x-4 gap-y-3 border-t border-gray-100 pt-5 text-sm sm:grid-cols-3">
             <div>
-              <dt className="text-xs text-gray-400">Número / Série</dt>
+              <dt className="text-xs text-gray-500">Número / Série</dt>
               <dd className="mt-0.5 text-gray-800">
                 {analise.dados.numero ?? '—'}
                 {analise.dados.serie ? ` / ${analise.dados.serie}` : ''}
               </dd>
             </div>
             <div>
-              <dt className="text-xs text-gray-400">Emissão</dt>
+              <dt className="text-xs text-gray-500">Emissão</dt>
               <dd className="mt-0.5 text-gray-800">
                 {dataBr(analise.dados.data_emissao)}
               </dd>
             </div>
             <div>
-              <dt className="text-xs text-gray-400">UF do emitente</dt>
+              <dt className="text-xs text-gray-500">UF do emitente</dt>
               <dd className="mt-0.5 text-gray-800">
                 {analise.dados.uf_emitente ?? '—'}
               </dd>
             </div>
             {analise.placa && (
               <div>
-                <dt className="text-xs text-gray-400">Placa do veículo</dt>
+                <dt className="text-xs text-gray-500">Placa do veículo</dt>
                 <dd className="mt-0.5 font-mono text-gray-800">
                   {analise.placa}{' '}
                   <span className="text-xs font-sans text-blue-600">(extraída)</span>
@@ -584,7 +714,7 @@ export default function NovaNota() {
             )}
             {analise.dados.natureza_operacao && (
               <div className="col-span-2 sm:col-span-3">
-                <dt className="text-xs text-gray-400">Natureza da operação</dt>
+                <dt className="text-xs text-gray-500">Natureza da operação</dt>
                 <dd className="mt-0.5 text-gray-800">
                   {analise.dados.natureza_operacao}
                 </dd>
@@ -602,6 +732,26 @@ export default function NovaNota() {
                   salvá-la de novo.
                 </CaixaErro>
               )}
+            </div>
+          )}
+
+          {bloqueado && (
+            <div className="mt-5">
+              <CaixaBloqueado nome={bloqueado.nome} />
+            </div>
+          )}
+
+          {analise.fornecedor_rota_estoque && (
+            <div className="mt-5 rounded-2xl border border-purple-200 bg-purple-50 px-4 py-3 text-sm text-purple-800">
+              📦 <strong>Vai pra fila do Estoque.</strong> O aprovador padrão deste
+              fornecedor é o Estoque (fila compartilhada) — a nota não vai pro gestor
+              regional; o pessoal do estoque autoriza.
+            </div>
+          )}
+
+          {analise?.regra_aplicada && (
+            <div className="mt-5">
+              <CaixaRegra regra={analise.regra_aplicada} />
             </div>
           )}
 
@@ -633,7 +783,7 @@ export default function NovaNota() {
 
       {/* Formulário manual (NFS-e) */}
       {modo === 'manual' && (
-        <div className="rounded-3xl bg-white p-6 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
+        <div className="card p-6">
           <div className="flex items-center gap-2">
             <h2 className="text-sm font-semibold text-gray-900">
               2. Dados da nota
@@ -642,7 +792,7 @@ export default function NovaNota() {
               NFS-e
             </span>
           </div>
-          <p className="mt-1 text-xs text-gray-400">
+          <p className="mt-1 text-xs text-gray-500">
             {avisosManual.length > 0
               ? 'Dados lidos automaticamente do PDF — confira e corrija o que precisar.'
               : 'Preencha os dados manualmente.'}
@@ -669,6 +819,12 @@ export default function NovaNota() {
           {notaExistente && (
             <div className="mt-4">
               <CaixaDuplicata existente={notaExistente} />
+            </div>
+          )}
+
+          {bloqueado && (
+            <div className="mt-4">
+              <CaixaBloqueado nome={bloqueado.nome} />
             </div>
           )}
 
@@ -710,7 +866,7 @@ export default function NovaNota() {
               />
             </div>
             <div>
-              <Rotulo obrigatorio>Valor (R$)</Rotulo>
+              <Rotulo obrigatorio>Valor a pagar — líquido (R$)</Rotulo>
               <input
                 type="text"
                 inputMode="decimal"
@@ -719,6 +875,21 @@ export default function NovaNota() {
                 placeholder="1.234,56"
                 className={inputClasses}
               />
+              <p className="mt-1 text-xs text-gray-500">
+                O que a empresa realmente paga — já descontadas as retenções.
+              </p>
+            </div>
+            <div>
+              <Rotulo>Valor bruto (R$)</Rotulo>
+              <input
+                type="text"
+                inputMode="decimal"
+                value={valorBrutoTexto}
+                onChange={(e) => setValorBrutoTexto(e.target.value)}
+                placeholder="Só se houve retenção"
+                className={inputClasses}
+              />
+              <FaixaRetencao liquidoTexto={valorTexto} brutoTexto={valorBrutoTexto} />
             </div>
             <div>
               <Rotulo>Data de emissão</Rotulo>
@@ -731,18 +902,16 @@ export default function NovaNota() {
             </div>
             <div>
               <Rotulo>UF do prestador</Rotulo>
-              <select
-                value={ufEmitente}
-                onChange={(e) => setUfEmitente(e.target.value)}
-                className={inputClasses}
-              >
-                <option value="">Não sei</option>
-                {UFS.map((uf) => (
-                  <option key={uf} value={uf}>
-                    {uf}
-                  </option>
-                ))}
-              </select>
+              <SelectBonito
+                rotulo="UF do prestador"
+                valor={ufEmitente}
+                aoMudar={setUfEmitente}
+                classeGatilho="w-full"
+                opcoes={[
+                  { valor: '', label: 'Não sei' },
+                  ...UFS.map((uf) => ({ valor: uf, label: uf })),
+                ]}
+              />
             </div>
             <div>
               <Rotulo>Placa do veículo</Rotulo>
@@ -754,7 +923,7 @@ export default function NovaNota() {
                 maxLength={8}
                 className={`${inputClasses} font-mono uppercase`}
               />
-              <p className="mt-1 text-xs text-gray-400">
+              <p className="mt-1 text-xs text-gray-500">
                 Preenchida sozinha quando está na descrição do serviço.
               </p>
             </div>
@@ -765,7 +934,7 @@ export default function NovaNota() {
       {/* Gestor + boleto + salvar */}
       {mostrarFormulario && (
         <>
-          <div className="rounded-3xl bg-white p-6 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
+          <div className="card p-6">
             <h2 className="text-sm font-semibold text-gray-900">
               {modo === 'manual' ? '3' : '2'}. Destinatário (quem aprova)
             </h2>
@@ -788,6 +957,11 @@ export default function NovaNota() {
                 escolha pra este fornecedor.
               </p>
             )}
+            {analise && analise.gestor_sugerido_id && analise.origem_sugestao === 'regra' && (
+              <p className="mt-2 text-xs text-blue-700">
+                ✓ Definido pela regra “{analise.regra_aplicada?.nome}” (tela Regras).
+              </p>
+            )}
             {analise && analise.gestor_sugerido_id === null && (
               <div className="mt-3">
                 <CaixaAviso>
@@ -804,29 +978,28 @@ export default function NovaNota() {
 
             <div className="mt-4">
               <Rotulo obrigatorio>Destinatário</Rotulo>
-              <select
-                value={gestorId}
-                onChange={(e) => setGestorId(e.target.value)}
-                className={`${inputClasses} ${
+              <SelectBonito
+                rotulo="Destinatário"
+                valor={gestorId}
+                aoMudar={setGestorId}
+                classeGatilho={`w-full ${
                   analise && analise.gestor_sugerido_id === null && !gestorId
                     ? 'border-amber-300 ring-2 ring-amber-100'
                     : ''
                 }`}
-              >
-                <option value="">Selecione o destinatário…</option>
-                {gestores.map((g) => (
-                  <option key={g.id} value={g.id}>
-                    {rotuloDestinatario(g)}
-                  </option>
-                ))}
-              </select>
+                opcoes={[
+                  { valor: '', label: 'Selecione o destinatário…' },
+                  { valor: ROTA_ESTOQUE, label: '📦 Estoque (fila compartilhada)' },
+                  ...gestores.map((g) => ({ valor: g.id, label: rotuloDestinatario(g) })),
+                ]}
+              />
             </div>
           </div>
 
-          <div className="rounded-3xl bg-white p-6 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
+          <div className="card p-6">
             <h2 className="text-sm font-semibold text-gray-900">
               {modo === 'manual' ? '4' : '3'}. Boleto{' '}
-              <span className="font-normal text-gray-400">
+              <span className="font-normal text-gray-500">
                 (opcional · interno — o gestor não vê)
               </span>
             </h2>
@@ -864,9 +1037,21 @@ export default function NovaNota() {
                 <input
                   type="date"
                   value={boletoVencimento}
-                  onChange={(e) => setBoletoVencimento(e.target.value)}
+                  onChange={(e) => {
+                    setBoletoVencimento(e.target.value)
+                    setVencimentoOrigem(null) // mexeu à mão: some a etiqueta da sugestão
+                  }}
                   className={inputClasses}
                 />
+                {vencimentoOrigem && boletoVencimento && (
+                  <p className="mt-1 text-xs text-blue-700">
+                    {vencimentoOrigem === 'documento'
+                      ? '✓ Lido do próprio documento (duplicata/observação) — ajuste se precisar.'
+                      : vencimentoOrigem === 'regra'
+                        ? '✓ Sugerido por uma regra do motor (tela Regras) — ajuste se precisar.'
+                        : '✓ Sugerido pela condição de pagamento do fornecedor — ajuste se precisar.'}
+                  </p>
+                )}
               </div>
               <div>
                 <Rotulo>Valor do boleto (R$)</Rotulo>
@@ -883,26 +1068,32 @@ export default function NovaNota() {
           </div>
 
           {/* Categoria + conta recorrente */}
-          <div className="rounded-3xl bg-white p-6 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
+          <div className="card p-6">
             <h2 className="text-sm font-semibold text-gray-900">
               {modo === 'manual' ? '5' : '4'}. Conta{' '}
-              <span className="font-normal text-gray-400">(opcional)</span>
+              <span className="font-normal text-gray-500">(opcional)</span>
             </h2>
 
             <div className="mt-4">
               <Rotulo>Categoria</Rotulo>
-              <select
-                value={categoria}
-                onChange={(e) => setCategoria(e.target.value as CategoriaConta | '')}
-                className={inputClasses}
-              >
-                <option value="">Sem categoria</option>
-                {CATEGORIAS.map((cat) => (
-                  <option key={cat.valor} value={cat.valor}>
-                    {cat.label}
-                  </option>
-                ))}
-              </select>
+              <SelectBonito
+                rotulo="Categoria"
+                valor={categoria}
+                aoMudar={setCategoria}
+                classeGatilho="w-full"
+                opcoes={[
+                  { valor: '', label: 'Sem categoria' },
+                  ...categorias.map((cat) => ({ valor: cat.nome, label: rotuloCategoria(cat.nome) })),
+                ]}
+              />
+              {categoriaSugerida && categoria === categoriaSugerida && (
+                <p className="mt-1 text-xs text-blue-700">
+                  ✓ Categoria padrão deste fornecedor — troque se precisar.
+                </p>
+              )}
+              <p className="mt-1 text-xs text-gray-500">
+                A lista de categorias é editável em Configurações.
+              </p>
             </div>
 
             <label className="mt-4 flex cursor-pointer items-start gap-3 rounded-2xl bg-gray-50 p-4">
@@ -927,17 +1118,13 @@ export default function NovaNota() {
             {recorrente && (
               <div className="mt-4">
                 <Rotulo obrigatorio>Periodicidade</Rotulo>
-                <select
-                  value={recorrencia}
-                  onChange={(e) => setRecorrencia(e.target.value as Recorrencia)}
-                  className={inputClasses}
-                >
-                  {RECORRENCIAS.map((r) => (
-                    <option key={r.valor} value={r.valor}>
-                      {r.label}
-                    </option>
-                  ))}
-                </select>
+                <SelectBonito
+                  rotulo="Periodicidade"
+                  valor={recorrencia}
+                  aoMudar={(v) => setRecorrencia(v as Recorrencia)}
+                  classeGatilho="w-full"
+                  opcoes={RECORRENCIAS.map((r) => ({ valor: r.valor, label: r.label }))}
+                />
                 {!boletoVencimento && (
                   <p className="mt-2 text-xs text-amber-700">
                     ⚠️ Informe o vencimento do boleto acima pra gerar os lembretes.

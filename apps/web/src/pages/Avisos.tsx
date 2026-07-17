@@ -4,18 +4,27 @@
 // apagam). Abrir a tela zera o badge (marca os abertos como lidos).
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import type { Aviso, ComparacaoCampo, TipoAviso } from '../lib/api'
-import { useArquivarAviso, useAvisos, useMarcarAvisosLidos } from '../hooks/queries'
+import { listarAvisos, type Aviso, type ComparacaoCampo, type TipoAviso } from '../lib/api'
+import { chaves, useArquivarAviso, useAvisos, useMarcarAvisosLidos } from '../hooks/queries'
 import { dataHoraBr } from '../lib/formato'
 import { useTelas } from '../stores/telas'
 import { useTitulo } from '../lib/titulo'
+import Paginador from '../components/Paginador'
+
+const POR_PAGINA = 50
 
 const TIPO_INFO: Record<TipoAviso, { label: string; emoji: string }> = {
   duplicata: { label: 'Possível duplicata', emoji: '📄' },
   filial: { label: 'Possível filial', emoji: '🏢' },
   nome_parecido: { label: 'Nomes parecidos', emoji: '👀' },
   divergencia: { label: 'Divergência de dados', emoji: '❓' },
+  fornecedor_bloqueado: { label: 'Fornecedor bloqueado', emoji: '🚫' },
+  sla_parada: { label: 'Nota parada', emoji: '⏰' },
+  conta_recorrente: { label: 'Conta recorrente vencendo', emoji: '🔔' },
+  lote_concluido: { label: 'Lote conferido', emoji: '📋' },
+  estoque_acao: { label: 'Ação do estoque', emoji: '📦' },
 }
 
 // Comparação lado a lado, destacando em âmbar as linhas em que A ≠ B
@@ -105,7 +114,7 @@ function CartaoAviso({ aviso }: { aviso: Aviso }) {
           </div>
           <h3 className="mt-2 text-sm font-semibold text-gray-900">{aviso.titulo}</h3>
           {aviso.descricao && <p className="mt-1 text-sm text-gray-600">{aviso.descricao}</p>}
-          <p className="mt-1 text-xs text-gray-400">{dataHoraBr(aviso.criado_em)}</p>
+          <p className="mt-1 text-xs text-gray-500">{dataHoraBr(aviso.criado_em)}</p>
         </div>
       </div>
 
@@ -126,6 +135,14 @@ function CartaoAviso({ aviso }: { aviso: Aviso }) {
           >
             {comparando ? 'Ocultar comparação' : '⚖️ Comparar'}
           </button>
+        )}
+        {payload?.lote_id && (
+          <Link
+            to={`/lotes/${payload.lote_id}`}
+            className="rounded-full border border-gray-200 bg-white px-4 py-2 text-sm font-medium text-blue-700 transition-colors hover:bg-blue-50"
+          >
+            📋 Ver detalhamento do lote
+          </Link>
         )}
         {notaLink && (
           <Link
@@ -170,17 +187,35 @@ function CartaoAviso({ aviso }: { aviso: Aviso }) {
 
 export default function Avisos() {
   useTitulo('Avisos · AutorizaNF')
-  // Toggle persistente entre telas (Etapa 6.1)
+  // Toggle + página persistentes entre telas (Etapa 6.1 / Fase 1)
   const arquivados = useTelas((s) => s.avisosArquivados)
   const setArquivados = useTelas((s) => s.setAvisosArquivados)
-  const { data, isLoading, isError, error } = useAvisos(arquivados)
+  const pagina = useTelas((s) => s.avisosPagina)
+  const setPagina = useTelas((s) => s.setAvisosPagina)
+  const qc = useQueryClient()
+  const { data, isLoading, isError, error } = useAvisos(arquivados, pagina, POR_PAGINA)
   const marcarLidos = useMarcarAvisosLidos()
+  const paginacao = data?.paginacao ?? null
 
   // Ao abrir a central, zera o badge (marca os abertos como lidos). Só uma vez.
   useEffect(() => {
     marcarLidos.mutate()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  // Página guardada ficou fora do range (arquivou muita coisa) → última válida
+  useEffect(() => {
+    if (paginacao && pagina > paginacao.total_paginas) setPagina(paginacao.total_paginas)
+  }, [paginacao, pagina, setPagina])
+
+  // Prefetch da próxima página em background
+  useEffect(() => {
+    if (!paginacao || pagina >= paginacao.total_paginas) return
+    void qc.prefetchQuery({
+      queryKey: chaves.avisos(arquivados, pagina + 1),
+      queryFn: () => listarAvisos(arquivados, { pagina: pagina + 1, por_pagina: POR_PAGINA }),
+    })
+  }, [qc, arquivados, pagina, paginacao])
 
   const avisos = data?.avisos ?? []
 
@@ -226,11 +261,23 @@ export default function Avisos() {
           </p>
         </div>
       ) : (
-        <div className="space-y-3">
-          {avisos.map((a) => (
-            <CartaoAviso key={a.id} aviso={a} />
-          ))}
-        </div>
+        <>
+          <div className="space-y-3">
+            {avisos.map((a) => (
+              <CartaoAviso key={a.id} aviso={a} />
+            ))}
+          </div>
+          {paginacao && (
+            <Paginador
+              pagina={paginacao.pagina}
+              totalPaginas={paginacao.total_paginas}
+              total={paginacao.total}
+              onMudar={setPagina}
+              rotulo={{ singular: 'aviso', plural: 'avisos' }}
+              className="pt-2"
+            />
+          )}
+        </>
       )}
     </div>
   )

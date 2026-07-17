@@ -4,6 +4,7 @@ import { Hono } from 'hono';
 import {
   lerConfiguracoes,
   normalizarPrefixoGuia,
+  TIPOS_AVISO,
   type Configuracoes,
 } from '../lib/configuracoes';
 
@@ -12,8 +13,6 @@ type Bindings = {
 };
 
 const configuracoesRouter = new Hono<{ Bindings: Bindings }>();
-
-const TIPOS_AVISO = ['duplicata', 'filial', 'nome_parecido', 'divergencia'] as const;
 
 // GET /api/configuracoes — todas as chaves, mescladas com os padrões
 configuracoesRouter.get('/', async (c) => {
@@ -54,6 +53,15 @@ configuracoesRouter.put('/', async (c) => {
       );
     }
     aGravar.push({ chave: 'guia_vencimento_dias', valor: v });
+  }
+
+  // Kill switch da auto-aprovação (Fase 4, freio 4) — booleano estrito
+  if ('auto_aprovacao_ativa' in corpo) {
+    const v = corpo.auto_aprovacao_ativa;
+    if (typeof v !== 'boolean') {
+      return c.json({ ok: false, erro: 'auto_aprovacao_ativa deve ser true ou false.' }, 400);
+    }
+    aGravar.push({ chave: 'auto_aprovacao_ativa', valor: v });
   }
 
   if ('avisos_ativos' in corpo) {

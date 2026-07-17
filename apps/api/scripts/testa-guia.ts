@@ -3,6 +3,8 @@
 // conteúdo extraindo o texto de volta com o unpdf (o mesmo leitor do servidor).
 //   node --experimental-strip-types scripts/testa-guia.ts   (na pasta apps/api)
 import { writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { extractText, getDocumentProxy } from 'unpdf';
 import { gerarPdfGuia } from '../src/lib/guia-pdf.ts';
 
@@ -49,7 +51,10 @@ else { falhou++; console.error(`FALHOU: cabeçalho do PDF ("${cabecalho}")`); }
 if (bytes.length > 20_000) passou++;
 else { falhou++; console.error(`FALHOU: PDF pequeno demais (${bytes.length} bytes — o logo entrou?)`); }
 
-writeFileSync(new URL('../guia-exemplo.pdf', import.meta.url), bytes);
+// Pasta temporária do sistema — nunca suja a raiz do projeto (o arquivo antes
+// vinha parar em apps/api/guia-exemplo.pdf e sobrava como untracked no git).
+const caminhoPdf = join(tmpdir(), 'autorizanf-guia-exemplo.pdf');
+writeFileSync(caminhoPdf, bytes);
 
 // Lê o texto de volta (cópia — o pdf.js detacha o buffer)
 const pdf = await getDocumentProxy(new Uint8Array(bytes.slice(0)));
@@ -76,5 +81,5 @@ contem('rodapé', text, 'painel AutorizaNF');
 contem('hora de Brasília no rodapé', text, '08/07/2026 15:30');
 contem('paginação', text, 'página 1 de 1');
 
-console.log(`\n${passou} passou / ${falhou} falhou (PDF salvo em apps/api/guia-exemplo.pdf)`);
+console.log(`\n${passou} passou / ${falhou} falhou (PDF salvo em ${caminhoPdf})`);
 if (falhou > 0) process.exit(1);

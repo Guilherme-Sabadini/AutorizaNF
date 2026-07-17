@@ -3,7 +3,7 @@
 //   node --experimental-strip-types scripts/testa-parser.ts
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parseDocumentoFiscal, validarDvChave, ufDaChave } from '../src/lib/parser-fiscal.ts';
+import { parseDocumentoFiscal, validarDvChave, ufDaChave, buscarChaveNoTexto } from '../src/lib/parser-fiscal.ts';
 import { normalizarPlaca, extrairPlacaDeTexto, extrairPlacaDeTextos } from '../src/lib/placa.ts';
 import { ufPorCep } from '../src/lib/cep.ts';
 
@@ -94,6 +94,13 @@ if (rNfe.ok) {
     d.itens[1].valor === 33456,
     String(d.itens[1].valor)
   );
+
+  // Fase 1: vencimento explícito da duplicata (cobr/dup) — usa a PRIMEIRA
+  verificar(
+    'NF-e: vencimento da 1ª duplicata (2026-07-15)',
+    d.vencimento === '2026-07-15',
+    String(d.vencimento)
+  );
 }
 
 // ---------- Caso 2: CT-e válido ----------
@@ -140,6 +147,9 @@ if (rCte.ok) {
     d.itens.length === 1 && d.itens[0].valor === 89010,
     d.itens.map((i) => `${i.descricao}:${i.valor}`).join('; ')
   );
+
+  // Fase 1: CT-e não tem duplicata — vencimento sempre null (nunca inventado)
+  verificar('CT-e: vencimento null (sem cobr/dup)', d.vencimento === null, String(d.vencimento));
 }
 
 // ---------- Caso extra: lib de placa (Etapa A3) ----------
@@ -230,6 +240,34 @@ if (casamento) {
       rDv.avisos.join('; ') || '(sem avisos)'
     );
   }
+}
+
+// ---------- Caso 5: busca robusta da chave em texto de PDF ----------
+console.log('\n--- buscarChaveNoTexto (leitura de PDF) ---');
+if (casamento) {
+  const chaveValida = casamento[1] as string;
+  const dvErrado = String((Number(chaveValida[43]) + 1) % 10);
+  const chaveDvErrado = chaveValida.slice(0, 43) + dvErrado;
+  // Agrupada em blocos de 4, como o DANFE imprime embaixo do código de barras
+  const chaveAgrupada = chaveValida.replace(/(\d{4})(?=\d)/g, '$1 ');
+
+  const r1 = buscarChaveNoTexto(`DANFE documento auxiliar CHAVE DE ACESSO ${chaveValida} PROTOCOLO 123`);
+  verificar('chave após o rótulo: acha e DV ok', r1?.chave === chaveValida && r1?.dvOk === true);
+
+  const r2 = buscarChaveNoTexto(`CHAVE  DE\nACESSO ${chaveValida}`);
+  verificar('rótulo com espaço duplo/quebra de linha: acha', r2?.chave === chaveValida);
+
+  const r3 = buscarChaveNoTexto(`Consulte pela chave: ${chaveAgrupada} no site da SEFAZ`);
+  verificar('SEM rótulo, dígitos agrupados de 4 em 4: acha pela varredura', r3?.chave === chaveValida && r3?.dvOk === true);
+
+  const r4 = buscarChaveNoTexto(`CHAVE DE ACESSO PROTOCOLO 135240001234567 ${chaveValida}`);
+  verificar('números (protocolo) entre o rótulo e a chave: desliza e acha a válida', r4?.chave === chaveValida && r4?.dvOk === true);
+
+  const r5 = buscarChaveNoTexto('Documento sem chave nenhuma, só texto R$ 1.234,56');
+  verificar('texto sem chave: null', r5 === null);
+
+  const r6 = buscarChaveNoTexto(`CHAVE DE ACESSO ${chaveDvErrado}`);
+  verificar('DV errado: devolve a chave com dvOk=false (usa e avisa)', r6?.chave === chaveDvErrado && r6?.dvOk === false);
 }
 
 // ---------- Resumo ----------

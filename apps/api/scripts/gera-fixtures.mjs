@@ -95,6 +95,18 @@ const xmlNfe = `<?xml version="1.0" encoding="UTF-8"?>
           <vNF>1234.56</vNF>
         </ICMSTot>
       </total>
+      <cobr>
+        <dup>
+          <nDup>001</nDup>
+          <dVenc>2026-07-15</dVenc>
+          <vDup>617.28</vDup>
+        </dup>
+        <dup>
+          <nDup>002</nDup>
+          <dVenc>2026-08-15</dVenc>
+          <vDup>617.28</vDup>
+        </dup>
+      </cobr>
       <infAdic>
         <infCpl>Pagamento em 28 dias. Veiculo BRA2E19 atendido no patio.</infCpl>
       </infAdic>

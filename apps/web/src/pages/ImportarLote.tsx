@@ -3,6 +3,7 @@
 // arquivo, IA nas NFS-e) e POST /notas (cadastra). Concorrência limitada pra
 // não sobrecarregar a IA. Revisão em lista antes de confirmar em bloco.
 import { useEffect, useRef, useState, type DragEvent } from 'react'
+import SelectBonito from '../components/SelectBonito'
 import { Link, useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
 import {
@@ -47,6 +48,15 @@ interface ItemImport {
   notaExistente?: NotaExistente | null
   /** Raiz de CNPJ conhecida, unidade nova — possível filial (Etapa 1.2) */
   possivelFilial?: PossivelFilial | null
+  /** Política do fornecedor (Fase 1) — repassados no cadastro em bloco */
+  categoriaSugerida?: string | null
+  vencimentoSugerido?: string | null
+  /** Não-nulo quando o CNPJ é de fornecedor BLOQUEADO (Fase 1) */
+  bloqueado?: { nome: string | null } | null
+  /** true = fornecedor "placa não obrigatória" (item 3) — não avisa falta de placa */
+  fornecedorPlacaDispensada?: boolean
+  /** true = aprovador padrão é o Estoque (0036) — vai pra fila do estoque */
+  rotaEstoque?: boolean
 }
 
 function extensao(nome: string): string {
@@ -72,6 +82,9 @@ async function processarPool<T>(
   )
   await Promise.all(trabalhadores)
 }
+
+// Valor sentinela do seletor de destinatário: "Estoque" (fila compartilhada, 0036)
+const ROTA_ESTOQUE = '__estoque__'
 
 function rotuloDestinatario(g: Gestor): string {
   if (g.tipo === 'manutencao') {
@@ -115,12 +128,20 @@ export default function ImportarLote() {
       const existente = resultado.nota_existente
       atualizarItem(item.id, {
         dados: resultado.dados,
-        gestorId: resultado.gestor_sugerido_id ?? '',
+        // Fornecedor com aprovador padrão = Estoque já entra roteado pra fila
+        gestorId: resultado.fornecedor_rota_estoque
+          ? ROTA_ESTOQUE
+          : resultado.gestor_sugerido_id ?? '',
         status: resultado.duplicada ? 'duplicada' : 'pronta',
         placa: resultado.placa,
         alertaRecusa: resultado.alerta_recusa,
         notaExistente: existente,
         possivelFilial: resultado.possivel_filial,
+        categoriaSugerida: resultado.categoria_sugerida,
+        vencimentoSugerido: resultado.vencimento_sugerido,
+        bloqueado: resultado.fornecedor_bloqueado,
+        fornecedorPlacaDispensada: resultado.fornecedor_placa_dispensada,
+        rotaEstoque: resultado.fornecedor_rota_estoque,
         mensagem: resultado.duplicada
           ? existente
             ? `Já está no sistema — status: ${STATUS_LABEL[existente.status]}${
@@ -178,12 +199,20 @@ export default function ImportarLote() {
   async function cadastrarItem(item: ItemImport) {
     if (!item.dados || !item.gestorId) return
     atualizarItem(item.id, { status: 'cadastrando', mensagem: null })
-    const dados: DadosNovaNota = { tipo: item.dados.tipo, gestor_id: item.gestorId }
+    const paraEstoque = item.gestorId === ROTA_ESTOQUE
+    const dados: DadosNovaNota = {
+      tipo: item.dados.tipo,
+      ...(paraEstoque ? { rota_estoque: true } : { gestor_id: item.gestorId }),
+    }
     if (item.dados.tipo === 'nfse') {
       dados.emitente_nome = item.dados.emitente_nome ?? ''
       if (item.dados.emitente_cnpj) dados.emitente_cnpj = item.dados.emitente_cnpj
       if (item.dados.numero) dados.numero = item.dados.numero
       dados.valor = item.dados.valor ?? undefined
+      // Bruto só existe quando a IA achou retenção (bruto > líquido). O `valor`
+      // acima é o LÍQUIDO — o que se paga. Sem isto, o lote perdia a retenção
+      // que a análise tinha lido.
+      if (item.dados.valor_bruto != null) dados.valor_bruto = item.dados.valor_bruto
       if (item.dados.data_emissao) dados.data_emissao = item.dados.data_emissao
       if (item.dados.uf_emitente) dados.uf_emitente = item.dados.uf_emitente
       if (item.placa) dados.placa = item.placa
@@ -191,9 +220,17 @@ export default function ImportarLote() {
       // NF-e/CT-e de PDF: manda o nome caso o backend precise (XML ele ignora)
       dados.emitente_nome = item.dados.emitente_nome
     }
+    // Política do fornecedor (Fase 1): categoria padrão e vencimento sugerido
+    // seguem pro cadastro (o servidor valida/reaplica os próprios padrões)
+    if (item.categoriaSugerida) dados.categoria = item.categoriaSugerida
+    if (item.vencimentoSugerido) dados.boleto_vencimento = item.vencimentoSugerido
     try {
-      await criarNota({ arquivo: item.file, dados })
-      atualizarItem(item.id, { status: 'cadastrada', mensagem: null })
+      const { auto_aprovada } = await criarNota({ arquivo: item.file, dados })
+      atualizarItem(item.id, {
+        status: 'cadastrada',
+        // Fase 4: auto-aprovação nunca é silenciosa — o item mostra o selo
+        mensagem: auto_aprovada ? '⚡ AUTO-APROVADA por regra — já está na fila a pagar' : null,
+      })
     } catch (e) {
       // Duplicata barrada no salvar (Etapa 1) vira "Já cadastrada" com o link
       if (e instanceof ApiError && e.status === 409 && e.nota_existente) {
@@ -269,7 +306,7 @@ export default function ImportarLote() {
         <p className="text-sm font-medium text-gray-700">
           Arraste os arquivos aqui ou clique para escolher
         </p>
-        <p className="mt-1 text-xs text-gray-400">
+        <p className="mt-1 text-xs text-gray-500">
           XML (NF-e/CT-e) ou PDF (DANFE ou NFS-e) · até 10 MB cada
         </p>
         <input
@@ -291,7 +328,7 @@ export default function ImportarLote() {
           <div className="card flex flex-wrap items-center justify-between gap-3 p-4">
             <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-gray-600">
               <span>{itens.length} arquivo{itens.length > 1 ? 's' : ''}</span>
-              {analisando > 0 && <span className="text-gray-400">· {analisando} lendo…</span>}
+              {analisando > 0 && <span className="text-gray-500">· {analisando} lendo…</span>}
               {prontas > 0 && <span className="text-green-700">· {prontas} pronta{prontas > 1 ? 's' : ''}</span>}
               {duplicadas > 0 && <span className="text-yellow-700">· {duplicadas} duplicada{duplicadas > 1 ? 's' : ''}</span>}
               {erros > 0 && <span className="text-red-600">· {erros} com erro</span>}
@@ -323,7 +360,10 @@ export default function ImportarLote() {
               const editavel = item.status === 'pronta' || item.status === 'duplicada'
               const destinatario = gestores.find((g) => g.id === item.gestorId)
               const semPlaca =
-                editavel && !item.placa && destinatario?.tipo === 'manutencao'
+                editavel &&
+                !item.placa &&
+                destinatario?.tipo === 'manutencao' &&
+                !item.fornecedorPlacaDispensada
               return (
                 <div key={item.id} className="flex flex-wrap items-center gap-3 p-4 sm:flex-nowrap">
                   <div className="min-w-0 flex-1">
@@ -375,6 +415,19 @@ export default function ImportarLote() {
                         )}
                       </p>
                     )}
+                    {item.bloqueado && (
+                      <p className="mt-0.5 text-xs font-semibold text-red-700">
+                        🚫 Fornecedor BLOQUEADO
+                        {item.bloqueado.nome ? ` — ${item.bloqueado.nome}` : ''} — confira
+                        antes de cadastrar.
+                      </p>
+                    )}
+                    {item.rotaEstoque && item.status !== 'duplicada' && (
+                      <p className="mt-0.5 text-xs font-medium text-purple-700">
+                        📦 Vai pra fila do Estoque (aprovador padrão do fornecedor) — não
+                        vai pro gestor regional.
+                      </p>
+                    )}
                     {item.possivelFilial && item.status !== 'duplicada' && (
                       <p className="mt-0.5 text-xs text-blue-700">
                         🏢 Possível filial de{' '}
@@ -393,21 +446,17 @@ export default function ImportarLote() {
 
                   {/* Destinatário (editável só quando dá pra cadastrar) */}
                   {editavel && (
-                    <select
-                      value={item.gestorId}
-                      onChange={(e) => atualizarItem(item.id, { gestorId: e.target.value })}
-                      className={`campo h-10 w-full sm:w-56 ${
-                        !item.gestorId ? 'border-amber-300' : ''
-                      }`}
-                      aria-label="Destinatário"
-                    >
-                      <option value="">Escolher destinatário…</option>
-                      {gestores.map((g) => (
-                        <option key={g.id} value={g.id}>
-                          {rotuloDestinatario(g)}
-                        </option>
-                      ))}
-                    </select>
+                    <SelectBonito
+                      rotulo="Destinatário"
+                      valor={item.gestorId}
+                      aoMudar={(v) => atualizarItem(item.id, { gestorId: v })}
+                      classeGatilho={`w-full sm:w-56 ${!item.gestorId ? 'border-amber-300' : ''}`}
+                      opcoes={[
+                        { valor: '', label: 'Escolher destinatário…' },
+                        { valor: ROTA_ESTOQUE, label: '📦 Estoque (fila compartilhada)' },
+                        ...gestores.map((g) => ({ valor: g.id, label: rotuloDestinatario(g) })),
+                      ]}
+                    />
                   )}
 
                   <span className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-medium ${info.cor}`}>

@@ -3,14 +3,31 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import gestoresRouter from './routes/gestores';
 import fornecedoresRouter from './routes/fornecedores';
+import categoriasRouter from './routes/categorias';
 import guiasRouter from './routes/guias';
+import lotesRouter from './routes/lotes';
 import avisosRouter from './routes/avisos';
 import configuracoesRouter from './routes/configuracoes';
+import delegacoesRouter from './routes/delegacoes';
+import regrasRouter from './routes/regras';
 import notasRouter from './routes/notas';
+import estoqueRouter from './routes/estoque';
+import lembretesRouter from './routes/lembretes';
 import publicoRouter from './routes/publico';
+import aprovadorRouter from './routes/aprovador';
+import importarRouter from './routes/importar';
 import adminRouter from './routes/admin';
-import { exigirAutenticacao } from './middleware/autenticacao';
+import usuariosRouter from './routes/usuarios';
+import {
+  exigirAutenticacao,
+  bloquearLeituraSomente,
+  bloquearEstoque,
+  exigirEscritaConfig,
+  exigirPapel,
+  type Variables,
+} from './middleware/autenticacao';
 import { limparRegistrosAntigos } from './lib/limpeza';
+import { gerarAvisosSlaParado, gerarAvisosContasRecorrentes } from './lib/avisos';
 
 // Bindings do ambiente Cloudflare (definidos no wrangler.toml + secrets)
 type Bindings = {
@@ -24,9 +41,11 @@ type Bindings = {
   ADMIN_PASSWORD: string;
   /** Secret do HMAC da sessão admin — `npx wrangler secret put SESSION_SECRET` */
   SESSION_SECRET: string;
+  /** Chave da importação automática de XML — `npx wrangler secret put INGEST_API_KEY` */
+  INGEST_API_KEY?: string;
 };
 
-const app = new Hono<{ Bindings: Bindings }>();
+const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
 // Origens fixas permitidas (dev local + produção no Pages)
 const ORIGENS_PERMITIDAS = [
@@ -71,36 +90,83 @@ app.get('/api/health/db', async (c) => {
 
     return c.json({ ok: true, gestores: resultado?.total ?? 0 });
   } catch (erro) {
-    const mensagem = erro instanceof Error ? erro.message : String(erro);
-    return c.json({ ok: false, erro: mensagem }, 500);
+    // Rota pública — o detalhe do erro do banco fica só no log (a mensagem
+    // crua expunha nome de tabela/detalhe interno do D1 pra qualquer um)
+    console.error('health/db falhou:', erro);
+    return c.json({ ok: false, erro: 'Banco indisponível.' }, 500);
   }
 });
 
-// Login/logout/sessão da área admin (Etapa 4) — o login em si não exige sessão
+// Login/logout/sessão/senha — o login em si não exige sessão (as rotas que
+// precisam de sessão fazem a checagem internamente)
 app.route('/api/admin', adminRouter);
 
-// Rotas de negócio (Etapa 1: gestores + notas) — protegidas por sessão admin
-app.use('/api/gestores', exigirAutenticacao);
-app.use('/api/gestores/*', exigirAutenticacao);
-app.use('/api/fornecedores', exigirAutenticacao);
-app.use('/api/fornecedores/*', exigirAutenticacao);
-app.use('/api/notas', exigirAutenticacao);
-app.use('/api/notas/*', exigirAutenticacao);
-app.use('/api/guias', exigirAutenticacao);
-app.use('/api/guias/*', exigirAutenticacao);
-app.use('/api/avisos', exigirAutenticacao);
-app.use('/api/avisos/*', exigirAutenticacao);
-app.use('/api/configuracoes', exigirAutenticacao);
-app.use('/api/configuracoes/*', exigirAutenticacao);
+// Autorização por papel (RBAC, migration 0026):
+//  - Operacional (notas, fornecedores, categorias, guias, avisos): leitura pra
+//    qualquer autenticado; escrita bloqueada pro visualizador.
+const GRUPOS_OPERACIONAIS = [
+  '/api/notas',
+  '/api/fornecedores',
+  '/api/categorias',
+  '/api/guias',
+  '/api/avisos',
+  '/api/lotes',
+];
+for (const base of GRUPOS_OPERACIONAIS) {
+  app.use(base, exigirAutenticacao, bloquearEstoque, bloquearLeituraSomente);
+  app.use(`${base}/*`, exigirAutenticacao, bloquearEstoque, bloquearLeituraSomente);
+}
+
+//  - Configuração (gestores, configuracoes, delegacoes, regras): leitura pra
+//    qualquer autenticado; escrita só administrador+ (bloqueia operador também).
+const GRUPOS_CONFIG = [
+  '/api/gestores',
+  '/api/configuracoes',
+  '/api/delegacoes',
+  '/api/regras',
+];
+for (const base of GRUPOS_CONFIG) {
+  app.use(base, exigirAutenticacao, bloquearEstoque, exigirEscritaConfig);
+  app.use(`${base}/*`, exigirAutenticacao, bloquearEstoque, exigirEscritaConfig);
+}
+
+//  - Usuários (a área "só eu vejo"): tudo só pro admin principal.
+app.use('/api/usuarios', exigirAutenticacao, exigirPapel('admin_principal'));
+app.use('/api/usuarios/*', exigirAutenticacao, exigirPapel('admin_principal'));
+
+//  - Lembretes (agenda PESSOAL, privada por usuário): basta estar autenticado.
+//    Sem bloquearLeituraSomente de propósito — até o visualizador cuida da
+//    própria lista; cada rota filtra por usuario_id, ninguém vê a do outro.
+app.use('/api/lembretes', exigirAutenticacao, bloquearEstoque);
+app.use('/api/lembretes/*', exigirAutenticacao, bloquearEstoque);
+
+//  - Estoque (a fila do estoque): o dono da área (papel 'estoque') e operador+
+//    (pra você conferir/gerenciar). NÃO leva bloquearEstoque — é a área DELE.
+app.use('/api/estoque', exigirAutenticacao, exigirPapel('estoque', 'operador', 'administrador', 'admin_principal'));
+app.use('/api/estoque/*', exigirAutenticacao, exigirPapel('estoque', 'operador', 'administrador', 'admin_principal'));
+
 app.route('/api/gestores', gestoresRouter);
 app.route('/api/fornecedores', fornecedoresRouter);
+app.route('/api/categorias', categoriasRouter);
 app.route('/api/guias', guiasRouter);
 app.route('/api/avisos', avisosRouter);
 app.route('/api/configuracoes', configuracoesRouter);
+app.route('/api/delegacoes', delegacoesRouter);
+app.route('/api/regras', regrasRouter);
 app.route('/api/notas', notasRouter);
+app.route('/api/estoque', estoqueRouter);
+app.route('/api/lembretes', lembretesRouter);
+app.route('/api/lotes', lotesRouter);
+app.route('/api/usuarios', usuariosRouter);
+
+// Importação automática de XML (baixador de NFS-e) — autenticada por chave
+// (X-API-Key), NÃO por sessão; a checagem fica dentro do próprio router.
+app.route('/api/importar', importarRouter);
 
 // Rotas PÚBLICAS do magic link (Etapa 2) — só o token as protege
 app.route('/api/publico', publicoRouter);
+// Página PERMANENTE do aprovador (/p/<token>) — token derivado por HMAC + PIN
+app.route('/api/aprovador', aprovadorRouter);
 
 // Erro não tratado vira JSON no mesmo formato do resto da API
 app.onError((erro, c) => {
@@ -120,6 +186,20 @@ export default {
     ctx.waitUntil(
       limparRegistrosAntigos(env.DB).catch((erro) => {
         console.error('Limpeza periódica falhou:', erro);
+      })
+    );
+    // Fase 2: o cron passou a AGIR sobre o SLA — nota parada há >48h vira aviso
+    // na Central (dedupe por nota). Só medir não resolvia (a tela Desempenho já
+    // media); agora o admin é avisado. Erro aqui nunca derruba a limpeza.
+    ctx.waitUntil(
+      gerarAvisosSlaParado(env.DB, new Date()).catch((erro) => {
+        console.error('Avisos de SLA falharam:', erro);
+      })
+    );
+    // Estágio 7: lembrete de vencimento das contas recorrentes no sino.
+    ctx.waitUntil(
+      gerarAvisosContasRecorrentes(env.DB, new Date()).catch((erro) => {
+        console.error('Avisos de contas recorrentes falharam:', erro);
       })
     );
   },

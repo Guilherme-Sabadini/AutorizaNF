@@ -5,3 +5,6 @@ dist/
 .env.*
 .dev.vars
 *.log
+
+# Backups com dados reais de producao — NUNCA commitar
+backup-*.sql

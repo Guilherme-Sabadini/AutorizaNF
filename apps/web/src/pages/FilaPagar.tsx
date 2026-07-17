@@ -5,9 +5,10 @@
 // Dados via React Query: voltar pra esta tela é instantâneo (cache).
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
+import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import type { ItemFilaPagar } from '../lib/api'
-import { useDesfazerFinanceiro, useFilaPagar, useMarcarFinanceiro } from '../hooks/queries'
+import { obterNota, type ItemFilaPagar } from '../lib/api'
+import { chaves, useDesfazerFinanceiro, useFilaPagar, useMarcarFinanceiro } from '../hooks/queries'
 import { dataBr, dinheiro, TIPO_LABEL } from '../lib/formato'
 import {
   descricaoVencimento,
@@ -34,6 +35,16 @@ function LinhasSkeleton() {
 
 export default function FilaPagar() {
   const navigate = useNavigate()
+  const qc = useQueryClient()
+
+  // Fluidez: pré-carrega o detalhe da nota no hover da linha
+  function prefetchNota(id: string) {
+    void qc.prefetchQuery({
+      queryKey: chaves.nota(id),
+      queryFn: () => obterNota(id),
+      staleTime: 30_000,
+    })
+  }
 
   const { data, isLoading, isError, error } = useFilaPagar()
   const notas = data?.notas ?? []
@@ -78,8 +89,8 @@ export default function FilaPagar() {
             vencimento.
           </p>
         </div>
-        <div className="rounded-3xl bg-white px-6 py-4 text-right shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
-          <p className="text-xs uppercase tracking-wide text-gray-400">
+        <div className="card px-6 py-4 text-right">
+          <p className="text-xs uppercase tracking-wide text-gray-500">
             Total na fila
           </p>
           {isLoading ? (
@@ -98,11 +109,11 @@ export default function FilaPagar() {
         </div>
       )}
 
-      <div className="overflow-hidden rounded-3xl bg-white shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
+      <div className="overflow-hidden card">
         <div className="overflow-x-auto">
           <table className="w-full min-w-max text-left text-sm">
             <thead>
-              <tr className="text-xs font-medium uppercase tracking-wide text-gray-400">
+              <tr className="text-xs font-medium uppercase tracking-wide text-gray-500">
                 <th className="px-4 py-3.5">Urgência</th>
                 <th className="px-4 py-3.5">Vencimento</th>
                 <th className="px-4 py-3.5">Emitente</th>
@@ -140,6 +151,7 @@ export default function FilaPagar() {
                     <tr
                       key={nota.id}
                       onClick={() => navigate(`/notas/${nota.id}`)}
+                      onMouseEnter={() => prefetchNota(nota.id)}
                       className="cursor-pointer border-t border-gray-100 transition-colors hover:bg-gray-50"
                     >
                       <td className="px-4 py-3.5">
@@ -170,7 +182,7 @@ export default function FilaPagar() {
                         {nota.boleto_valor !== null &&
                           nota.boleto_valor !== nota.valor && (
                             <span
-                              className="ml-1 text-xs font-normal text-gray-400"
+                              className="ml-1 text-xs font-normal text-gray-500"
                               title={`Valor da nota: ${dinheiro(nota.valor)}`}
                             >
                               (boleto)

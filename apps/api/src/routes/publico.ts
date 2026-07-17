@@ -14,8 +14,9 @@ import {
   BLOQUEIO_MINUTOS,
   MENSAGEM_BLOQUEIO,
 } from '../lib/bloqueio';
-import { normalizarPlaca } from '../lib/placa';
+import { normalizarPlaca, normalizarPlacas } from '../lib/placa';
 import { buscarRecusaSemelhante } from '../lib/alertas';
+import { verificarLotesConcluidos } from '../lib/lote';
 import { arrayBufferParaBase64 } from '../lib/ia-extracao';
 
 type Bindings = {
@@ -95,10 +96,14 @@ async function resolverToken(env: Bindings, tokenApresentado: string): Promise<T
 type Situacao = 'ativa' | 'expirada' | 'invalidada';
 
 function situacaoDoToken(statusToken: string): Situacao {
-  if (statusToken === 'expirado') return 'expirada';
+  if (statusToken === 'ativo') return 'ativa';
   if (statusToken === 'invalidado') return 'invalidada';
-  // 'consumido' (de tokens antigos) e 'ativo' contam como acesso ativo à fila
-  return 'ativa';
+  // Só 'ativo' abre a fila. 'expirado', 'consumido' (tokens ANTIGOS já usados,
+  // da era pré-fila) e qualquer status inesperado NÃO dão acesso. Antes
+  // 'consumido' caía em 'ativa', então um link velho já usado E vencido
+  // continuava abrindo a fila do gestor (furava uso único + expiração de 7
+  // dias). Ver análise 08/07/2026.
+  return 'expirada';
 }
 
 /** Valida o PIN apresentado contra o hash do gestor (tempo constante). Se o
@@ -155,6 +160,44 @@ async function validarPinComBloqueio(
   return c.json({ ok: false, erro: 'PIN incorreto.' }, 401);
 }
 
+// ---- Passe de acesso ao documento ----
+// O documento da nota é aberto por um <a href> (que não manda PIN nem header
+// de sessão). Pra não deixar o documento sair só com o link — driblando a 2ª
+// camada, que é o PIN — a /fila emite, DEPOIS de conferir o PIN, um "passe"
+// curto assinado (HMAC com SESSION_SECRET) preso ao gestor. O /arquivo exige
+// esse passe quando o gestor tem PIN. Quem tem o link mas não o PIN nunca
+// consegue um passe válido. Ver análise 08/07/2026 (documento vazava sem PIN).
+// Validade de 2h: o passe só é emitido na /fila (não se renova sozinho), então
+// precisa cobrir a sessão inteira de um gestor revisando um lote grande com
+// calma — com menos (30 min), o "Ver a nota" morria no meio da revisão e o
+// gestor teria que recarregar e redigitar o PIN. O custo é que uma URL de
+// /arquivo vazada (com o passe na query) vale por até 2h; aceitável, porque
+// ela só existe pra quem já passou pelo PIN.
+const VALIDADE_PASSE_ARQUIVO_MS = 2 * 60 * 60 * 1000; // 2 horas
+
+// Exportados: a página permanente do aprovador (routes/aprovador.ts) usa o
+// MESMO passe (assinado com SESSION_SECRET, preso ao gestor) pros arquivos.
+export async function emitirPasseArquivo(env: { SESSION_SECRET: string }, gestorId: string): Promise<string> {
+  const expira = Date.now() + VALIDADE_PASSE_ARQUIVO_MS;
+  const assinatura = await hashToken(`${gestorId}.${expira}`, env.SESSION_SECRET);
+  return `${expira}.${assinatura}`;
+}
+
+export async function passeArquivoValido(
+  env: { SESSION_SECRET: string },
+  gestorId: string,
+  passe: unknown
+): Promise<boolean> {
+  if (typeof passe !== 'string') return false;
+  const ponto = passe.indexOf('.');
+  if (ponto <= 0) return false;
+  const expira = Number(passe.slice(0, ponto));
+  const assinatura = passe.slice(ponto + 1);
+  if (!Number.isFinite(expira) || expira < Date.now()) return false;
+  const esperado = await hashToken(`${gestorId}.${expira}`, env.SESSION_SECRET);
+  return compararEmTempoConstante(assinatura, esperado);
+}
+
 // Resumo público de uma nota da fila — SEM boleto, SEM dados internos
 type LinhaFila = {
   id: string;
@@ -168,12 +211,17 @@ type LinhaFila = {
   natureza_operacao: string | null;
   data_emissao: string | null;
   placa: string | null;
+  placas: string | null;
   placa_ausente: number;
   itens_json: string | null;
   resumo_ia: string | null;
+  /** Resumo padrão do fornecedor (item 6) — fallback quando a nota não tem resumo */
+  forn_resumo_padrao: string | null;
   /** 1 = esta nota pede códigos de estoque (flag da nota OU do fornecedor) */
   pede_estoque: number;
   arquivo_r2_key: string | null;
+  /** DANFE gerado do XML (documento auxiliar) — pro "Ver a nota" do XML */
+  danfe_r2_key: string | null;
 };
 
 /** Itens/serviços da nota, do mais caro pro mais barato (os sem valor ficam
@@ -206,6 +254,19 @@ function itensOrdenados(
     .sort((a, b) => (b.valor ?? -1) - (a.valor ?? -1));
 }
 
+/** Lista canônica de placas da nota (Fase 3C), com fallback pra placa única. */
+function lerPlacasFila(placasJson: string | null, placa: string | null): string[] {
+  if (placasJson) {
+    try {
+      const v = JSON.parse(placasJson);
+      if (Array.isArray(v)) return normalizarPlacas(v as unknown[] as string[]);
+    } catch {
+      // JSON corrompido: cai no fallback
+    }
+  }
+  return placa ? normalizarPlacas([placa]) : [];
+}
+
 function itemFila(n: LinhaFila) {
   return {
     nota_id: n.id,
@@ -222,16 +283,19 @@ function itemFila(n: LinhaFila) {
     // DANFE de NF-e/CT-e) — o gestor de estoque também quer conferir a nota.
     // Documento XML não abre (mostrar XML cru no celular não ajuda; os itens
     // já aparecem estruturados no card).
-    tem_pdf: n.arquivo_r2_key?.endsWith('.pdf') ?? false,
+    // "Ver a nota" aparece quando há PDF do documento OU o DANFE gerado do XML
+    tem_pdf: (n.arquivo_r2_key?.endsWith('.pdf') || !!n.danfe_r2_key) ?? false,
     placa: n.placa,
+    placas: lerPlacasFila(n.placas, n.placa),
     placa_ausente: n.placa_ausente === 1,
     // Etapa 5: habilita os campos de código de estoque no card do gestor
     pede_estoque: n.pede_estoque === 1,
     itens: itensOrdenados(n.itens_json),
-    // Frase da IA pro gestor bater o olho e decidir (Etapa A2); pode ser null
-    // se o resumo em background ainda não rodou ou falhou — aí o card mostra
-    // só emitente/valor, que já são grandes.
-    resumo_ia: n.resumo_ia,
+    // Frase pro gestor bater o olho e decidir (Etapa A2). Prioridade: o resumo
+    // da própria nota (gerado pela IA ou editado pelo admin, item 4); se a nota
+    // não tiver, cai no resumo padrão do fornecedor (item 6). null nos dois →
+    // o card mostra só emitente/valor, que já são grandes.
+    resumo_ia: n.resumo_ia ?? (n.forn_resumo_padrao?.trim() || null),
   };
 }
 
@@ -302,8 +366,9 @@ publicoRouter.post('/:token/fila', async (c) => {
   // pede_estoque: flag da própria nota OU do cadastro do fornecedor (Etapa 5)
   const { results } = await c.env.DB.prepare(
     `SELECT n.id, n.tipo, n.numero, n.serie, n.emitente_nome, n.emitente_cnpj,
-            n.uf_emitente, n.valor, n.natureza_operacao, n.data_emissao, n.placa,
-            n.placa_ausente, n.itens_json, n.resumo_ia, n.arquivo_r2_key,
+            n.uf_emitente, n.valor, n.natureza_operacao, n.data_emissao, n.placa, n.placas,
+            n.placa_ausente, n.itens_json, n.resumo_ia, n.arquivo_r2_key, n.danfe_r2_key,
+            f.resumo_padrao AS forn_resumo_padrao,
             (n.estoque = 1 OR COALESCE(f.estoque, 0) = 1) AS pede_estoque
      FROM notas n
      LEFT JOIN fornecedores f ON f.cnpj = n.emitente_cnpj
@@ -313,11 +378,37 @@ publicoRouter.post('/:token/fila', async (c) => {
     .bind(linha.gestor_id)
     .all<LinhaFila>();
 
+  // Anexos (Fase 3E) das notas da fila, numa consulta só — o gestor vê as
+  // Ordens de Serviço (com o resumo da IA quando houver) e abre cada uma pelo
+  // mesmo esquema seguro do documento (token + passe pós-PIN).
+  const anexosPorNota = new Map<
+    string,
+    { id: string; tipo: string; nome: string; resumo_ia: string | null }[]
+  >();
+  // Em blocos de 50: o D1 limita 100 parâmetros por query — uma fila com
+  // 100+ notas estouraria o IN e derrubaria a fila inteira (500).
+  for (let i = 0; i < results.length; i += 50) {
+    const bloco = results.slice(i, i + 50);
+    const ph = bloco.map(() => '?').join(',');
+    const { results: anexos } = await c.env.DB.prepare(
+      `SELECT id, nota_id, tipo, nome, resumo_ia FROM nota_anexos
+       WHERE nota_id IN (${ph}) ORDER BY criado_em, rowid`
+    )
+      .bind(...bloco.map((n) => n.id))
+      .all<{ id: string; nota_id: string; tipo: string; nome: string; resumo_ia: string | null }>();
+    for (const a of anexos) {
+      const lista = anexosPorNota.get(a.nota_id) ?? [];
+      lista.push({ id: a.id, tipo: a.tipo, nome: a.nome, resumo_ia: a.resumo_ia });
+      anexosPorNota.set(a.nota_id, lista);
+    }
+  }
+
   // C3: por nota, procura uma recusa anterior parecida (mesmo CNPJ + número
   // ou valor ±5%). Volume da fila é baixo, então uma consulta por nota é ok.
   const pendentes = await Promise.all(
     results.map(async (n) => ({
       ...itemFila(n),
+      anexos: anexosPorNota.get(n.id) ?? [],
       alerta_recusa: await buscarRecusaSemelhante(c.env.DB, {
         emitenteCnpj: n.emitente_cnpj,
         valor: n.valor,
@@ -327,10 +418,18 @@ publicoRouter.post('/:token/fila', async (c) => {
     }))
   );
 
+  // Passe curto pra abrir o documento (o <a href> não manda PIN) — só depois
+  // do PIN conferido acima. Sem gestor definido não há fila, mas por garantia
+  // devolve null.
+  const acessoArquivos = linha.gestor_id
+    ? await emitirPasseArquivo(c.env, linha.gestor_id)
+    : null;
+
   return c.json({
     ok: true,
     gestor_nome: linha.gestor_nome,
     nota_link_id: linha.nota_id,
+    acesso_arquivos: acessoArquivos,
     pendentes,
   });
 });
@@ -507,6 +606,15 @@ publicoRouter.post('/:token/responder', async (c) => {
     c.req.header('user-agent') ?? null
   );
 
+  // Estágio 8: se esta decisão fechou algum lote enviado por link, o sino avisa.
+  // Roda em background — nunca atrasa nem quebra a resposta ao gestor.
+  const verificacaoLote = verificarLotesConcluidos(c.env.DB, notaId, agora);
+  try {
+    c.executionCtx.waitUntil(verificacaoLote);
+  } catch {
+    void verificacaoLote; // ambiente sem waitUntil (teste local)
+  }
+
   return c.json({ ok: true, resultado: novoStatus, respondida_em: agora, nota_id: notaId });
 });
 
@@ -559,10 +667,12 @@ publicoRouter.post('/:token/placa', async (c) => {
 
   const agora = new Date().toISOString();
   await c.env.DB.batch([
+    // A faixa "falta a placa" só aparece quando a nota está sem placa, então
+    // aqui a lista canônica (Fase 3C) passa a ser [placa] — placa (1ª) em sincronia.
     c.env.DB.prepare(
-      `UPDATE notas SET placa = ?, placa_origem = 'manual', placa_ausente = 0, atualizada_em = ?
+      `UPDATE notas SET placa = ?, placas = ?, placa_origem = 'manual', placa_ausente = 0, atualizada_em = ?
        WHERE id = ? AND status = 'enviada_gestor'`
-    ).bind(placa, agora, notaId),
+    ).bind(placa, JSON.stringify([placa]), agora, notaId),
     c.env.DB.prepare(
       `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
        VALUES (?, ?, 'placa_editada', ?, ?, ?, ?)`
@@ -683,22 +793,39 @@ publicoRouter.get('/:token/arquivo', async (c) => {
     return c.json({ ok: false, erro: 'Arquivo não disponível.' }, 404);
   }
 
+  // 2ª camada: se o gestor tem PIN, o documento só sai com um passe válido
+  // (emitido pela /fila DEPOIS do PIN conferido). Sem isso, quem tivesse só o
+  // link baixava o documento sem passar pelo PIN. Ver análise 08/07/2026.
+  if (linha.pin_hash) {
+    const passe = c.req.query('acesso');
+    if (!linha.gestor_id || !(await passeArquivoValido(c.env, linha.gestor_id, passe))) {
+      return c.json({ ok: false, erro: 'Arquivo não disponível.' }, 404);
+    }
+  }
+
   const notaId = c.req.query('nota') ?? linha.nota_id;
   const nota = await c.env.DB.prepare(
-    'SELECT gestor_id, arquivo_r2_key FROM notas WHERE id = ?'
+    'SELECT gestor_id, arquivo_r2_key, danfe_r2_key FROM notas WHERE id = ?'
   )
     .bind(notaId)
-    .first<{ gestor_id: string | null; arquivo_r2_key: string | null }>();
-  if (!nota || nota.gestor_id !== linha.gestor_id || !nota.arquivo_r2_key) {
+    .first<{ gestor_id: string | null; arquivo_r2_key: string | null; danfe_r2_key: string | null }>();
+  if (!nota || nota.gestor_id !== linha.gestor_id) {
     return c.json({ ok: false, erro: 'Arquivo não disponível.' }, 404);
   }
 
-  const objeto = await c.env.STORAGE.get(nota.arquivo_r2_key);
+  // Documento em PDF → serve o próprio; XML → serve o DANFE gerado (o XML cru
+  // não ajuda no celular). Sem PDF e sem DANFE → 404 (nem aparece o botão).
+  const chave = nota.arquivo_r2_key?.endsWith('.pdf') ? nota.arquivo_r2_key : nota.danfe_r2_key;
+  if (!chave) {
+    return c.json({ ok: false, erro: 'Arquivo não disponível.' }, 404);
+  }
+
+  const objeto = await c.env.STORAGE.get(chave);
   if (!objeto) {
     return c.json({ ok: false, erro: 'Arquivo não disponível.' }, 404);
   }
 
-  const nomeArquivo = nota.arquivo_r2_key.split('/').pop() ?? 'documento';
+  const nomeArquivo = chave.split('/').pop() ?? 'documento';
   return new Response(objeto.body, {
     status: 200,
     headers: {
@@ -706,6 +833,54 @@ publicoRouter.get('/:token/arquivo', async (c) => {
         objeto.httpMetadata?.contentType ??
         (nomeArquivo.endsWith('.xml') ? 'application/xml' : 'application/pdf'),
       'Content-Disposition': `inline; filename="${nomeArquivo}"`,
+    },
+  });
+});
+
+// GET /api/publico/:token/anexo?nota=<id>&anexo=<id> — um ANEXO da nota (Fase
+// 3E: Ordem de Serviço, comprovante) pro gestor conferir antes de decidir.
+// MESMAS guardas do /arquivo: token ativo + passe pós-PIN quando o gestor tem
+// PIN + a nota precisa ser do gestor do token; e o anexo, da nota.
+publicoRouter.get('/:token/anexo', async (c) => {
+  const linha = await resolverToken(c.env, c.req.param('token'));
+  if (!linha || situacaoDoToken(linha.token_status) !== 'ativa') {
+    return c.json({ ok: false, erro: 'Arquivo não disponível.' }, 404);
+  }
+  if (linha.pin_hash) {
+    const passe = c.req.query('acesso');
+    if (!linha.gestor_id || !(await passeArquivoValido(c.env, linha.gestor_id, passe))) {
+      return c.json({ ok: false, erro: 'Arquivo não disponível.' }, 404);
+    }
+  }
+
+  const notaId = c.req.query('nota');
+  const anexoId = c.req.query('anexo');
+  if (!notaId || !anexoId) {
+    return c.json({ ok: false, erro: 'Arquivo não disponível.' }, 404);
+  }
+  const nota = await c.env.DB.prepare('SELECT gestor_id FROM notas WHERE id = ?')
+    .bind(notaId)
+    .first<{ gestor_id: string | null }>();
+  if (!nota || nota.gestor_id !== linha.gestor_id) {
+    return c.json({ ok: false, erro: 'Arquivo não disponível.' }, 404);
+  }
+  const anexo = await c.env.DB.prepare(
+    'SELECT r2_key, nome, content_type FROM nota_anexos WHERE id = ? AND nota_id = ?'
+  )
+    .bind(anexoId, notaId)
+    .first<{ r2_key: string; nome: string; content_type: string | null }>();
+  if (!anexo || !anexo.r2_key.startsWith(`anexos/${notaId}/`)) {
+    return c.json({ ok: false, erro: 'Arquivo não disponível.' }, 404);
+  }
+
+  const objeto = await c.env.STORAGE.get(anexo.r2_key);
+  if (!objeto) return c.json({ ok: false, erro: 'Arquivo não disponível.' }, 404);
+  return new Response(objeto.body, {
+    status: 200,
+    headers: {
+      'Content-Type': anexo.content_type ?? 'application/octet-stream',
+      'Content-Disposition': `inline; filename="${anexo.nome}"`,
+      'X-Content-Type-Options': 'nosniff',
     },
   });
 });

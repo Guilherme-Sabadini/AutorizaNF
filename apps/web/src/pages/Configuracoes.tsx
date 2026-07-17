@@ -7,16 +7,31 @@ import { toast } from 'sonner'
 import {
   alternarAtivoGestor,
   atualizarGestor,
+  criarCategoria,
+  criarDelegacao,
   criarDestinatario,
   definirPinGestor,
+  excluirCategoria,
+  excluirDelegacao,
   excluirDestinatario,
+  listarCategorias,
+  listarDelegacoes,
   listarGestores,
+  obterLinkPaginaAprovador,
   removerPinGestor,
+  type Categoria,
+  type Delegacao,
   type Gestor,
   type TipoAviso,
 } from '../lib/api'
 import { useConfiguracoes, useSalvarConfiguracoes } from '../hooks/queries'
 import { useTitulo } from '../lib/titulo'
+import { usePreferencias, type LarguraLayout } from '../stores/preferencias'
+import { useSessao } from '../stores/sessao'
+import { podeGerenciarUsuarios } from '../lib/permissoes'
+import SecaoUsuarios from '../components/SecaoUsuarios'
+import SelectBonito from '../components/SelectBonito'
+import Colapsavel from '../components/Colapsavel'
 
 /** As 27 UFs do Brasil, em ordem alfabética de sigla */
 const TODAS_UFS = [
@@ -30,15 +45,17 @@ function whatsappValido(valor: string): boolean {
   return /^55\d{8,13}$/.test(valor)
 }
 
-/** Telefones fictícios do seed começam com este prefixo. */
-const PREFIXO_PLACEHOLDER = '5500000'
-
 // Rótulos e ajuda dos tipos de aviso (Etapa 4 — liga/desliga na seção Avisos)
 const AVISOS_INFO: { tipo: TipoAviso; label: string; ajuda: string }[] = [
   { tipo: 'duplicata', label: 'Possível duplicata', ajuda: 'Nota igual a uma já cadastrada' },
   { tipo: 'filial', label: 'Possível filial', ajuda: 'CNPJ novo com raiz já conhecida' },
   { tipo: 'nome_parecido', label: 'Nomes parecidos', ajuda: 'Fornecedores com nome quase igual' },
   { tipo: 'divergencia', label: 'Divergência de dados', ajuda: 'NFS-e manual com CNPJ desconhecido' },
+  { tipo: 'fornecedor_bloqueado', label: 'Fornecedor bloqueado', ajuda: 'Nota cadastrada de um CNPJ marcado como bloqueado' },
+  { tipo: 'sla_parada', label: 'Nota parada (SLA)', ajuda: 'Nota há mais de 48h aguardando o gestor' },
+  { tipo: 'conta_recorrente', label: 'Conta recorrente vencendo', ajuda: 'Lembrete de vencimento das contas recorrentes com alerta configurado' },
+  { tipo: 'lote_concluido', label: 'Lote conferido pelo gestor', ajuda: 'Um gestor concluiu a autorização de um lote enviado por link' },
+  { tipo: 'estoque_acao', label: 'Ação do estoque', ajuda: 'O pessoal do estoque autorizou, recusou ou conferiu uma nota com código' },
 ]
 
 interface Rascunho {
@@ -47,8 +64,8 @@ interface Rascunho {
   ufs: string[]
 }
 
-const inputClasses =
-  'h-11 w-full rounded-2xl border bg-white px-4 text-sm text-gray-800 shadow-sm outline-none placeholder:text-gray-400 focus:ring-2 focus:ring-blue-100'
+// Estilo canônico de input do design system (index.css)
+const inputClasses = 'campo'
 
 function CaixaErro({ children }: { children: React.ReactNode }) {
   return (
@@ -71,6 +88,34 @@ function SkeletonCard() {
   )
 }
 
+// Seção que recolhe/expande ao clicar no título — pra poupar rolagem nas
+// Configurações. Fininho wrapper do componente-padrão `Colapsavel` (variante
+// 'nu', sem card em volta), só com o rótulo em CAIXA ALTA cinza das seções de
+// Configurações. Lembra o estado NESTE navegador (localStorage).
+function SecaoRecolhivel({
+  id,
+  titulo,
+  children,
+}: {
+  id: string
+  titulo: string
+  children: React.ReactNode
+}) {
+  return (
+    <Colapsavel
+      id={`cfg-${id}`}
+      variante="nu"
+      titulo={
+        <span className="text-sm font-semibold uppercase tracking-wide text-gray-500">
+          {titulo}
+        </span>
+      }
+    >
+      {children}
+    </Colapsavel>
+  )
+}
+
 // Ajustes gerais (Etapa 4): numeração/vencimento da guia + liga-desliga dos
 // avisos. Usa React Query (config é cacheada e reusada pelo modal da guia).
 function AjustesGerais() {
@@ -84,6 +129,11 @@ function AjustesGerais() {
     filial: true,
     nome_parecido: true,
     divergencia: true,
+    fornecedor_bloqueado: true,
+    sla_parada: true,
+    conta_recorrente: true,
+    lote_concluido: true,
+    estoque_acao: true,
   })
 
   useEffect(() => {
@@ -123,9 +173,7 @@ function AjustesGerais() {
   return (
     <>
       {/* Guias de pagamento */}
-      <h2 className="pt-2 text-sm font-semibold uppercase tracking-wide text-gray-400">
-        Guias de pagamento
-      </h2>
+      <SecaoRecolhivel id="guias" titulo="Guias de pagamento">
       <div className="card p-6">
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
@@ -139,7 +187,7 @@ function AjustesGerais() {
               placeholder="GP"
               className={`${inputClasses} border-gray-200 focus:border-blue-400`}
             />
-            <p className="mt-1.5 text-xs text-gray-400">
+            <p className="mt-1.5 text-xs text-gray-500">
               Ex.: <strong>{(prefixo || 'GP')}-{new Date().getFullYear()}-0001</strong>
             </p>
           </div>
@@ -157,7 +205,7 @@ function AjustesGerais() {
               placeholder="7"
               className={`${inputClasses} border-gray-200 focus:border-blue-400`}
             />
-            <p className="mt-1.5 text-xs text-gray-400">
+            <p className="mt-1.5 text-xs text-gray-500">
               No modal da guia, o vencimento vem preenchido com hoje + esses dias.
             </p>
           </div>
@@ -168,11 +216,10 @@ function AjustesGerais() {
           </button>
         </div>
       </div>
+      </SecaoRecolhivel>
 
       {/* Avisos (sino) */}
-      <h2 className="pt-2 text-sm font-semibold uppercase tracking-wide text-gray-400">
-        Avisos (sino)
-      </h2>
+      <SecaoRecolhivel id="avisos" titulo="Avisos (sino)">
       <div className="card p-6">
         <p className="text-sm text-gray-500">
           Escolha quais avisos o sistema mostra no sininho. Desligar um tipo não apaga os
@@ -203,12 +250,356 @@ function AjustesGerais() {
           </button>
         </div>
       </div>
+      </SecaoRecolhivel>
+
+      <SecaoCategorias />
     </>
+  )
+}
+
+// Categorias de nota/conta (Fase 1): lista EDITÁVEL que alimenta os selects da
+// Nova nota e a "categoria padrão" do fornecedor. Excluir categoria em uso é
+// bloqueado pelo servidor (a mensagem explica onde ela está sendo usada).
+function SecaoCategorias() {
+  const [categorias, setCategorias] = useState<Categoria[]>([])
+  const [carregando, setCarregando] = useState(true)
+  const [novoNome, setNovoNome] = useState('')
+  const [emAcao, setEmAcao] = useState(false)
+
+  useEffect(() => {
+    listarCategorias()
+      .then(setCategorias)
+      .catch((e: Error) => toast.error(e.message))
+      .finally(() => setCarregando(false))
+  }, [])
+
+  async function adicionar(evento: React.FormEvent) {
+    evento.preventDefault()
+    const nome = novoNome.trim()
+    if (nome.length < 2) {
+      toast.error('Informe o nome da categoria (mínimo 2 caracteres).')
+      return
+    }
+    setEmAcao(true)
+    try {
+      const criada = await criarCategoria(nome)
+      setCategorias((lista) => [...lista, criada].sort((a, b) => a.nome.localeCompare(b.nome)))
+      setNovoNome('')
+      toast.success(`Categoria "${criada.nome}" criada.`)
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setEmAcao(false)
+    }
+  }
+
+  async function remover(cat: Categoria) {
+    setEmAcao(true)
+    try {
+      await excluirCategoria(cat.id)
+      setCategorias((lista) => lista.filter((c) => c.id !== cat.id))
+      toast.success(`Categoria "${cat.nome}" excluída.`)
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setEmAcao(false)
+    }
+  }
+
+  return (
+    <SecaoRecolhivel id="categorias" titulo="Categorias de nota">
+      <div className="card p-6">
+        <p className="text-sm text-gray-500">
+          Usadas pra classificar as notas (na Nova nota e como categoria padrão do
+          fornecedor). Excluir só é possível quando nenhuma nota ou fornecedor usa a
+          categoria.
+        </p>
+
+        {carregando ? (
+          <div className="mt-4 space-y-2">
+            <div className="skeleton h-9 w-full" />
+            <div className="skeleton h-9 w-2/3" />
+          </div>
+        ) : (
+          <div className="mt-4 flex flex-wrap gap-2">
+            {categorias.map((cat) => (
+              <span
+                key={cat.id}
+                className="inline-flex items-center gap-1.5 rounded-full bg-gray-100 py-1 pl-3 pr-1.5 text-sm text-gray-700"
+              >
+                {cat.nome}
+                <button
+                  type="button"
+                  onClick={() => remover(cat)}
+                  disabled={emAcao}
+                  title={`Excluir a categoria "${cat.nome}"`}
+                  className="flex h-6 w-6 items-center justify-center rounded-full text-gray-400 transition-colors hover:bg-red-100 hover:text-red-600 disabled:opacity-50"
+                >
+                  ✕
+                </button>
+              </span>
+            ))}
+            {categorias.length === 0 && (
+              <p className="text-sm text-gray-500">Nenhuma categoria cadastrada.</p>
+            )}
+          </div>
+        )}
+
+        <form onSubmit={adicionar} className="mt-4 flex gap-2">
+          <input
+            type="text"
+            value={novoNome}
+            onChange={(e) => setNovoNome(e.target.value)}
+            placeholder="Nova categoria (ex.: pedágio)"
+            maxLength={40}
+            className={`${inputClasses} flex-1`}
+          />
+          <button type="submit" disabled={emAcao} className="btn-primary shrink-0 px-5">
+            Adicionar
+          </button>
+        </form>
+      </div>
+    </SecaoRecolhivel>
+  )
+}
+
+// Delegação temporária (Fase 2): "o gestor X está ausente de A a B; o suplente
+// Y cobre". No envio ao gestor, uma delegação vigente reatribui a nota ao
+// suplente (o link vai pra ele). Só destinatários ATIVOS entram nos selects.
+function fmtData(iso: string): string {
+  return iso.split('-').reverse().join('/')
+}
+
+function SecaoDelegacoes({ gestores }: { gestores: Gestor[] }) {
+  const [delegacoes, setDelegacoes] = useState<Delegacao[]>([])
+  const [carregando, setCarregando] = useState(true)
+  const [gestorId, setGestorId] = useState('')
+  const [suplenteId, setSuplenteId] = useState('')
+  const [inicio, setInicio] = useState('')
+  const [fim, setFim] = useState('')
+  const [emAcao, setEmAcao] = useState(false)
+
+  const ativos = gestores.filter((g) => g.ativo)
+
+  function recarregar() {
+    return listarDelegacoes()
+      .then(setDelegacoes)
+      .catch((e: Error) => toast.error(e.message))
+  }
+
+  useEffect(() => {
+    recarregar().finally(() => setCarregando(false))
+  }, [])
+
+  async function adicionar(evento: React.FormEvent) {
+    evento.preventDefault()
+    if (!gestorId || !suplenteId) return toast.error('Escolha o gestor ausente e o suplente.')
+    if (gestorId === suplenteId) return toast.error('O suplente precisa ser diferente do gestor.')
+    if (!inicio || !fim) return toast.error('Informe o período (início e fim).')
+    if (fim < inicio) return toast.error('O fim não pode ser antes do início.')
+    setEmAcao(true)
+    try {
+      await criarDelegacao({ gestor_id: gestorId, suplente_id: suplenteId, inicio, fim })
+      await recarregar()
+      setGestorId('')
+      setSuplenteId('')
+      setInicio('')
+      setFim('')
+      toast.success('Delegação criada.')
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setEmAcao(false)
+    }
+  }
+
+  async function remover(d: Delegacao) {
+    setEmAcao(true)
+    try {
+      await excluirDelegacao(d.id)
+      setDelegacoes((lista) => lista.filter((x) => x.id !== d.id))
+      toast.success('Delegação cancelada.')
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setEmAcao(false)
+    }
+  }
+
+  return (
+    <SecaoRecolhivel id="delegacoes" titulo="Delegação temporária">
+      <div className="card p-6">
+        <p className="text-sm text-gray-500">
+          Quando um gestor estiver de férias/licença, as notas que iriam pra ele
+          são enviadas ao suplente durante o período — o link, o PIN e a fila
+          passam a ser do suplente. Fica tudo registrado.
+        </p>
+
+        {carregando ? (
+          <div className="mt-4 space-y-2">
+            <div className="skeleton h-12 w-full" />
+            <div className="skeleton h-12 w-2/3" />
+          </div>
+        ) : delegacoes.length === 0 ? (
+          <p className="mt-4 text-sm text-gray-500">Nenhuma delegação cadastrada.</p>
+        ) : (
+          <ul className="mt-4 space-y-2">
+            {delegacoes.map((d) => (
+              <li
+                key={d.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-gray-50 px-4 py-3"
+              >
+                <div className="text-sm text-gray-700">
+                  <span className="font-medium text-gray-900">{d.gestor_nome ?? '—'}</span>
+                  {' → '}
+                  <span className="font-medium text-gray-900">{d.suplente_nome ?? '—'}</span>
+                  <span className="ml-2 text-gray-500">
+                    {fmtData(d.inicio)} a {fmtData(d.fim)}
+                  </span>
+                  {d.vigente && (
+                    <span className="ml-2 inline-flex items-center rounded-full bg-green-100 px-2 py-0.5 text-xs font-semibold text-green-700">
+                      vigente
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => remover(d)}
+                  disabled={emAcao}
+                  className="flex h-8 items-center rounded-full px-3 text-sm font-medium text-red-600 transition-colors hover:bg-red-50 disabled:opacity-50"
+                >
+                  Cancelar
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        <form onSubmit={adicionar} className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <label className="mb-1.5 block text-sm font-medium text-gray-700">Gestor ausente</label>
+            <SelectBonito
+              rotulo="Gestor ausente"
+              valor={gestorId}
+              aoMudar={setGestorId}
+              classeGatilho="w-full"
+              opcoes={[
+                { valor: '', label: 'Escolha…' },
+                ...ativos.map((g) => ({ valor: g.id, label: g.nome })),
+              ]}
+            />
+          </div>
+          <div>
+            <label className="mb-1.5 block text-sm font-medium text-gray-700">Suplente (cobre)</label>
+            <SelectBonito
+              rotulo="Suplente (cobre)"
+              valor={suplenteId}
+              aoMudar={setSuplenteId}
+              classeGatilho="w-full"
+              opcoes={[
+                { valor: '', label: 'Escolha…' },
+                ...ativos
+                  .filter((g) => g.id !== gestorId)
+                  .map((g) => ({ valor: g.id, label: g.nome })),
+              ]}
+            />
+          </div>
+          <div>
+            <label className="mb-1.5 block text-sm font-medium text-gray-700">Início</label>
+            <input
+              type="date"
+              value={inicio}
+              onChange={(e) => setInicio(e.target.value)}
+              className={`${inputClasses} border-gray-200 focus:border-blue-400`}
+            />
+          </div>
+          <div>
+            <label className="mb-1.5 block text-sm font-medium text-gray-700">Fim</label>
+            <input
+              type="date"
+              value={fim}
+              onChange={(e) => setFim(e.target.value)}
+              className={`${inputClasses} border-gray-200 focus:border-blue-400`}
+            />
+          </div>
+          <div className="sm:col-span-2 flex justify-end">
+            <button type="submit" disabled={emAcao} className="btn-primary px-6">
+              {emAcao ? 'Salvando…' : 'Criar delegação'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </SecaoRecolhivel>
+  )
+}
+
+// Preferências de aparência e navegação (Fase 2 + largura) — client-side, por navegador.
+const OPCOES_LARGURA: { valor: LarguraLayout; label: string; hint: string }[] = [
+  { valor: 'padrao', label: 'Padrão', hint: 'A largura de sempre' },
+  { valor: 'larga', label: 'Larga', hint: 'Aproveita mais o espaço' },
+  { valor: 'cheia', label: 'Tela cheia', hint: 'Usa toda a largura da tela' },
+]
+
+function PreferenciasNavegacao() {
+  const lembrarHistorico = usePreferencias((s) => s.lembrarHistorico)
+  const setLembrarHistorico = usePreferencias((s) => s.setLembrarHistorico)
+  const larguraLayout = usePreferencias((s) => s.larguraLayout)
+  const setLarguraLayout = usePreferencias((s) => s.setLarguraLayout)
+
+  return (
+    <SecaoRecolhivel id="aparencia" titulo="Aparência e navegação (neste navegador)">
+    <div className="card p-6">
+      {/* Largura do conteúdo */}
+      <div className="mt-4">
+        <p className="text-sm font-medium text-gray-900">Largura do conteúdo</p>
+        <p className="mt-0.5 text-sm text-gray-500">
+          Quanto o app aproveita a tela. Em monitores largos, “Larga” ou “Tela cheia”
+          fazem caber mais — inclusive os nomes completos dos fornecedores.
+        </p>
+        <div className="mt-3 inline-flex flex-wrap gap-1 rounded-full border border-gray-200 bg-gray-50 p-1">
+          {OPCOES_LARGURA.map((o) => (
+            <button
+              key={o.valor}
+              type="button"
+              onClick={() => setLarguraLayout(o.valor)}
+              title={o.hint}
+              aria-pressed={larguraLayout === o.valor}
+              className={`rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
+                larguraLayout === o.valor
+                  ? 'bg-blue-600 text-white shadow-sm'
+                  : 'text-gray-600 hover:text-gray-900'
+              }`}
+            >
+              {o.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Lembrar histórico de tela */}
+      <label className="mt-5 flex cursor-pointer items-start gap-3 border-t border-gray-100 pt-5">
+        <input
+          type="checkbox"
+          checked={lembrarHistorico}
+          onChange={(e) => setLembrarHistorico(e.target.checked)}
+          className="mt-0.5 h-5 w-5 shrink-0 accent-blue-600"
+        />
+        <span className="text-sm text-gray-700">
+          <span className="font-medium text-gray-900">Voltar para a última tela aberta</span>
+          <br />
+          Ao clicar em “Notas” ou “Fornecedores” no menu, volta pra onde você estava (a
+          nota ou o fornecedor que estava aberto) em vez de sempre pra a lista.
+        </span>
+      </label>
+    </div>
+    </SecaoRecolhivel>
   )
 }
 
 export default function Configuracoes() {
   useTitulo('Configurações · AutorizaNF')
+  const usuarioSessao = useSessao((s) => s.usuario)
+  const ehPrincipal = podeGerenciarUsuarios(usuarioSessao?.papel)
 
   const [gestores, setGestores] = useState<Gestor[]>([])
   const [carregando, setCarregando] = useState(true)
@@ -260,6 +651,34 @@ export default function Configuracoes() {
     }
   }
 
+  // Copia o link permanente da página do aprovador (/p/…) pro clipboard
+  const [copiandoLinkId, setCopiandoLinkId] = useState<string | null>(null)
+
+  async function copiarLinkPagina(gestor: Gestor) {
+    setCopiandoLinkId(gestor.id)
+    try {
+      const link = await obterLinkPaginaAprovador(gestor.id)
+      try {
+        await navigator.clipboard.writeText(link)
+      } catch {
+        // navegador sem clipboard API (ou permissão negada): fallback clássico
+        const area = document.createElement('textarea')
+        area.value = link
+        area.style.position = 'fixed'
+        area.style.opacity = '0'
+        document.body.appendChild(area)
+        area.select()
+        document.execCommand('copy')
+        area.remove()
+      }
+      toast.success(`Link da página de ${gestor.nome} copiado.`)
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setCopiandoLinkId(null)
+    }
+  }
+
   function secaoPin(gestor: Gestor) {
     const emAcao = pinEmAcao === gestor.id
     return (
@@ -284,7 +703,7 @@ export default function Configuracoes() {
             </button>
           )}
         </div>
-        <p className="mt-1 text-xs text-gray-400">
+        <p className="mt-1 text-xs text-gray-500">
           Sem PIN, o link abre direto. Com PIN, o gestor digita ele pra ver e autorizar
           as notas. Passe o PIN ao gestor por um canal seguro.
         </p>
@@ -482,8 +901,6 @@ export default function Configuracoes() {
       ? []
       : TODAS_UFS.filter((uf) => rascunhosManutencao.every((r) => !r.ufs.includes(uf)))
 
-  const temTelefonePlaceholder = gestores.some((g) => g.whatsapp.startsWith(PREFIXO_PLACEHOLDER))
-
   const avisosUfs = (ufsDuplicadas.length > 0 || ufsSemGestor.length > 0) && (
     <div className="space-y-3">
       {ufsDuplicadas.length > 0 && (
@@ -576,7 +993,7 @@ export default function Configuracoes() {
                   : 'border-gray-200 focus:border-blue-400'
               }`}
             />
-            <p className="mt-1.5 text-xs text-gray-400">
+            <p className="mt-1.5 text-xs text-gray-500">
               55 + DDD + número, só dígitos (ex.: 5549999990000)
             </p>
           </div>
@@ -585,7 +1002,7 @@ export default function Configuracoes() {
         <div className="mt-5">
           <p className="mb-1.5 text-sm font-medium text-gray-700">
             UFs sob responsabilidade{' '}
-            <span className="font-normal text-gray-400">({rascunho.ufs.length} de 27)</span>
+            <span className="font-normal text-gray-500">({rascunho.ufs.length} de 27)</span>
           </p>
           <div className="grid grid-cols-6 gap-2 sm:grid-cols-9">
             {TODAS_UFS.map((uf) => {
@@ -686,6 +1103,26 @@ export default function Configuracoes() {
 
         {secaoPin(gestor)}
 
+        {gestor.ativo && (
+          <div className="mt-3 rounded-2xl bg-gray-50 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-sm font-medium text-gray-700">Página do aprovador</p>
+              <button
+                type="button"
+                onClick={() => copiarLinkPagina(gestor)}
+                disabled={copiandoLinkId !== null}
+                className="btn-secondary shrink-0 px-4 py-1.5 text-sm"
+              >
+                {copiandoLinkId === gestor.id ? 'Copiando…' : '🔗 Copiar link da página'}
+              </button>
+            </div>
+            <p className="mt-1 text-xs text-gray-500">
+              Link fixo onde {gestor.nome} vê e autoriza as notas dele (o mesmo da opção
+              "🔔 Só avisar"). Pode salvar nos favoritos do celular — não expira.
+            </p>
+          </div>
+        )}
+
         {erros[gestor.id] && <div className="mt-4"><CaixaErro>{erros[gestor.id]}</CaixaErro></div>}
 
         <div className="mt-4 flex items-center justify-end gap-3">
@@ -720,12 +1157,7 @@ export default function Configuracoes() {
         </p>
       </div>
 
-      {temTelefonePlaceholder && (
-        <div className="rounded-2xl border border-amber-100 bg-amber-50 px-4 py-3 text-sm text-amber-800">
-          Alguns telefones ainda são <strong>exemplos</strong> — troque pelos
-          números reais antes de usar o sistema de verdade.
-        </div>
-      )}
+      {ehPrincipal && <SecaoUsuarios />}
 
       {erroCarga && (
         <div className="rounded-3xl border border-red-100 bg-red-50 p-5 text-sm text-red-700">
@@ -741,22 +1173,19 @@ export default function Configuracoes() {
       ) : (
         <>
           {/* Gestores de manutenção (por UF) */}
-          <h2 className="text-sm font-semibold uppercase tracking-wide text-gray-400">
-            Gestores de manutenção
-          </h2>
-          {manutencao.map((gestor, i) => (
-            <Fragment key={gestor.id}>
-              {i === 1 && avisosUfs}
-              {cardManutencao(gestor)}
-            </Fragment>
-          ))}
-          {manutencao.length === 1 && avisosUfs}
+          <SecaoRecolhivel id="gestores-manutencao" titulo="Gestores de manutenção">
+            {manutencao.map((gestor, i) => (
+              <Fragment key={gestor.id}>
+                {i === 1 && avisosUfs}
+                {cardManutencao(gestor)}
+              </Fragment>
+            ))}
+            {manutencao.length === 1 && avisosUfs}
+          </SecaoRecolhivel>
 
           {/* Outros aprovadores (avulsos) */}
-          <h2 className="pt-2 text-sm font-semibold uppercase tracking-wide text-gray-400">
-            Outros aprovadores
-          </h2>
-          <p className="-mt-3 text-sm text-gray-500">
+          <SecaoRecolhivel id="outros-aprovadores" titulo="Outros aprovadores">
+          <p className="text-sm text-gray-500">
             Pessoas que aprovam notas fora do fluxo por UF (você liga um
             fornecedor a elas na tela Fornecedores).
           </p>
@@ -800,9 +1229,16 @@ export default function Configuracoes() {
               </button>
             </div>
           </form>
+          </SecaoRecolhivel>
+
+          {/* Delegação temporária (Fase 2) */}
+          <SecaoDelegacoes gestores={gestores} />
 
           {/* Ajustes gerais: guias + avisos (Etapa 4) */}
           <AjustesGerais />
+
+          {/* Preferências de navegação (Fase 2) */}
+          <PreferenciasNavegacao />
         </>
       )}
     </div>

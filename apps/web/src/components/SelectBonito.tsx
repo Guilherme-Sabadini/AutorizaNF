@@ -1,7 +1,13 @@
-// Select customizado (Etapa 6.4) — o <select> nativo abre um popup do
-// SISTEMA (quadrado, sem estilo). Este substitui tela por tela onde o visual
-// importa: gatilho-pílula + popover arredondado com sombra e animação, no
-// padrão iOS-like do app. Fecha no clique fora e no Esc; setas/Enter básicos.
+// SelectBonito — COMPONENTE-PADRÃO de todo dropdown/filtro/seleção do sistema.
+// O <select> nativo abre um popup do SISTEMA (quadrado e branco, sem estilo);
+// este é o único substituto oficial: gatilho-pílula + popover arredondado com
+// sombra e animação, no padrão iOS-like do app. Fecha no clique fora e no Esc;
+// setas/Enter básicos.
+//
+// REGRA DO PROJETO: toda seleção nova (filtro, dropdown, escolha de opção) usa
+// ESTE componente — não crie <select> cru nem popover ad-hoc. Os tokens de
+// raio/sombra/espaçamento vivem SÓ aqui (uma vez), então mudar o visual de
+// todos os dropdowns é mexer neste arquivo.
 import { useEffect, useRef, useState } from 'react'
 
 export interface OpcaoSelect {
@@ -15,6 +21,7 @@ export default function SelectBonito({
   aoMudar,
   rotulo,
   classeGatilho,
+  desabilitado,
 }: {
   valor: string
   opcoes: OpcaoSelect[]
@@ -23,6 +30,8 @@ export default function SelectBonito({
   rotulo: string
   /** classes extras do botão-gatilho (largura etc.) */
   classeGatilho?: string
+  /** trava o gatilho (ex.: enquanto salva) — mesmo papel do `disabled` do <select> */
+  desabilitado?: boolean
 }) {
   const [aberto, setAberto] = useState(false)
   const [focada, setFocada] = useState(-1)
@@ -41,6 +50,7 @@ export default function SelectBonito({
   }, [aberto])
 
   function aoTeclar(e: React.KeyboardEvent) {
+    if (desabilitado) return
     if (e.key === 'Escape') return setAberto(false)
     if (!aberto && (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown')) {
       e.preventDefault()
@@ -67,17 +77,18 @@ export default function SelectBonito({
       <button
         type="button"
         onClick={() => setAberto((v) => !v)}
+        disabled={desabilitado}
         aria-label={rotulo}
         aria-haspopup="listbox"
         aria-expanded={aberto}
-        className={`flex h-10 items-center justify-between gap-2 rounded-full border border-gray-200 bg-white px-4 text-sm text-gray-700 shadow-sm outline-none transition-colors hover:border-blue-300 focus:border-blue-400 focus:ring-2 focus:ring-blue-100 ${
+        className={`flex h-10 items-center justify-between gap-2 rounded-full border border-gray-200 bg-white px-4 text-sm text-gray-700 shadow-sm outline-none transition-colors hover:border-blue-300 focus:border-blue-400 focus:ring-2 focus:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-50 ${
           classeGatilho ?? ''
         }`}
       >
         <span className="truncate">{selecionada?.label ?? rotulo}</span>
         <svg
           aria-hidden="true"
-          className={`h-4 w-4 shrink-0 text-gray-400 transition-transform duration-200 ${aberto ? 'rotate-180' : ''}`}
+          className={`h-4 w-4 shrink-0 text-gray-500 transition-transform duration-200 ${aberto ? 'rotate-180' : ''}`}
           viewBox="0 0 24 24"
           fill="none"
           stroke="currentColor"

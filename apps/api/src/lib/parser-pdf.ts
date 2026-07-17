@@ -4,7 +4,7 @@
 // a extração aqui é MELHOR ESFORÇO: sempre editável na tela antes de salvar,
 // nunca tratada como definitiva do jeito que o XML é.
 import { extractText, getDocumentProxy } from 'unpdf';
-import { ufDaChave, validarDvChave } from './parser-fiscal';
+import { ufDaChave, validarDvChave, buscarChaveNoTexto } from './parser-fiscal';
 import { extrairNfseComIa, extrairDanfeComIa, extrairEscaneadoComIa } from './ia-extracao';
 
 // CNPJ raiz da Barbieri Transportes (8 primeiros dígitos, sem filial/DV).
@@ -22,10 +22,21 @@ export interface DadosDocumentoAmplo {
   emitente_nome: string | null;
   emitente_cnpj: string | null;
   uf_emitente: string | null;
-  /** Valor total em CENTAVOS (inteiro) */
+  /** Valor total (LÍQUIDO nas NFS-e) em CENTAVOS (inteiro) */
   valor: number;
+  /**
+   * Valor BRUTO em CENTAVOS — só NFS-e com retenção (bruto > líquido). null
+   * quando não há retenção (bruto = líquido) ou não se aplica (NF-e/CT-e).
+   */
+  valor_bruto?: number | null;
   natureza_operacao: string | null;
   data_emissao: string | null;
+  /**
+   * Vencimento EXPLÍCITO escrito no documento (AAAA-MM-DD) — só NFS-e lida
+   * por IA informa (quando está escrito na observação/descrição). Nunca é
+   * calculado. DANFE e leitura por regra ficam null.
+   */
+  vencimento: string | null;
 }
 
 export type ResultadoParsePdf =
@@ -124,23 +135,15 @@ const PARADAS_NATUREZA =
 async function parseDanfeNfe(
   texto: string,
   bytes: ArrayBuffer,
+  chaveInfo: { chave: string; dvOk: boolean },
   apiKeyAnthropic?: string
 ): Promise<ResultadoParsePdf> {
-  const mChave = texto.match(/CHAVE DE ACESSO/i);
-  if (!mChave || mChave.index === undefined) {
-    return { ok: false, erro: 'Não foi possível localizar a chave de acesso no PDF.' };
-  }
-  const idxChave = mChave.index;
-  const janela = texto.slice(idxChave, idxChave + 250);
-  const chave = janela.replace(/\D/g, '').slice(0, 44);
-  if (chave.length !== 44) {
-    return { ok: false, erro: 'A chave de acesso encontrada no PDF está incompleta.' };
-  }
+  const chave = chaveInfo.chave;
 
   const avisos: string[] = [
     'Dados lidos automaticamente do PDF (DANFE) — confira antes de salvar.',
   ];
-  if (!validarDvChave(chave)) {
+  if (!chaveInfo.dvOk) {
     avisos.push('Dígito verificador da chave inválido — confira se o arquivo está correto');
   }
 
@@ -237,6 +240,7 @@ async function parseDanfeNfe(
       valor,
       natureza_operacao: natureza,
       data_emissao: dataEmissao,
+      vencimento: null,
     },
   };
 }
@@ -339,6 +343,7 @@ function parseDanfse(texto: string): ResultadoParsePdf {
       valor,
       natureza_operacao: null,
       data_emissao: dataEmissao,
+      vencimento: null,
     },
   };
 }
@@ -365,31 +370,48 @@ function resultadoDaIa(dados: NonNullable<Awaited<ReturnType<typeof extrairNfseC
       // UF do prestador: a IA informa (validada) ou é derivada do CEP
       uf_emitente: dados.uf_emitente,
       valor: Math.round(dados.valor * 100),
+      valor_bruto: dados.valor_bruto !== null ? Math.round(dados.valor_bruto * 100) : null,
       natureza_operacao: null,
       data_emissao: dados.data_emissao,
+      // Vencimento explícito escrito no documento (Fase 1) — a IA só informa
+      // quando está literalmente escrito; nunca calcula.
+      vencimento: dados.vencimento,
     },
     placa: dados.placa,
   };
 }
 
-// ---- PDF escaneado (sem camada de texto): a IA lê a IMAGEM ----
+// ---- Leitura COMPLETA por IA (a IA lê o documento por conta própria) ----
+// Usada em dois momentos: (a) PDF escaneado, sem camada de texto (origem
+// 'ocr_ia'); (b) REDE DE SEGURANÇA de qualquer PDF com texto em que o caminho
+// padrão falhou — chave não localizada/incompleta, modelo estranho, valor não
+// achado, documento não reconhecido (origem 'texto'). A regra do produto é:
+// documento legível NUNCA volta como "não lida" — no pior caso os dados vêm
+// todos da IA, com aviso claro pra conferir antes de salvar.
 
-async function analisarPdfEscaneado(
+async function lerDocumentoInteiroComIa(
   bytes: ArrayBuffer,
-  apiKeyAnthropic: string
+  apiKeyAnthropic: string,
+  origem: 'texto' | 'ocr_ia'
 ): Promise<ResultadoParsePdf> {
   const viaIa = await extrairEscaneadoComIa(bytes, apiKeyAnthropic);
   if (!viaIa) {
     return {
       ok: false,
-      erro: 'O PDF é uma imagem escaneada e a leitura por IA falhou — preencha os dados manualmente.',
+      erro:
+        origem === 'ocr_ia'
+          ? 'O PDF é uma imagem escaneada e a leitura por IA falhou — preencha os dados manualmente.'
+          : 'A leitura do PDF falhou (inclusive por IA) — preencha os dados manualmente.',
     };
   }
 
+  const rotuloOrigem =
+    origem === 'ocr_ia' ? 'PDF escaneado lido por IA' : 'PDF lido integralmente por IA';
+
   // Se a IA enxergou uma chave de acesso E o dígito verificador confere, dá
   // pra tratar como NF-e/CT-e: tipo/CNPJ/UF/série/número saem da CHAVE (regra
-  // fixa), como no DANFE com texto — a IA só transcreveu os 44 dígitos, e o
-  // DV pega transcrição errada. Sem chave válida, cai pro caminho de NFS-e.
+  // fixa) — a IA só transcreveu os 44 dígitos, e o DV pega transcrição errada.
+  // Sem chave válida, cai pro caminho de NFS-e (todos os campos editáveis).
   if (viaIa.chave_acesso && validarDvChave(viaIa.chave_acesso)) {
     const chave = viaIa.chave_acesso;
     const modelo = chave.slice(20, 22);
@@ -397,18 +419,18 @@ async function analisarPdfEscaneado(
       if (viaIa.valor === null) {
         return {
           ok: false,
-          erro: 'Não foi possível ler o valor da nota no PDF escaneado — preencha os dados manualmente.',
+          erro: 'Não foi possível ler o valor da nota no PDF — preencha os dados manualmente.',
         };
       }
       const avisos = [
-        'PDF escaneado lido por IA (inclusive a chave de acesso) — confira TODOS os dados antes de salvar.',
+        `${rotuloOrigem} (inclusive a chave de acesso) — confira TODOS os dados antes de salvar.`,
       ];
       const ufEmitente = ufDaChave(chave);
       if (!ufEmitente) avisos.push('UF do emitente não identificada pela chave — escolha o gestor manualmente');
       return {
         ok: true,
         avisos,
-        origem: 'ocr_ia',
+        origem,
         placa: viaIa.placa,
         dados: {
           tipo: modelo === '55' ? 'nfe' : 'cte',
@@ -421,6 +443,7 @@ async function analisarPdfEscaneado(
           valor: Math.round(viaIa.valor * 100),
           natureza_operacao: viaIa.natureza_operacao,
           data_emissao: viaIa.data_emissao,
+          vencimento: null,
         },
       };
     }
@@ -430,17 +453,19 @@ async function analisarPdfEscaneado(
   if (viaIa.valor === null) {
     return {
       ok: false,
-      erro: 'Não foi possível ler o valor da nota no PDF escaneado — preencha os dados manualmente.',
+      erro: 'Não foi possível ler o valor da nota no PDF — preencha os dados manualmente.',
     };
   }
-  const avisos = ['PDF escaneado lido por IA (NFS-e) — confira TODOS os dados antes de salvar.'];
+  const avisos = [
+    `${rotuloOrigem} (sem chave de acesso legível) — confira TODOS os dados antes de salvar.`,
+  ];
   if (!viaIa.emitente_nome) avisos.push('Nome do prestador não identificado — confira manualmente');
   if (!viaIa.numero) avisos.push('Número da nota não identificado — confira manualmente');
   if (!viaIa.data_emissao) avisos.push('Data de emissão não identificada — confira manualmente');
   return {
     ok: true,
     avisos,
-    origem: 'ocr_ia',
+    origem,
     placa: viaIa.placa,
     dados: {
       tipo: 'nfse',
@@ -451,8 +476,10 @@ async function analisarPdfEscaneado(
       emitente_cnpj: viaIa.emitente_cnpj,
       uf_emitente: viaIa.uf_emitente,
       valor: Math.round(viaIa.valor * 100),
+      valor_bruto: viaIa.valor_bruto !== null ? Math.round(viaIa.valor_bruto * 100) : null,
       natureza_operacao: null,
       data_emissao: viaIa.data_emissao,
+      vencimento: viaIa.vencimento,
     },
   };
 }
@@ -479,7 +506,7 @@ export async function analisarPdfFiscal(
     // Sem camada de texto (escaneado): a IA lê a imagem — antes isso era
     // recusado na hora, agora só recusa se a IA estiver indisponível/falhar.
     if (apiKeyAnthropic) {
-      return analisarPdfEscaneado(bytes, apiKeyAnthropic);
+      return lerDocumentoInteiroComIa(bytes, apiKeyAnthropic, 'ocr_ia');
     }
     return { ok: false, erro: 'O PDF parece estar vazio ou é uma imagem escaneada (sem texto).' };
   }
@@ -498,18 +525,42 @@ export async function analisarPdfFiscal(
       if (resultadoIa?.ok) return { ...resultadoIa, texto };
     }
     const viaTexto = parseDanfse(texto);
-    return viaTexto.ok ? { ...viaTexto, texto } : viaTexto; // erro → form manual
+    if (viaTexto.ok) return { ...viaTexto, texto };
+    // Última cartada: leitura completa por IA (ferramenta mais ampla, que
+    // também tenta chave de acesso) — documento legível não volta "não lida".
+    if (apiKeyAnthropic) {
+      const total = await lerDocumentoInteiroComIa(bytes, apiKeyAnthropic, 'texto');
+      if (total.ok) return { ...total, texto };
+    }
+    return viaTexto; // erro → form manual (só sem IA disponível/tudo falhou)
   }
 
-  // DANFE de NF-e/CT-e: a chave de acesso vem por regra fixa (padrão nacional
-  // SEFAZ, com dígito verificador) e o resto do documento pela IA — ver
-  // parseDanfeNfe.
-  const pareceDanfe = /CHAVE DE ACESSO/i.test(texto) && /DANFE|NF-?e|CT-?e/i.test(texto);
-  if (pareceDanfe) {
-    const resultado = await parseDanfeNfe(texto, bytes, apiKeyAnthropic);
-    return resultado.ok ? { ...resultado, texto } : resultado;
+  // DANFE de NF-e/CT-e: a chave de acesso vem por regra fixa (busca robusta:
+  // rótulo E varredura do texto inteiro, com dígito verificador) e o resto do
+  // documento pela IA — ver parseDanfeNfe. Documento com chave VÁLIDA entra
+  // aqui mesmo sem o rótulo "CHAVE DE ACESSO" no texto.
+  const chaveInfo = buscarChaveNoTexto(texto);
+  const pareceDanfe =
+    (chaveInfo?.dvOk ?? false) ||
+    (/CHAVE\s+DE\s+ACESSO/i.test(texto) && /DANFE|NF-?e|CT-?e/i.test(texto));
+  if (pareceDanfe && chaveInfo) {
+    const resultado = await parseDanfeNfe(texto, bytes, chaveInfo, apiKeyAnthropic);
+    if (resultado.ok) return { ...resultado, texto };
+    // Caminho padrão falhou (modelo estranho, valor não achado…) → a IA lê o
+    // documento por conta própria em vez de devolver erro.
+    if (apiKeyAnthropic) {
+      const total = await lerDocumentoInteiroComIa(bytes, apiKeyAnthropic, 'texto');
+      if (total.ok) return { ...total, texto };
+    }
+    return resultado;
   }
 
+  // Documento não reconhecido pelos padrões (sem chave, sem marcadores de
+  // NFS-e/DANFE): a IA lê por conta própria — NUNCA "não lida" de cara.
+  if (apiKeyAnthropic) {
+    const total = await lerDocumentoInteiroComIa(bytes, apiKeyAnthropic, 'texto');
+    if (total.ok) return { ...total, texto };
+  }
   return {
     ok: false,
     erro: 'Não foi possível reconhecer o tipo do documento neste PDF — preencha os dados manualmente.',

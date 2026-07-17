@@ -80,3 +80,38 @@ export function montarLinkWhatsAppLote(
   const texto = montarMensagemLote(gestorNome, quantidade, magicLink, temPin);
   return `https://wa.me/${telefone}?text=${encodeURIComponent(texto)}`;
 }
+
+/** Mensagem de AVISO: em vez do link de autorização, só avisa que há notas
+ *  novas e manda o link da PÁGINA PERMANENTE do aprovador (/p/<token>) — a
+ *  "aba dele", onde ficam todas as pendentes. A instrução do PIN segue a
+ *  mesma regra do lote (só pra quem tem PIN). */
+export function montarMensagemAviso(
+  gestorNome: string,
+  quantidade: number,
+  linkPagina: string,
+  temPin: boolean
+): string {
+  const plural = quantidade > 1 ? 's' : '';
+  const nova = quantidade > 1 ? 'novas' : 'nova';
+  const instrucao = temPin
+    ? 'Acesse sua página de aprovação, digite seu PIN e responda quando puder:'
+    : 'Acesse sua página de aprovação e responda quando puder:';
+  return [
+    `Olá, ${gestorNome}! Você tem ${quantidade} nota${plural} fiscal ${nova} aguardando sua autorização.`,
+    instrucao,
+    linkPagina,
+  ].join('\n');
+}
+
+/** URL wa.me pronta pro aviso da página do aprovador. */
+export function montarLinkWhatsAppAviso(
+  gestorWhatsapp: string,
+  gestorNome: string,
+  quantidade: number,
+  linkPagina: string,
+  temPin: boolean
+): string {
+  const telefone = gestorWhatsapp.replace(/\D/g, '');
+  const texto = montarMensagemAviso(gestorNome, quantidade, linkPagina, temPin);
+  return `https://wa.me/${telefone}?text=${encodeURIComponent(texto)}`;
+}

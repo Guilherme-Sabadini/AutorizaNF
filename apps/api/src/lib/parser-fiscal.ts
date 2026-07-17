@@ -74,6 +74,12 @@ export interface DadosDocumentoFiscal {
    * CT-e = compl/xObs. É onde placa costuma aparecer. null se não houver.
    */
   info_complementar: string | null;
+  /**
+   * Vencimento EXPLÍCITO do documento (Fase 1): dVenc da primeira duplicata
+   * da NF-e (cobr/dup), formato AAAA-MM-DD. Nunca é calculado/deduzido —
+   * se o XML não traz duplicata com vencimento, fica null (CT-e é sempre null).
+   */
+  vencimento: string | null;
 }
 
 export type ResultadoParse =
@@ -108,6 +114,44 @@ export function validarDvChave(chave: string): boolean {
   return dv === Number(chave[43]);
 }
 
+/**
+ * Procura a chave de acesso (44 dígitos) num TEXTO SOLTO (usado na leitura de
+ * PDF), em duas passadas: (1) janela logo após o rótulo "CHAVE DE ACESSO"
+ * (tolerante a espaços múltiplos/quebras de linha, deslizando pela janela
+ * caso outros números — protocolo etc. — venham antes da chave); (2) o texto
+ * INTEIRO, aceitando os 44 dígitos agrupados ("1234 5678 …", como o DANFE
+ * imprime). Prefere sempre um candidato com dígito verificador VÁLIDO e
+ * modelo conhecido (55/57); sem nenhum válido, devolve o primeiro candidato
+ * do rótulo (o chamador usa e avisa).
+ */
+export function buscarChaveNoTexto(texto: string): { chave: string; dvOk: boolean } | null {
+  const candidatos: string[] = [];
+
+  const mRotulo = texto.match(/CHAVE\s+DE\s+ACESSO/i);
+  if (mRotulo && mRotulo.index !== undefined) {
+    const digitos = texto.slice(mRotulo.index, mRotulo.index + 250).replace(/\D/g, '');
+    for (let i = 0; i + 44 <= digitos.length && i <= 20; i++) {
+      candidatos.push(digitos.slice(i, i + 44));
+    }
+  }
+
+  // Texto inteiro: 44 dígitos possivelmente separados por espaço/ponto/hífen
+  for (const m of texto.matchAll(/(?:\d[ .\-]?){43}\d/g)) {
+    const digitos = m[0].replace(/\D/g, '');
+    if (digitos.length === 44) candidatos.push(digitos);
+  }
+
+  for (const c of candidatos) {
+    const modelo = c.slice(20, 22);
+    if ((modelo === '55' || modelo === '57') && validarDvChave(c)) {
+      return { chave: c, dvOk: true };
+    }
+  }
+  return candidatos.length > 0
+    ? { chave: candidatos[0], dvOk: validarDvChave(candidatos[0]) }
+    : null;
+}
+
 // ---- Helpers internos (o parser pode devolver objeto, array ou string) ----
 
 function primeiro(no: unknown): unknown {
@@ -115,7 +159,7 @@ function primeiro(no: unknown): unknown {
 }
 
 /** Lê um nó como texto; nó com atributos vira objeto com '#text'. */
-function texto(no: unknown): string | null {
+export function texto(no: unknown): string | null {
   const n = primeiro(no);
   if (typeof n === 'string') {
     const limpo = n.trim();
@@ -128,7 +172,7 @@ function texto(no: unknown): string | null {
   return null;
 }
 
-function objeto(no: unknown): Record<string, unknown> | null {
+export function objeto(no: unknown): Record<string, unknown> | null {
   const n = primeiro(no);
   return n && typeof n === 'object' && !Array.isArray(n)
     ? (n as Record<string, unknown>)
@@ -136,13 +180,13 @@ function objeto(no: unknown): Record<string, unknown> | null {
 }
 
 /** Nó que pode ser único ou repetido (ex.: det da NF-e) sempre como array. */
-function lista(no: unknown): unknown[] {
+export function lista(no: unknown): unknown[] {
   if (no === undefined || no === null) return [];
   return Array.isArray(no) ? no : [no];
 }
 
 /** "1234.56" -> 123456 centavos (Math.round(parseFloat(v) * 100)). */
-function valorParaCentavos(v: string | null): number | null {
+export function valorParaCentavos(v: string | null): number | null {
   if (v === null) return null;
   const numero = parseFloat(v);
   if (Number.isNaN(numero)) return null;
@@ -242,6 +286,7 @@ export function parseDocumentoFiscal(xmlTexto: string): ResultadoParse {
   const itensDescricoes: string[] = [];
   const itens: ItemNota[] = [];
   let infoComplementar: string | null = null;
+  let vencimento: string | null = null;
   if (infNFe) {
     // NF-e: um <det> por item; a descrição é prod/xProd e o infAdProd (texto
     // livre por item) costuma trazer placa/observações — vai junto. O valor
@@ -263,6 +308,17 @@ export function parseDocumentoFiscal(xmlTexto: string): ResultadoParse {
       (p): p is string => p !== null
     );
     infoComplementar = partes.length > 0 ? partes.join('\n') : null;
+
+    // Vencimento explícito (Fase 1): dVenc da PRIMEIRA duplicata da cobrança
+    // (cobr/dup pode repetir — nota parcelada usa a 1ª parcela). Só aceita o
+    // formato AAAA-MM-DD do schema da NF-e; qualquer outra coisa é ignorada.
+    for (const dup of lista(objeto(inf['cobr'])?.['dup'])) {
+      const dVenc = texto(objeto(dup)?.['dVenc']);
+      if (dVenc && /^\d{4}-\d{2}-\d{2}$/.test(dVenc)) {
+        vencimento = dVenc;
+        break;
+      }
+    }
   } else {
     // CT-e: não tem itens; o análogo é o produto predominante da carga, e as
     // observações livres ficam em compl/xObs. Não quebra valor por item — o
@@ -291,6 +347,7 @@ export function parseDocumentoFiscal(xmlTexto: string): ResultadoParse {
     itens_descricoes: itensDescricoes,
     itens,
     info_complementar: infoComplementar,
+    vencimento,
   };
 
   return { ok: true, dados, avisos };

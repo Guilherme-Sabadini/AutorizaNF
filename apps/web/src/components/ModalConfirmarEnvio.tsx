@@ -1,8 +1,12 @@
 // Confirmação do envio em lote (Etapa 6.3) — antes de mandar pro WhatsApp,
 // mostra TUDO que importa de cada nota: fornecedor, nº, valor, placa, flag de
 // estoque e o aprovador de destino (com o aviso de override quando o admin
-// escolheu mandar tudo pra outra pessoa).
-import type { Gestor, NotaResumo } from '../lib/api'
+// escolheu mandar tudo pra outra pessoa). O admin também escolhe COMO avisar:
+// o link de autorização (padrão) ou só um aviso com o link da página
+// permanente do aprovador (gestores de manutenção sempre recebem o link de
+// autorização — a página deles será diferente, a definir).
+import { useState } from 'react'
+import type { Gestor, ModoEnvioLote, NotaResumo } from '../lib/api'
 import { dinheiro } from '../lib/formato'
 
 export default function ModalConfirmarEnvio({
@@ -18,14 +22,15 @@ export default function ModalConfirmarEnvio({
   destinoOverride: Gestor | null
   pedirEstoque: boolean
   enviando: boolean
-  onConfirmar: () => void
+  onConfirmar: (modo: ModoEnvioLote) => void
   onFechar: () => void
 }) {
   const total = notas.reduce((s, n) => s + (n.valor ?? 0), 0)
+  const [modo, setModo] = useState<ModoEnvioLote>('link')
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4 backdrop-blur-sm">
-      <div className="max-h-[90vh] w-full max-w-lg animate-sheet-in overflow-y-auto rounded-3xl bg-white p-6 shadow-2xl">
+      <div className="max-h-[90vh] w-full max-w-lg animate-sheet-in overflow-y-auto card p-6 shadow-2xl">
         <h2 className="text-lg font-semibold tracking-tight text-gray-900">
           Confirmar envio ao gestor
         </h2>
@@ -44,6 +49,39 @@ export default function ModalConfirmarEnvio({
             📦 O gestor vai digitar os <strong>códigos de estoque</strong> na aprovação.
           </div>
         )}
+
+        {/* Como avisar o aprovador */}
+        <div className="mt-3 space-y-2">
+          <button
+            type="button"
+            onClick={() => setModo('link')}
+            className={`w-full rounded-2xl border p-3 text-left text-sm transition-colors ${
+              modo === 'link'
+                ? 'border-blue-300 bg-blue-50 text-blue-900'
+                : 'border-gray-200 bg-white text-gray-600'
+            }`}
+          >
+            <span className="font-semibold">{modo === 'link' ? '● ' : '○ '}📤 Link de autorização</span>
+            <span className="mt-0.5 block text-xs opacity-80">
+              Como hoje: o aprovador abre o link e responde as notas (válido por 7 dias).
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setModo('aviso')}
+            className={`w-full rounded-2xl border p-3 text-left text-sm transition-colors ${
+              modo === 'aviso'
+                ? 'border-blue-300 bg-blue-50 text-blue-900'
+                : 'border-gray-200 bg-white text-gray-600'
+            }`}
+          >
+            <span className="font-semibold">{modo === 'aviso' ? '● ' : '○ '}🔔 Só avisar (página do aprovador)</span>
+            <span className="mt-0.5 block text-xs opacity-80">
+              Manda o link fixo da página dele avisando que há notas novas — lá ele vê todas
+              as pendentes. Gestores de manutenção continuam recebendo o link de autorização.
+            </span>
+          </button>
+        </div>
 
         <div className="mt-4 max-h-72 divide-y divide-gray-100 overflow-y-auto rounded-2xl border border-gray-100">
           {notas.map((n) => {
@@ -93,8 +131,13 @@ export default function ModalConfirmarEnvio({
           >
             Voltar
           </button>
-          <button type="button" onClick={onConfirmar} disabled={enviando} className="btn-primary flex-1">
-            {enviando ? 'Enviando…' : '📤 Confirmar envio'}
+          <button
+            type="button"
+            onClick={() => onConfirmar(modo)}
+            disabled={enviando}
+            className="btn-primary flex-1"
+          >
+            {enviando ? 'Enviando…' : modo === 'aviso' ? '🔔 Confirmar aviso' : '📤 Confirmar envio'}
           </button>
         </div>
       </div>

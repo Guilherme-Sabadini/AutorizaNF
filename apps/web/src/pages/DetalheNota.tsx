@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
+import SelectBonito from '../components/SelectBonito'
+import Colapsavel from '../components/Colapsavel'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import {
   abrirArquivoProtegido,
   ApiError,
   baixarArquivoProtegido,
+  caminhoAnexo,
   caminhoArquivo,
+  caminhoDanfe,
   caminhoAudio,
   caminhoBoleto,
   caminhoGuiaPdf,
@@ -14,14 +18,26 @@ import {
   type CamposEditaveisNota,
 } from '../lib/api'
 import {
-  useAtualizarPlaca,
+  useAdicionarComentario,
+  useAutorizarAdmin,
   useDesfazerFinanceiro,
   useEditarNota,
+  useEditarResumo,
+  useGerarDanfe,
   useEnviarWhatsApp,
   useExcluirNota,
   useGestores,
   useMarcarFinanceiro,
+  useEnviarAnexo,
   useNota,
+  useReabrirNota,
+  useDescartarFornecedor,
+  useRecuperarNota,
+  useRemoverAnexo,
+  useRemoverComentario,
+  useSalvarPlacas,
+  useSalvarRateio,
+  useSalvarTags,
 } from '../hooks/queries'
 import {
   cnpj,
@@ -46,12 +62,117 @@ const EVENTO_LABEL: Record<string, string> = {
   placa_editada: 'Placa editada',
   nota_editada: 'Dados da nota editados',
   nota_excluida: 'Nota excluída',
+  nota_reaberta: 'Nota reaberta (estorno)',
+  delegacao_aplicada: 'Enviada ao suplente (delegação)',
+  rateio_alterado: 'Rateio alterado',
+  resumo_editado: 'Resumo pro gestor editado',
+  danfe_gerado: 'DANFE gerado a partir do XML',
+  anexo_adicionado: 'Anexo adicionado',
+  anexo_removido: 'Anexo removido',
   guia_gerada: 'Guia de pagamento gerada',
   pin_bloqueado: 'PIN bloqueado por excesso de tentativas',
 }
 
 function labelEvento(tipo: string): string {
   return EVENTO_LABEL[tipo] ?? tipo
+}
+
+// Item 4: o resumo que o gestor vê no topo do card, editável pelo admin ANTES
+// (ou durante) o envio. A frase vem da IA (Etapa A2), mas o admin revisa/
+// corrige/limpa. Enquanto não editando, mostra a frase (ou um convite a
+// escrever); editando, vira textarea. Segue o padrão do resto desta página
+// (botões de edição sempre visíveis; o backend bloqueia o visualizador por RBAC).
+function ResumoEditavel({ notaId, resumo }: { notaId: string; resumo: string | null }) {
+  const [editando, setEditando] = useState(false)
+  const [rascunho, setRascunho] = useState(resumo ?? '')
+  const editar = useEditarResumo()
+
+  function abrir() {
+    setRascunho(resumo ?? '')
+    setEditando(true)
+  }
+
+  function salvar(valor: string | null) {
+    editar.mutate(
+      { id: notaId, resumo: valor },
+      {
+        onSuccess: () => {
+          setEditando(false)
+          toast.success(valor === null ? 'Resumo removido.' : 'Resumo salvo.')
+        },
+        onError: (e) => toast.error((e as Error).message),
+      },
+    )
+  }
+
+  if (editando) {
+    return (
+      <div className="mt-2 max-w-xl">
+        <textarea
+          value={rascunho}
+          onChange={(e) => setRascunho(e.target.value)}
+          maxLength={500}
+          rows={2}
+          autoFocus
+          placeholder="Frase curta que o gestor vê no topo do card…"
+          className="campo min-h-16 text-sm"
+        />
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => salvar(rascunho.trim() || null)}
+            disabled={editar.isPending}
+            className="rounded-full bg-blue-600 px-4 py-1.5 text-sm font-medium text-white disabled:opacity-50"
+          >
+            {editar.isPending ? 'Salvando…' : 'Salvar'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setEditando(false)}
+            disabled={editar.isPending}
+            className="rounded-full px-3 py-1.5 text-sm text-gray-500 hover:text-gray-700"
+          >
+            Cancelar
+          </button>
+          {resumo && (
+            <button
+              type="button"
+              onClick={() => salvar(null)}
+              disabled={editar.isPending}
+              className="rounded-full px-3 py-1.5 text-sm text-red-600 hover:text-red-700"
+            >
+              Limpar
+            </button>
+          )}
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="group mt-2 max-w-xl">
+      {resumo ? (
+        <p className="text-sm text-gray-600">
+          ✨ {resumo}{' '}
+          <button
+            type="button"
+            onClick={abrir}
+            className="text-xs font-medium text-blue-600 opacity-70 transition-opacity hover:opacity-100"
+          >
+            ✏️ editar
+          </button>
+        </p>
+      ) : (
+        <button
+          type="button"
+          onClick={abrir}
+          className="text-sm font-medium text-blue-600 hover:text-blue-700"
+        >
+          ＋ Escrever resumo pro gestor
+        </button>
+      )}
+    </div>
+  )
 }
 
 // "1.234,56" / "1234,56" / "1234.56" / "1234" -> centavos; null se inválido.
@@ -70,7 +191,10 @@ function reaisParaCentavos(texto: string): number | null {
 interface FormEdicao {
   emitente_nome: string
   emitente_cnpj: string
+  /** LÍQUIDO — o que a empresa paga (canônico do sistema) */
   valor: string
+  /** BRUTO — só quando há retenção (NFS-e). Vazio = sem retenção. */
+  valor_bruto: string
   numero: string
   serie: string
   data_emissao: string
@@ -78,6 +202,10 @@ interface FormEdicao {
   uf_emitente: string
   gestor_id: string
 }
+
+// Placa no formato canônico (antigo ABC1234 ou Mercosul ABC1D23) — espelha a
+// validação do servidor (lib/placa.ts) pra barrar chip inválido no editor.
+const PLACA_CANONICA = /^[A-Z]{3}(?:\d{4}|\d[A-Z]\d{2})$/
 
 // As 27 UFs — usada no select de edição
 const UFS = [
@@ -94,7 +222,7 @@ function Campo({
 }) {
   return (
     <div>
-      <dt className="text-xs text-gray-400">{rotulo}</dt>
+      <dt className="text-xs text-gray-500">{rotulo}</dt>
       <dd className="mt-0.5 text-sm text-gray-800">{children}</dd>
     </div>
   )
@@ -103,14 +231,14 @@ function Campo({
 function SkeletonDetalhe() {
   return (
     <div className="space-y-6">
-      <div className="rounded-3xl bg-white p-6 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
+      <div className="card p-6">
         <div className="h-6 w-56 animate-pulse rounded-lg bg-gray-100" />
         <div className="mt-3 h-9 w-36 animate-pulse rounded-lg bg-gray-100" />
       </div>
       {[0, 1].map((i) => (
         <div
           key={i}
-          className="rounded-3xl bg-white p-6 shadow-[0_8px_30px_rgba(0,0,0,0.06)]"
+          className="card p-6"
         >
           <div className="h-4 w-32 animate-pulse rounded bg-gray-100" />
           <div className="mt-4 space-y-3">
@@ -139,7 +267,7 @@ function EditorDadosNota({
   onSalvar: () => void
   onCancelar: () => void
 }) {
-  const rotulo = 'text-xs text-gray-400'
+  const rotulo = 'text-xs text-gray-500'
   return (
     <div className="mt-4 space-y-4">
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -162,12 +290,22 @@ function EditorDadosNota({
           />
         </label>
         <label>
-          <span className={rotulo}>Valor (R$)</span>
+          <span className={rotulo}>Valor a pagar — líquido (R$)</span>
           <input
             className="campo mt-1 w-full"
             value={form.valor}
             onChange={(e) => onAlterar('valor', e.target.value)}
             placeholder="1234,56"
+            inputMode="decimal"
+          />
+        </label>
+        <label>
+          <span className={rotulo}>Valor bruto (R$) — só se houve retenção</span>
+          <input
+            className="campo mt-1 w-full"
+            value={form.valor_bruto}
+            onChange={(e) => onAlterar('valor_bruto', e.target.value)}
+            placeholder="deixe em branco se não houve"
             inputMode="decimal"
           />
         </label>
@@ -198,33 +336,30 @@ function EditorDadosNota({
         </label>
         <label>
           <span className={rotulo}>UF do emitente</span>
-          <select
-            className="campo mt-1 w-full"
-            value={form.uf_emitente}
-            onChange={(e) => onAlterar('uf_emitente', e.target.value)}
-          >
-            <option value="">—</option>
-            {UFS.map((uf) => (
-              <option key={uf} value={uf}>
-                {uf}
-              </option>
-            ))}
-          </select>
+          <SelectBonito
+            rotulo="UF do emitente"
+            valor={form.uf_emitente}
+            aoMudar={(v) => onAlterar('uf_emitente', v)}
+            classeGatilho="mt-1 w-full"
+            opcoes={[
+              { valor: '', label: '—' },
+              ...UFS.map((uf) => ({ valor: uf, label: uf })),
+            ]}
+          />
         </label>
         <label>
           <span className={rotulo}>Destinatário</span>
-          <select
-            className="campo mt-1 w-full"
-            value={form.gestor_id}
-            onChange={(e) => onAlterar('gestor_id', e.target.value)}
-          >
-            {gestores.length === 0 && <option value={form.gestor_id}>(carregando…)</option>}
-            {gestores.map((g) => (
-              <option key={g.id} value={g.id}>
-                {g.nome}
-              </option>
-            ))}
-          </select>
+          <SelectBonito
+            rotulo="Destinatário"
+            valor={form.gestor_id}
+            aoMudar={(v) => onAlterar('gestor_id', v)}
+            classeGatilho="mt-1 w-full"
+            opcoes={
+              gestores.length === 0
+                ? [{ valor: form.gestor_id, label: '(carregando…)' }]
+                : gestores.map((g) => ({ valor: g.id, label: g.nome }))
+            }
+          />
         </label>
         <label className="sm:col-span-2">
           <span className={rotulo}>Natureza da operação</span>
@@ -247,7 +382,7 @@ function EditorDadosNota({
         >
           Cancelar
         </button>
-        <span className="text-xs text-gray-400">
+        <span className="text-xs text-gray-500">
           A chave de acesso não muda (é a identidade do documento).
         </span>
       </div>
@@ -328,13 +463,13 @@ function DetalheEvento({ notaId, detalhes }: { notaId: string; detalhes: unknown
     <div className="mt-2 max-w-md rounded-xl bg-gray-50 p-3">
       {texto && (
         <p className="text-xs text-gray-600">
-          <span className="text-gray-400">{d.ressalva ? 'Observação' : 'Motivo'}:</span>{' '}
+          <span className="text-gray-500">{d.ressalva ? 'Observação' : 'Motivo'}:</span>{' '}
           “{texto}”
         </p>
       )}
       {d.audioKey && (
         <div className={texto ? 'mt-2' : ''}>
-          <p className="text-[11px] font-medium text-gray-400">🎤 Registrado por voz</p>
+          <p className="text-[11px] font-medium text-gray-500">🎤 Registrado por voz</p>
           <PlayerAudioRecusa notaId={notaId} chave={d.audioKey} />
         </div>
       )}
@@ -351,18 +486,183 @@ export default function DetalheNota() {
   const enviarWa = useEnviarWhatsApp()
   const marcar = useMarcarFinanceiro()
   const desfazer = useDesfazerFinanceiro()
-  const atualizarPlaca = useAtualizarPlaca()
+  const salvarPlacas = useSalvarPlacas()
   const editar = useEditarNota()
   const excluir = useExcluirNota()
+  const autorizarAdmin = useAutorizarAdmin()
+  const reabrir = useReabrirNota()
+  const descartar = useDescartarFornecedor()
+  const recuperar = useRecuperarNota()
+  const [confirmandoDescartar, setConfirmandoDescartar] = useState(false)
+  const addComentario = useAdicionarComentario()
+  const delComentario = useRemoverComentario()
+  const salvarTags = useSalvarTags()
+  const salvarRateio = useSalvarRateio()
+  const enviarAnexo = useEnviarAnexo()
+  const removerAnexo = useRemoverAnexo()
+  const gerarDanfe = useGerarDanfe()
   const { data: gestores } = useGestores()
 
   const [magicUrl, setMagicUrl] = useState<string | null>(null)
   const [linkCopiado, setLinkCopiado] = useState(false)
   const [confirmandoFinanceiro, setConfirmandoFinanceiro] = useState(false)
 
+  // Fase 3: autorização direta do admin ("já ciente") + reabrir/estornar
+  const [autorizandoAdmin, setAutorizandoAdmin] = useState(false)
+  const [obsAdmin, setObsAdmin] = useState('')
+  const [confirmandoReabrir, setConfirmandoReabrir] = useState(false)
+
+  // Fase 3B: observações internas + tags
+  const [novoComentario, setNovoComentario] = useState('')
+  const [novaTag, setNovaTag] = useState('')
+
+  function enviarComentario() {
+    if (!nota) return
+    const texto = novoComentario.trim()
+    if (!texto) return
+    addComentario.mutate({ id: nota.id, texto }, { onSuccess: () => setNovoComentario('') })
+  }
+
+  function adicionarTag() {
+    if (!nota) return
+    const t = novaTag.trim().replace(/\s+/g, ' ')
+    if (!t) return
+    if (nota.tags.some((x) => x.toLowerCase() === t.toLowerCase())) {
+      setNovaTag('')
+      return
+    }
+    salvarTags.mutate({ id: nota.id, tags: [...nota.tags, t] }, { onSuccess: () => setNovaTag('') })
+  }
+
+  function removerTag(tag: string) {
+    if (!nota) return
+    salvarTags.mutate({ id: nota.id, tags: nota.tags.filter((x) => x !== tag) })
+  }
+
+  // Fase 3D: rateio por veículo/centro de custo (valores editados em R$)
+  const [editandoRateio, setEditandoRateio] = useState(false)
+  const [rateioEdit, setRateioEdit] = useState<{ rotulo: string; valorTexto: string }[]>([])
+
+  function abrirEdicaoRateio() {
+    if (!nota) return
+    const linhas = nota.rateio.map((r) => ({
+      rotulo: r.rotulo,
+      valorTexto: (r.valor_centavos / 100).toFixed(2).replace('.', ','),
+    }))
+    setRateioEdit(linhas.length > 0 ? linhas : [{ rotulo: '', valorTexto: '' }])
+    setEditandoRateio(true)
+  }
+
+  function salvarRateioEdit() {
+    if (!nota) return
+    const itens: { rotulo: string; valor_centavos: number }[] = []
+    for (const linha of rateioEdit) {
+      const rotulo = linha.rotulo.trim()
+      const temValor = linha.valorTexto.trim() !== ''
+      if (rotulo === '' && !temValor) continue // linha em branco: ignora
+      if (rotulo === '') return toast.error('Cada linha do rateio precisa de um rótulo.')
+      const centavos = reaisParaCentavos(linha.valorTexto)
+      if (centavos === null) return toast.error(`Valor inválido no rateio de "${rotulo}".`)
+      itens.push({ rotulo, valor_centavos: centavos })
+    }
+    salvarRateio.mutate(
+      { id: nota.id, rateio: itens },
+      {
+        onSuccess: () => {
+          setEditandoRateio(false)
+          toast.success(itens.length > 0 ? 'Rateio salvo.' : 'Rateio removido.')
+        },
+      },
+    )
+  }
+
+  // Fase 3E: anexos (Ordens de Serviço e outros arquivos)
+  const [tipoAnexo, setTipoAnexo] = useState<'os' | 'outro'>('os')
+  const anexoInputRef = useRef<HTMLInputElement>(null)
+  // Estágio 5: qual modo o botão clicado pediu — 'sim' roda a IA na OS,
+  // 'nao' apenas guarda o arquivo. Guardado num ref porque a decisão é tomada
+  // ANTES de abrir o seletor de arquivo e lida DEPOIS que o arquivo volta.
+  const lerIaRef = useRef(false)
+
+  function abrirSeletorAnexo(lerIa: boolean) {
+    lerIaRef.current = lerIa
+    anexoInputRef.current?.click()
+  }
+
+  function aoEscolherAnexo(e: React.ChangeEvent<HTMLInputElement>) {
+    const arquivo = e.target.files?.[0]
+    e.target.value = '' // permite escolher o mesmo arquivo de novo depois
+    if (!arquivo || !nota) return
+    if (arquivo.size > 10 * 1024 * 1024) {
+      toast.error('O anexo é grande demais — o limite é 10 MB.')
+      return
+    }
+    // IA só quando é OS E o admin escolheu "ler com IA"
+    const lerIa = tipoAnexo === 'os' && lerIaRef.current
+    enviarAnexo.mutate(
+      { id: nota.id, arquivo, tipo: tipoAnexo, lerIa },
+      {
+        onSuccess: () =>
+          toast.success(
+            lerIa
+              ? 'Ordem de Serviço anexada — o resumo da IA aparece em instantes.'
+              : 'Anexo adicionado.',
+          ),
+      },
+    )
+  }
+
+  function confirmarAutorizarAdmin() {
+    if (!nota) return
+    autorizarAdmin.mutate(
+      { id: nota.id, observacao: obsAdmin.trim() || undefined },
+      {
+        onSuccess: () => {
+          setAutorizandoAdmin(false)
+          setObsAdmin('')
+          toast.success('Nota autorizada por você.')
+        },
+      },
+    )
+  }
+
+  function confirmarReabrir() {
+    if (!nota) return
+    reabrir.mutate(nota.id, {
+      onSuccess: () => {
+        setConfirmandoReabrir(false)
+        toast.success('Nota reaberta — voltou para "recebida".')
+      },
+    })
+  }
+
+  function confirmarDescartar() {
+    if (!nota) return
+    descartar.mutate(nota.id, {
+      onSuccess: (arquivadas) => {
+        setConfirmandoDescartar(false)
+        toast.success(
+          arquivadas > 1
+            ? `Fornecedor descartado — ${arquivadas} notas arquivadas.`
+            : 'Fornecedor descartado — nota arquivada.',
+        )
+      },
+    })
+  }
+
+  function confirmarRecuperar() {
+    if (!nota) return
+    recuperar.mutate(nota.id, {
+      onSuccess: () => toast.success('Nota recuperada — voltou para a fila.'),
+    })
+  }
+
   // Placa (Etapa A3): edição inline pelo admin
   const [editandoPlaca, setEditandoPlaca] = useState(false)
-  const [placaEdicao, setPlacaEdicao] = useState('')
+  // Fase 3C: edição da LISTA de placas — placasEdit é a lista em edição,
+  // placaNova é o campo de adicionar uma
+  const [placasEdit, setPlacasEdit] = useState<string[]>([])
+  const [placaNova, setPlacaNova] = useState('')
 
   // Edição dos dados da nota + exclusão (só antes de autorizar)
   const [form, setForm] = useState<FormEdicao | null>(null)
@@ -376,6 +676,8 @@ export default function DetalheNota() {
       emitente_nome: nota.emitente_nome ?? '',
       emitente_cnpj: nota.emitente_cnpj ?? '',
       valor: nota.valor != null ? (nota.valor / 100).toFixed(2).replace('.', ',') : '',
+      valor_bruto:
+        nota.valor_bruto != null ? (nota.valor_bruto / 100).toFixed(2).replace('.', ',') : '',
       numero: nota.numero ?? '',
       serie: nota.serie ?? '',
       data_emissao: nota.data_emissao ? nota.data_emissao.slice(0, 10) : '',
@@ -399,11 +701,24 @@ export default function DetalheNota() {
     if (digitosCnpj !== '' && digitosCnpj.length !== 14) {
       return toast.error('CNPJ inválido — precisa de 14 dígitos (ou deixe em branco).')
     }
+    // Bruto vazio = sem retenção (manda null e o servidor limpa). Preenchido só
+    // vale MAIOR que o líquido — é a diferença que É a retenção.
+    let bruto: number | null = null
+    if (form.valor_bruto.trim()) {
+      bruto = reaisParaCentavos(form.valor_bruto)
+      if (bruto === null) return toast.error('Valor bruto inválido — ex.: 1234,56')
+      if (bruto <= centavos) {
+        return toast.error(
+          'O valor bruto precisa ser maior que o líquido. Sem retenção? Deixe em branco.',
+        )
+      }
+    }
 
     const campos: CamposEditaveisNota = {
       emitente_nome: emit,
       emitente_cnpj: digitosCnpj || null,
       valor: centavos,
+      valor_bruto: bruto,
       numero: form.numero.trim() || null,
       serie: form.serie.trim() || null,
       natureza_operacao: form.natureza_operacao.trim() || null,
@@ -461,14 +776,46 @@ export default function DetalheNota() {
     }
   }
 
+  function abrirEdicaoPlacas() {
+    if (!nota) return
+    setPlacasEdit(nota.placas)
+    setPlacaNova('')
+    setEditandoPlaca(true)
+  }
+
+  function adicionarPlacaEdit() {
+    const p = placaNova.trim().toUpperCase().replace(/[\s-]/g, '')
+    if (!p) return
+    if (!PLACA_CANONICA.test(p)) {
+      toast.error('Placa inválida — use o formato ABC1234 ou ABC1D23.')
+      return
+    }
+    if (placasEdit.some((x) => x === p)) {
+      setPlacaNova('')
+      return
+    }
+    setPlacasEdit((lista) => [...lista, p])
+    setPlacaNova('')
+  }
+
   function salvarPlaca() {
     if (!nota) return
-    atualizarPlaca.mutate(
-      { id: nota.id, placa: placaEdicao.trim() || null },
+    // Inclui o que estiver digitado no campo mas ainda não adicionado — mas se
+    // o texto pendente for inválido, avisa em vez de descartar em silêncio.
+    const pendente = placaNova.trim().toUpperCase().replace(/[\s-]/g, '')
+    if (pendente && !PLACA_CANONICA.test(pendente)) {
+      toast.error('Placa inválida — use o formato ABC1234 ou ABC1D23.')
+      return
+    }
+    const lista =
+      pendente && !placasEdit.includes(pendente) ? [...placasEdit, pendente] : placasEdit
+    salvarPlacas.mutate(
+      { id: nota.id, placas: lista },
       {
         onSuccess: () => {
           setEditandoPlaca(false)
-          toast.success(placaEdicao.trim() ? 'Placa salva.' : 'Placa removida.')
+          setPlacaNova('')
+          toast.success(lista.length > 0 ? 'Placas salvas.' : 'Placas removidas.')
         },
       },
     )
@@ -523,7 +870,7 @@ export default function DetalheNota() {
   const naoEncontrada = error instanceof ApiError && error.status === 404
   if (naoEncontrada) {
     return (
-      <div className="mx-auto max-w-md animate-fade-in rounded-3xl bg-white p-10 text-center shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
+      <div className="mx-auto max-w-md animate-fade-in card p-10 text-center">
         <h1 className="text-lg font-semibold text-gray-900">
           Nota não encontrada
         </h1>
@@ -563,7 +910,7 @@ export default function DetalheNota() {
       </Link>
 
       {/* Cabeçalho */}
-      <div className="rounded-3xl bg-white p-6 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
+      <div className="card p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
@@ -598,21 +945,44 @@ export default function DetalheNota() {
               )}
             </div>
             <h1 className="mt-3 text-xl font-semibold tracking-tight text-gray-900">
-              {nota.emitente_nome}
+              {nota.fornecedor_id ? (
+                <Link
+                  to={`/fornecedores/${nota.fornecedor_id}`}
+                  title="Ver o cadastro do fornecedor"
+                  className="group inline-flex items-baseline gap-1 transition-colors hover:text-blue-700"
+                >
+                  {nota.emitente_nome}
+                  <span
+                    aria-hidden
+                    className="text-base font-normal text-gray-400 transition-colors group-hover:text-blue-600"
+                  >
+                    ›
+                  </span>
+                </Link>
+              ) : (
+                nota.emitente_nome
+              )}
             </h1>
-            {nota.resumo_ia && (
-              <p className="mt-2 max-w-xl text-sm text-gray-600">
-                ✨ {nota.resumo_ia}
-              </p>
-            )}
+            <ResumoEditavel notaId={nota.id} resumo={nota.resumo_ia} />
           </div>
           <div className="text-right">
-            <p className="text-xs uppercase tracking-wide text-gray-400">
-              Valor
+            {/* Com retenção (NFS-e), o número grande continua sendo o LÍQUIDO —
+                é o que a empresa paga e o que corre na fila/guia. O bruto e a
+                retenção aparecem embaixo, só pro admin (o gestor nunca vê). */}
+            <p className="text-xs uppercase tracking-wide text-gray-500">
+              {nota.valor_bruto != null ? 'Valor a pagar (líquido)' : 'Valor'}
             </p>
             <p className="text-3xl font-semibold tracking-tight text-gray-900">
               {dinheiro(nota.valor)}
             </p>
+            {nota.valor_bruto != null && nota.valor != null && (
+              <p className="mt-1 text-xs text-gray-500">
+                Bruto {dinheiro(nota.valor_bruto)} · retenção{' '}
+                <span className="font-medium text-gray-700">
+                  {dinheiro(nota.valor_bruto - nota.valor)}
+                </span>
+              </p>
+            )}
           </div>
         </div>
 
@@ -635,7 +1005,7 @@ export default function DetalheNota() {
       {(nota.status === 'recebida' ||
         nota.status === 'enviada_gestor' ||
         nota.status === 'recusada') && (
-        <div className="rounded-3xl bg-white p-6 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
+        <div className="card p-6">
           <h2 className="text-sm font-semibold text-gray-900">Autorização</h2>
 
           {nota.link && (
@@ -679,7 +1049,7 @@ export default function DetalheNota() {
                   ? '📲 Reenviar por WhatsApp'
                   : '📲 Enviar por WhatsApp'}
             </button>
-            <span className="text-xs text-gray-400">
+            <span className="text-xs text-gray-500">
               Abre o WhatsApp de {nota.gestor_nome ?? 'gestor'} com a mensagem
               pronta.
             </span>
@@ -687,7 +1057,7 @@ export default function DetalheNota() {
 
           {magicUrl && (
             <div className="mt-4 rounded-2xl bg-gray-50 p-4">
-              <p className="text-xs text-gray-400">
+              <p className="text-xs text-gray-500">
                 Link gerado (uso único, válido por 7 dias):
               </p>
               <div className="mt-2 flex flex-wrap items-center gap-3">
@@ -704,12 +1074,60 @@ export default function DetalheNota() {
               </div>
             </div>
           )}
+
+          {/* Fase 3: o admin autoriza ele mesmo, quando já tem ciência do serviço */}
+          <div className="mt-4 border-t border-gray-100 pt-4">
+            {autorizandoAdmin ? (
+              <div className="space-y-3">
+                <p className="text-sm text-gray-600">
+                  Você vai autorizar esta nota diretamente, sem passar pelo gestor.
+                  Fica registrado como autorização feita por você.
+                </p>
+                <textarea
+                  value={obsAdmin}
+                  onChange={(e) => setObsAdmin(e.target.value)}
+                  placeholder="Observação (opcional) — ex.: serviço já conferido por telefone"
+                  maxLength={500}
+                  className="campo min-h-20 py-2"
+                />
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={confirmarAutorizarAdmin}
+                    disabled={autorizarAdmin.isPending}
+                    className="btn-success px-5"
+                  >
+                    {autorizarAdmin.isPending ? 'Autorizando…' : 'Confirmar autorização'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAutorizandoAdmin(false)
+                      setObsAdmin('')
+                    }}
+                    disabled={autorizarAdmin.isPending}
+                    className="rounded-full px-4 py-2 text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100"
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setAutorizandoAdmin(true)}
+                className="text-sm font-medium text-blue-600 transition-colors hover:underline"
+              >
+                ✅ Autorizar direto (já estou ciente)
+              </button>
+            )}
+          </div>
         </div>
       )}
 
       {/* Financeiro (Etapa 3): repasse e desfazer */}
       {(nota.status === 'autorizada' || nota.status === 'enviada_financeiro') && (
-        <div className="rounded-3xl bg-white p-6 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
+        <div className="card p-6">
           <h2 className="text-sm font-semibold text-gray-900">Financeiro</h2>
 
           {nota.status === 'autorizada' ? (
@@ -770,12 +1188,50 @@ export default function DetalheNota() {
               </button>
             )}
           </div>
+
+          {/* Fase 3: reabrir/estornar uma nota autorizada por engano */}
+          {nota.status === 'autorizada' && (
+            <div className="mt-4 border-t border-gray-100 pt-4">
+              {confirmandoReabrir ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm text-gray-600">
+                    Reabrir desfaz a autorização e volta a nota para “recebida”, pra você
+                    corrigir ou reenviar. Confirma?
+                  </span>
+                  <button
+                    type="button"
+                    onClick={confirmarReabrir}
+                    disabled={reabrir.isPending}
+                    className="rounded-full bg-amber-600 px-5 py-2 text-sm font-semibold text-white transition-colors hover:bg-amber-700 disabled:cursor-not-allowed disabled:bg-gray-300"
+                  >
+                    {reabrir.isPending ? 'Reabrindo…' : 'Sim, reabrir'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmandoReabrir(false)}
+                    disabled={reabrir.isPending}
+                    className="rounded-full px-4 py-2 text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100"
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmandoReabrir(true)}
+                  className="text-sm font-medium text-amber-700 transition-colors hover:underline"
+                >
+                  ↩️ Reabrir / estornar (autorizada por engano)
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
 
       {/* Guias de pagamento (Etapa 2) — geradas na tela Notas */}
       {nota.guias.length > 0 && (
-        <div className="rounded-3xl bg-white p-6 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
+        <div className="card p-6">
           <h2 className="text-sm font-semibold text-gray-900">Guia de pagamento</h2>
           <div className="mt-3 space-y-2">
             {nota.guias.map((g) => (
@@ -821,7 +1277,7 @@ export default function DetalheNota() {
 
       {/* Códigos de estoque preenchidos pelo gestor na aprovação (Etapa 5) */}
       {nota.codigos_itens && (
-        <div className="rounded-3xl bg-white p-6 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
+        <div className="card p-6">
           <h2 className="text-sm font-semibold text-gray-900">📦 Códigos de estoque</h2>
           <p className="mt-1 text-xs text-gray-500">
             Preenchidos por <strong>{nota.codigos_itens.por}</strong> em{' '}
@@ -829,7 +1285,14 @@ export default function DetalheNota() {
             página extra com esta tabela.
           </p>
           <div className="mt-3 divide-y divide-gray-100 rounded-2xl border border-gray-100">
-            {nota.codigos_itens.itens && nota.itens.length > 0 ? (
+            {nota.codigos_itens.lista && nota.codigos_itens.lista.length > 0 ? (
+              nota.codigos_itens.lista.map((codigo, i) => (
+                <div key={i} className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm">
+                  <span className="text-gray-700">Código {i + 1}</span>
+                  <span className="shrink-0 font-mono font-semibold text-gray-900">{codigo}</span>
+                </div>
+              ))
+            ) : nota.codigos_itens.itens && nota.itens.length > 0 ? (
               nota.itens.map((item, i) => (
                 <div key={i} className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm">
                   <span className="min-w-0 truncate text-gray-700">{item.descricao}</span>
@@ -855,7 +1318,7 @@ export default function DetalheNota() {
       )}
 
       {/* Dados da nota */}
-      <div className="rounded-3xl bg-white p-6 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
+      <div className="card p-6">
         <div className="flex items-center justify-between gap-3">
           <h2 className="text-sm font-semibold text-gray-900">Dados da nota</h2>
           <div className="flex items-center gap-2">
@@ -925,48 +1388,94 @@ export default function DetalheNota() {
             {nota.natureza_operacao ?? '—'}
           </Campo>
           <Campo rotulo="Gestor responsável">{nota.gestor_nome ?? '—'}</Campo>
-          <div>
-            <dt className="text-xs text-gray-400">Placa do veículo</dt>
+          <div className="col-span-2 sm:col-span-3">
+            <dt className="text-xs text-gray-500">
+              {nota.placas.length > 1 ? 'Placas do veículo' : 'Placa do veículo'}
+            </dt>
             <dd className="mt-0.5 text-sm text-gray-800">
               {editandoPlaca ? (
-                <span className="flex flex-wrap items-center gap-2">
-                  <input
-                    value={placaEdicao}
-                    onChange={(e) => setPlacaEdicao(e.target.value.toUpperCase())}
-                    placeholder="ABC1D23"
-                    maxLength={8}
-                    className="campo h-8 w-28 font-mono uppercase"
-                    aria-label="Placa do veículo"
-                  />
-                  <button
-                    type="button"
-                    onClick={salvarPlaca}
-                    disabled={atualizarPlaca.isPending}
-                    className="rounded-full bg-gray-900 px-3 py-1 text-xs font-medium text-white transition-colors hover:bg-gray-700 disabled:opacity-50"
-                  >
-                    {atualizarPlaca.isPending ? 'Salvando…' : 'Salvar'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setEditandoPlaca(false)}
-                    disabled={atualizarPlaca.isPending}
-                    className="text-xs text-gray-500 hover:underline"
-                  >
-                    Cancelar
-                  </button>
-                </span>
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {placasEdit.map((p) => (
+                      <span
+                        key={p}
+                        className="inline-flex items-center gap-1.5 rounded-full bg-gray-100 py-1 pl-3 pr-1.5 font-mono text-sm text-gray-800"
+                      >
+                        {p}
+                        <button
+                          type="button"
+                          onClick={() => setPlacasEdit((lista) => lista.filter((x) => x !== p))}
+                          title={`Remover ${p}`}
+                          className="flex h-5 w-5 items-center justify-center rounded-full text-gray-500 transition-colors hover:bg-red-100 hover:text-red-600"
+                        >
+                          ✕
+                        </button>
+                      </span>
+                    ))}
+                    {placasEdit.length === 0 && (
+                      <span className="text-xs text-gray-500">Nenhuma placa.</span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      value={placaNova}
+                      onChange={(e) => setPlacaNova(e.target.value.toUpperCase())}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault()
+                          adicionarPlacaEdit()
+                        }
+                      }}
+                      placeholder="ABC1D23"
+                      maxLength={8}
+                      className="campo h-8 w-32 font-mono uppercase"
+                      aria-label="Adicionar placa"
+                    />
+                    <button
+                      type="button"
+                      onClick={adicionarPlacaEdit}
+                      className="rounded-full border border-gray-200 bg-white px-3 py-1 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-100"
+                    >
+                      Adicionar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={salvarPlaca}
+                      disabled={salvarPlacas.isPending}
+                      className="rounded-full bg-gray-900 px-3 py-1 text-xs font-medium text-white transition-colors hover:bg-gray-700 disabled:opacity-50"
+                    >
+                      {salvarPlacas.isPending ? 'Salvando…' : 'Salvar'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditandoPlaca(false)}
+                      disabled={salvarPlacas.isPending}
+                      className="text-xs text-gray-500 hover:underline"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                </div>
               ) : (
                 <span className="flex flex-wrap items-center gap-2">
-                  {nota.placa ? (
-                    <span className="font-mono font-medium">{nota.placa}</span>
+                  {nota.placas.length > 0 ? (
+                    nota.placas.map((p) => (
+                      <span key={p} className="font-mono font-medium">
+                        {p}
+                      </span>
+                    ))
                   ) : nota.placa_ausente ? (
                     <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium text-amber-800">
                       ⚠ sem placa
                     </span>
+                  ) : nota.fornecedor_placa_dispensada ? (
+                    <span className="rounded-full bg-gray-100 px-2.5 py-0.5 text-xs font-medium text-gray-500">
+                      placa não obrigatória
+                    </span>
                   ) : (
                     '—'
                   )}
-                  {nota.placa &&
+                  {nota.placas.length > 0 &&
                     (nota.placa_origem === 'regex' || nota.placa_origem === 'ia') && (
                       <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700">
                         extraída automaticamente
@@ -974,20 +1483,17 @@ export default function DetalheNota() {
                     )}
                   <button
                     type="button"
-                    onClick={() => {
-                      setPlacaEdicao(nota.placa ?? '')
-                      setEditandoPlaca(true)
-                    }}
+                    onClick={abrirEdicaoPlacas}
                     className="text-xs font-medium text-blue-600 hover:underline"
                   >
-                    {nota.placa ? 'Editar' : 'Preencher'}
+                    {nota.placas.length > 0 ? 'Editar' : 'Preencher'}
                   </button>
                 </span>
               )}
             </dd>
           </div>
           <div className="col-span-2 sm:col-span-3">
-            <dt className="text-xs text-gray-400">Chave de acesso</dt>
+            <dt className="text-xs text-gray-500">Chave de acesso</dt>
             <dd className="mt-0.5 break-all font-mono text-sm text-gray-800">
               {nota.chave_acesso ?? '—'}
             </dd>
@@ -999,16 +1505,46 @@ export default function DetalheNota() {
       </div>
 
       {/* Arquivos */}
-      <div className="rounded-3xl bg-white p-6 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
-        <h2 className="text-sm font-semibold text-gray-900">Arquivos</h2>
-        <div className="mt-4 flex flex-wrap items-center gap-3">
+      <Colapsavel titulo="Arquivos" id="nota-arquivos">
+        <div className="flex flex-wrap items-center gap-3">
+          {/* DANFE gerado do XML: quando existe, é o jeito de VER a nota que
+              entrou só em XML (o XML cru não ajuda). */}
+          {nota.danfe_r2_key && (
+            <button
+              type="button"
+              onClick={() => abrirArquivo(caminhoDanfe(nota.id))}
+              className="rounded-full bg-gray-900 px-5 py-2 text-sm font-medium text-white transition-colors hover:bg-gray-700"
+            >
+              📄 Ver DANFE
+            </button>
+          )}
           <button
             type="button"
             onClick={() => abrirArquivo(caminhoArquivo(nota.id))}
-            className="rounded-full bg-gray-900 px-5 py-2 text-sm font-medium text-white transition-colors hover:bg-gray-700"
+            className={`rounded-full px-5 py-2 text-sm font-medium transition-colors ${
+              nota.danfe_r2_key
+                ? 'border border-gray-200 bg-white text-gray-700 hover:bg-gray-50'
+                : 'bg-gray-900 text-white hover:bg-gray-700'
+            }`}
           >
-            Ver documento
+            {nota.arquivo_r2_key?.endsWith('.xml') ? 'Ver XML' : 'Ver documento'}
           </button>
+          {/* Nota que entrou como XML de NF-e e ainda não tem DANFE: gerar */}
+          {nota.arquivo_r2_key?.endsWith('.xml') && !nota.danfe_r2_key && (
+            <button
+              type="button"
+              disabled={gerarDanfe.isPending}
+              onClick={() =>
+                gerarDanfe.mutate(nota.id, {
+                  onSuccess: () => toast.success('DANFE gerado.'),
+                  onError: (e) => toast.error((e as Error).message),
+                })
+              }
+              className="rounded-full border border-blue-200 bg-blue-50 px-5 py-2 text-sm font-medium text-blue-700 transition-colors hover:bg-blue-100 disabled:opacity-50"
+            >
+              {gerarDanfe.isPending ? 'Gerando…' : '🧾 Gerar DANFE'}
+            </button>
+          )}
           {nota.boleto_r2_key && (
             <button
               type="button"
@@ -1022,20 +1558,20 @@ export default function DetalheNota() {
         {nota.boleto_r2_key && (
           <div className="mt-4 rounded-2xl bg-gray-50 p-4 text-sm text-gray-700">
             <p>
-              <span className="text-gray-400">Vencimento do boleto:</span>{' '}
+              <span className="text-gray-500">Vencimento do boleto:</span>{' '}
               {dataBr(nota.boleto_vencimento)}
               <span className="mx-2 text-gray-300">·</span>
-              <span className="text-gray-400">Valor do boleto:</span>{' '}
+              <span className="text-gray-500">Valor do boleto:</span>{' '}
               {dinheiro(nota.boleto_valor)}
             </p>
-            <p className="mt-1 text-xs text-gray-400">
+            <p className="mt-1 text-xs text-gray-500">
               O boleto é um dado interno — o gestor não tem acesso a ele.
             </p>
           </div>
         )}
         {nota.snapshot_hash && (
           <div className="mt-4 rounded-2xl bg-gray-50 p-4">
-            <p className="text-xs font-medium uppercase tracking-wide text-gray-400">
+            <p className="text-xs font-medium uppercase tracking-wide text-gray-500">
               Snapshot original (prova de auditoria)
             </p>
             <p className="mt-2 break-all font-mono text-xs text-gray-700">
@@ -1057,26 +1593,400 @@ export default function DetalheNota() {
                 ⬇ Baixar original
               </button>
               {nota.snapshot_criado_em && (
-                <span className="text-xs text-gray-400">
+                <span className="text-xs text-gray-500">
                   gravado em {dataHoraBr(nota.snapshot_criado_em)}
                 </span>
               )}
             </div>
-            <p className="mt-2 text-xs text-gray-400">
+            <p className="mt-2 text-xs text-gray-500">
               Cópia imutável do arquivo exatamente como chegou — ninguém apaga
               nem sobrescreve.
             </p>
           </div>
         )}
-      </div>
+      </Colapsavel>
+
+      {/* Anexos e Ordens de Serviço (Fase 3E) */}
+      <Colapsavel titulo="Anexos e Ordens de Serviço" id="nota-anexos">
+        <p className="text-xs text-gray-500">
+          O gestor vê estes arquivos na tela de aprovação (com resumo da IA nas
+          Ordens de Serviço).
+        </p>
+
+        {nota.anexos.length > 0 ? (
+          <ul className="mt-4 space-y-2">
+            {nota.anexos.map((a) => (
+              <li
+                key={a.id}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-gray-50 px-4 py-3"
+              >
+                <div className="min-w-0 flex-1">
+                  <p className="flex flex-wrap items-center gap-2 text-sm font-medium text-gray-900">
+                    {a.tipo === 'os' ? '📋' : '📎'} {a.nome}
+                    {a.tipo === 'os' && (
+                      <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700">
+                        Ordem de Serviço
+                      </span>
+                    )}
+                    <span className="text-xs font-normal text-gray-500">
+                      {(a.tamanho / 1024).toFixed(0)} KB
+                    </span>
+                  </p>
+                  {a.resumo_ia && (
+                    <p className="mt-1 text-sm text-gray-600">🤖 {a.resumo_ia}</p>
+                  )}
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => abrirArquivo(caminhoAnexo(nota.id, a.id))}
+                    className="rounded-full border border-gray-200 bg-white px-4 py-1.5 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-100"
+                  >
+                    Ver
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => removerAnexo.mutate({ id: nota.id, anexoId: a.id })}
+                    disabled={removerAnexo.isPending}
+                    className="rounded-full px-3 py-1.5 text-xs font-medium text-gray-500 transition-colors hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
+                  >
+                    remover
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="mt-4 text-sm text-gray-500">Nenhum anexo ainda.</p>
+        )}
+
+        <div className="mt-4 flex flex-wrap items-center gap-2">
+          <SelectBonito
+            rotulo="Tipo do anexo"
+            valor={tipoAnexo}
+            aoMudar={(v) => setTipoAnexo(v as 'os' | 'outro')}
+            classeGatilho="w-auto"
+            opcoes={[
+              { valor: 'os', label: 'Ordem de Serviço' },
+              { valor: 'outro', label: 'Outro arquivo' },
+            ]}
+          />
+          <input
+            ref={anexoInputRef}
+            type="file"
+            accept=".pdf,image/jpeg,image/png,image/webp"
+            onChange={aoEscolherAnexo}
+            className="hidden"
+          />
+          {tipoAnexo === 'os' ? (
+            // OS: duas opções explícitas — ler por IA é OPT-IN
+            <>
+              <button
+                type="button"
+                onClick={() => abrirSeletorAnexo(true)}
+                disabled={enviarAnexo.isPending}
+                className="btn-primary px-5"
+              >
+                {enviarAnexo.isPending ? 'Enviando…' : '✨ Anexar e ler com IA'}
+              </button>
+              <button
+                type="button"
+                onClick={() => abrirSeletorAnexo(false)}
+                disabled={enviarAnexo.isPending}
+                className="btn-secondary px-5"
+              >
+                {enviarAnexo.isPending ? 'Enviando…' : '＋ Apenas anexar'}
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => abrirSeletorAnexo(false)}
+              disabled={enviarAnexo.isPending}
+              className="btn-secondary px-5"
+            >
+              {enviarAnexo.isPending ? 'Enviando…' : '＋ Anexar arquivo'}
+            </button>
+          )}
+          <span className="text-xs text-gray-500">PDF ou foto, até 10 MB.</span>
+        </div>
+        {tipoAnexo === 'os' && (
+          <p className="mt-2 text-xs text-gray-500">
+            "Ler com IA" gera um resumo automático da Ordem de Serviço. "Apenas anexar"
+            só guarda o arquivo, sem chamar a IA.
+          </p>
+        )}
+      </Colapsavel>
+
+      {/* Rateio por veículo/centro de custo (Fase 3D) */}
+      <Colapsavel titulo="Rateio por veículo / centro de custo" id="nota-rateio">
+        <p className="text-xs text-gray-500">
+          Divide o custo desta nota entre caminhões ou setores. É informativo — não
+          precisa somar exatamente o valor da nota.
+        </p>
+
+        {editandoRateio ? (
+          <div className="mt-4 space-y-2">
+            {rateioEdit.map((linha, i) => (
+              <div key={i} className="flex flex-wrap items-center gap-2">
+                <input
+                  value={linha.rotulo}
+                  onChange={(e) =>
+                    setRateioEdit((l) =>
+                      l.map((x, idx) => (idx === i ? { ...x, rotulo: e.target.value } : x)),
+                    )
+                  }
+                  placeholder="Veículo / setor (ex.: ABC1D23, Manutenção)"
+                  maxLength={60}
+                  className="campo h-9 min-w-40 flex-1"
+                />
+                <input
+                  value={linha.valorTexto}
+                  onChange={(e) =>
+                    setRateioEdit((l) =>
+                      l.map((x, idx) => (idx === i ? { ...x, valorTexto: e.target.value } : x)),
+                    )
+                  }
+                  placeholder="R$ 0,00"
+                  inputMode="decimal"
+                  className="campo h-9 w-32"
+                />
+                <button
+                  type="button"
+                  onClick={() => setRateioEdit((l) => l.filter((_, idx) => idx !== i))}
+                  title="Remover linha"
+                  className="flex h-8 w-8 items-center justify-center rounded-full text-gray-500 transition-colors hover:bg-red-100 hover:text-red-600"
+                >
+                  ✕
+                </button>
+              </div>
+            ))}
+
+            {nota.placas.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <span className="text-xs text-gray-500">Adicionar do veículo:</span>
+                {nota.placas.map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() =>
+                      setRateioEdit((l) => [...l, { rotulo: p, valorTexto: '' }])
+                    }
+                    className="rounded-full bg-gray-100 px-3 py-1 font-mono text-xs text-gray-700 transition-colors hover:bg-gray-200"
+                  >
+                    + {p}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setRateioEdit((l) => [...l, { rotulo: '', valorTexto: '' }])}
+              className="text-sm font-medium text-blue-600 hover:underline"
+            >
+              + Adicionar linha
+            </button>
+
+            {(() => {
+              const soma = rateioEdit.reduce((s, l) => s + (reaisParaCentavos(l.valorTexto) ?? 0), 0)
+              return (
+                <p className="text-xs text-gray-500">
+                  Soma: <span className="font-medium text-gray-700">{dinheiro(soma)}</span>
+                  {nota.valor != null && (
+                    <>
+                      {' / valor da nota '}
+                      <span className="font-medium text-gray-700">{dinheiro(nota.valor)}</span>
+                      {soma !== nota.valor && <span className="text-amber-700"> — não bate</span>}
+                    </>
+                  )}
+                </p>
+              )
+            })()}
+
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={salvarRateioEdit}
+                disabled={salvarRateio.isPending}
+                className="btn-primary px-5"
+              >
+                {salvarRateio.isPending ? 'Salvando…' : 'Salvar rateio'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditandoRateio(false)}
+                disabled={salvarRateio.isPending}
+                className="rounded-full px-4 py-2 text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100"
+              >
+                Cancelar
+              </button>
+            </div>
+          </div>
+        ) : nota.rateio.length > 0 ? (
+          (() => {
+            const total = nota.rateio.reduce((s, r) => s + r.valor_centavos, 0)
+            return (
+              <div className="mt-4">
+                <ul className="divide-y divide-gray-100">
+                  {nota.rateio.map((r) => (
+                    <li key={r.id} className="flex items-center justify-between py-2 text-sm">
+                      <span className="text-gray-800">{r.rotulo}</span>
+                      <span className="font-medium text-gray-900">{dinheiro(r.valor_centavos)}</span>
+                    </li>
+                  ))}
+                </ul>
+                <div className="mt-1 flex items-center justify-between border-t border-gray-200 pt-2 text-sm">
+                  <span className="text-gray-500">Soma do rateio</span>
+                  <span className="font-semibold text-gray-900">{dinheiro(total)}</span>
+                </div>
+                {nota.valor != null && total !== nota.valor && (
+                  <p className="mt-1 text-xs text-amber-700">
+                    ⚠ A soma ({dinheiro(total)}) é diferente do valor da nota ({dinheiro(nota.valor)}).
+                  </p>
+                )}
+                <button
+                  type="button"
+                  onClick={abrirEdicaoRateio}
+                  className="mt-3 text-sm font-medium text-blue-600 hover:underline"
+                >
+                  Editar rateio
+                </button>
+              </div>
+            )
+          })()
+        ) : (
+          <div className="mt-4">
+            <p className="text-sm text-gray-500">Sem rateio.</p>
+            <button
+              type="button"
+              onClick={abrirEdicaoRateio}
+              className="mt-2 text-sm font-medium text-blue-600 hover:underline"
+            >
+              Adicionar rateio
+            </button>
+          </div>
+        )}
+      </Colapsavel>
+
+      {/* Anotações internas (Fase 3B): etiquetas + observações do time fiscal */}
+      <Colapsavel titulo="Anotações internas" id="nota-anotacoes">
+        <p className="text-xs text-gray-500">
+          Só o time fiscal vê — o gestor não recebe isto.
+        </p>
+
+        {/* Etiquetas */}
+        <div className="mt-4">
+          <span className="text-xs font-medium uppercase tracking-wide text-gray-500">
+            Etiquetas
+          </span>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            {nota.tags.map((t) => (
+              <span
+                key={t}
+                className="inline-flex items-center gap-1.5 rounded-full bg-blue-50 py-1 pl-3 pr-1.5 text-sm text-blue-700"
+              >
+                {t}
+                <button
+                  type="button"
+                  onClick={() => removerTag(t)}
+                  disabled={salvarTags.isPending}
+                  title={`Remover "${t}"`}
+                  className="flex h-5 w-5 items-center justify-center rounded-full text-blue-400 transition-colors hover:bg-blue-100 hover:text-blue-700 disabled:opacity-50"
+                >
+                  ✕
+                </button>
+              </span>
+            ))}
+            {nota.tags.length === 0 && (
+              <span className="text-sm text-gray-500">Nenhuma etiqueta.</span>
+            )}
+          </div>
+          <div className="mt-2 flex gap-2">
+            <input
+              value={novaTag}
+              onChange={(e) => setNovaTag(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  adicionarTag()
+                }
+              }}
+              placeholder="Nova etiqueta (Enter pra adicionar)"
+              maxLength={30}
+              className="campo flex-1"
+            />
+            <button
+              type="button"
+              onClick={adicionarTag}
+              disabled={salvarTags.isPending || !novaTag.trim()}
+              className="btn-secondary shrink-0 px-4"
+            >
+              Adicionar
+            </button>
+          </div>
+        </div>
+
+        {/* Observações (thread) */}
+        <div className="mt-6">
+          <span className="text-xs font-medium uppercase tracking-wide text-gray-500">
+            Observações
+          </span>
+          {nota.comentarios.length > 0 ? (
+            <ul className="mt-2 space-y-2">
+              {nota.comentarios.map((cm) => (
+                <li
+                  key={cm.id}
+                  className="flex items-start justify-between gap-3 rounded-2xl bg-gray-50 px-4 py-2.5"
+                >
+                  <div className="min-w-0">
+                    <p className="whitespace-pre-wrap break-words text-sm text-gray-800">
+                      {cm.texto}
+                    </p>
+                    <p className="mt-0.5 text-xs text-gray-500">{dataHoraBr(cm.criado_em)}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => delComentario.mutate({ id: nota.id, comentarioId: cm.id })}
+                    disabled={delComentario.isPending}
+                    className="shrink-0 rounded-full px-2 py-1 text-xs font-medium text-gray-500 transition-colors hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
+                  >
+                    remover
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-2 text-sm text-gray-500">Nenhuma observação ainda.</p>
+          )}
+          <div className="mt-3">
+            <textarea
+              value={novoComentario}
+              onChange={(e) => setNovoComentario(e.target.value)}
+              placeholder="Ex.: confirmei o valor por telefone com o fornecedor"
+              maxLength={1000}
+              className="campo min-h-20 py-2"
+            />
+            <div className="mt-2 flex justify-end">
+              <button
+                type="button"
+                onClick={enviarComentario}
+                disabled={addComentario.isPending || !novoComentario.trim()}
+                className="btn-primary px-5"
+              >
+                {addComentario.isPending ? 'Salvando…' : 'Adicionar observação'}
+              </button>
+            </div>
+          </div>
+        </div>
+      </Colapsavel>
 
       {/* Histórico */}
-      <div className="rounded-3xl bg-white p-6 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
-        <h2 className="text-sm font-semibold text-gray-900">Histórico</h2>
+      <Colapsavel titulo="Histórico" id="nota-historico">
         {nota.eventos.length === 0 ? (
-          <p className="mt-4 text-sm text-gray-500">Nenhum evento registrado.</p>
+          <p className="text-sm text-gray-500">Nenhum evento registrado.</p>
         ) : (
-          <ol className="mt-4 space-y-0">
+          <ol className="space-y-0">
             {nota.eventos.map((evento, i) => (
               <li key={evento.id} className="relative flex gap-3 pb-5 last:pb-0">
                 {i < nota.eventos.length - 1 && (
@@ -1087,7 +1997,7 @@ export default function DetalheNota() {
                   <p className="text-sm font-medium text-gray-800">
                     {labelEvento(evento.tipo_evento)}
                   </p>
-                  <p className="text-xs text-gray-400">
+                  <p className="text-xs text-gray-500">
                     {dataHoraBr(evento.criado_em)}
                   </p>
                   <DetalheEvento notaId={nota.id} detalhes={evento.detalhes} />
@@ -1096,11 +2006,69 @@ export default function DetalheNota() {
             ))}
           </ol>
         )}
-      </div>
+      </Colapsavel>
+
+      {/* Descarte por fornecedor (0037) */}
+      {nota.descartada ? (
+        <div className="card border-amber-200 bg-amber-50/40 p-6">
+          <h2 className="text-sm font-semibold text-gray-900">🚫 Nota descartada</h2>
+          <p className="mt-2 text-sm text-gray-500">
+            Esta nota veio de um fornecedor marcado como “descartar” e está
+            arquivada (fora da fila principal). Recupere se ela for importante.
+          </p>
+          <button
+            type="button"
+            onClick={confirmarRecuperar}
+            disabled={recuperar.isPending}
+            className="btn-primary mt-4 px-5"
+          >
+            {recuperar.isPending ? 'Recuperando…' : '↩️ Recuperar para a fila'}
+          </button>
+        </div>
+      ) : nota.status === 'recebida' ? (
+        <div className="card p-6">
+          <h2 className="text-sm font-semibold text-gray-900">Descartar fornecedor</h2>
+          <p className="mt-2 text-sm text-gray-500">
+            Some com esta nota e com as próximas deste fornecedor (estacionamento,
+            descarga, pedágio…). Elas ficam arquivadas em “Descartadas” — nada é
+            apagado, dá pra recuperar depois.
+          </p>
+          <div className="mt-4 flex flex-wrap items-center gap-3">
+            {confirmandoDescartar ? (
+              <>
+                <button
+                  type="button"
+                  onClick={confirmarDescartar}
+                  disabled={descartar.isPending}
+                  className="btn-primary px-5"
+                >
+                  {descartar.isPending ? 'Descartando…' : 'Confirmar descarte'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmandoDescartar(false)}
+                  disabled={descartar.isPending}
+                  className="rounded-full px-4 py-2 text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100"
+                >
+                  Cancelar
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmandoDescartar(true)}
+                className="rounded-full border border-gray-200 bg-white px-5 py-2 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-100"
+              >
+                🚫 Descartar este fornecedor
+              </button>
+            )}
+          </div>
+        </div>
+      ) : null}
 
       {/* Excluir nota (só antes de autorizar) */}
       {podeEditar && (
-        <div className="rounded-3xl border border-red-100 bg-white p-6 shadow-[0_8px_30px_rgba(0,0,0,0.06)]">
+        <div className="card border-red-100 p-6">
           <h2 className="text-sm font-semibold text-gray-900">Excluir nota</h2>
           <p className="mt-2 text-sm text-gray-500">
             Apaga esta nota e os arquivos dela (documento, boleto e snapshot). Use

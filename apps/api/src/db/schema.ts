@@ -39,6 +39,27 @@ export const fornecedores = sqliteTable(
     cnpj: text('cnpj').notNull().unique(),
     nome: text('nome'),
     destinatarioId: text('destinatario_id').references(() => gestores.id),
+    // Perfil com política (migration 0016 — Fase 1): apelido/observações
+    // livres, estado do cadastro e os padrões que pré-classificam as notas.
+    apelido: text('apelido'),
+    observacoes: text('observacoes'),
+    estado: text('estado', { enum: ['ativo', 'inativo', 'bloqueado'] })
+      .notNull()
+      .default('ativo'),
+    // Nome de uma categoria da tabela `categorias` — a nota já entra classificada
+    categoriaPadrao: text('categoria_padrao'),
+    // Condição de pagamento em dias (1–365) — pré-preenche o vencimento
+    prazoPagamentoDias: integer('prazo_pagamento_dias'),
+    formaPagamento: text('forma_pagamento', { enum: ['boleto', 'pix', 'transferencia'] }),
+    // LEGADO (migration 0016): era opt-in do aviso de placa. Desde a 0027 a
+    // regra virou opt-out e esta coluna não é mais lida por nenhuma regra.
+    placaObrigatoria: integer('placa_obrigatoria').notNull().default(0),
+    // 1 = fornecedor DISPENSADO do aviso de placa (migration 0027 — invertido:
+    // o padrão passou a ser "toda nota sem placa avisa"). Ex.: energia, aluguel.
+    placaDispensada: integer('placa_dispensada').notNull().default(0),
+    // Item 6 (migration 0027): resumo padrão que vira o resumo de toda nota nova
+    // deste fornecedor (o que o gestor vê). NULL = sem padrão (usa a IA).
+    resumoPadrao: text('resumo_padrao'),
     criadoEm: text('criado_em')
       .notNull()
       .default(sql`(datetime('now'))`),
@@ -48,6 +69,16 @@ export const fornecedores = sqliteTable(
   },
   (tabela) => [index('idx_fornecedores_cnpj').on(tabela.cnpj)]
 );
+
+// Categorias de nota/conta (migration 0016): lista EDITÁVEL que alimenta os
+// selects de categoria. A nota/fornecedor guarda o NOME (texto), não o id.
+export const categorias = sqliteTable('categorias', {
+  id: text('id').primaryKey(),
+  nome: text('nome').notNull().unique(),
+  criadoEm: text('criado_em')
+    .notNull()
+    .default(sql`(datetime('now'))`),
+});
 
 // Notas fiscais recebidas para autorização
 export const notas = sqliteTable(

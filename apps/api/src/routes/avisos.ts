@@ -1,6 +1,7 @@
 // Rotas da Central de Avisos (Etapa 3) — protegidas por sessão admin (ver
 // index.ts). Resolver/ignorar só muda o status (arquiva) — nunca apaga.
 import { Hono, type Context } from 'hono';
+import { lerPaginacao, respostaPaginacao, paginacaoTudoNumaPagina } from '../lib/paginacao';
 
 type Bindings = {
   DB: D1Database;
@@ -33,16 +34,27 @@ function paraContrato(a: LinhaAviso) {
   return { ...a, payload, lido: a.lido === 1 };
 }
 
-// GET /api/avisos — abertos por padrão; ?arquivados=1 traz tudo
+// GET /api/avisos — abertos por padrão; ?arquivados=1 traz tudo.
+// Paginação (Fase 1) opcional: sem ?pagina/?por_pagina, mantém o LIMIT 200 antigo.
 avisosRouter.get('/', async (c) => {
   const comArquivados = c.req.query('arquivados') === '1';
   const filtro = comArquivados ? '' : `WHERE status = 'aberto'`;
-  const { results } = await c.env.DB.prepare(
-    `SELECT id, tipo, severidade, titulo, descricao, payload, lido, status, criado_em, atualizado_em
+  const pag = lerPaginacao(c.req.query('pagina'), c.req.query('por_pagina'));
+
+  const totalRow = await c.env.DB.prepare(
+    `SELECT COUNT(*) AS total FROM avisos ${filtro}`
+  ).first<{ total: number }>();
+  const total = totalRow?.total ?? 0;
+
+  const sqlLista = `SELECT id, tipo, severidade, titulo, descricao, payload, lido, status, criado_em, atualizado_em
      FROM avisos ${filtro}
-     ORDER BY (status = 'aberto') DESC, criado_em DESC
-     LIMIT 200`
-  ).all<LinhaAviso>();
+     ORDER BY (status = 'aberto') DESC, criado_em DESC`;
+
+  const { results } = pag.paginado
+    ? await c.env.DB.prepare(`${sqlLista} LIMIT ? OFFSET ?`)
+        .bind(pag.porPagina, pag.offset)
+        .all<LinhaAviso>()
+    : await c.env.DB.prepare(`${sqlLista} LIMIT 200`).all<LinhaAviso>();
 
   const naoLidos = await c.env.DB.prepare(
     `SELECT COUNT(*) AS total FROM avisos WHERE status = 'aberto' AND lido = 0`
@@ -52,6 +64,9 @@ avisosRouter.get('/', async (c) => {
     ok: true,
     avisos: results.map(paraContrato),
     nao_lidos: naoLidos?.total ?? 0,
+    paginacao: pag.paginado
+      ? respostaPaginacao(pag.pagina, pag.porPagina, total)
+      : paginacaoTudoNumaPagina(total),
   });
 });
 

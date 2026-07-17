@@ -1,0 +1,339 @@
+// Rotas do motor de regras (Fase 4) — CRUD da tabela `regras` + relatório das
+// notas auto-aprovadas (freio 5). Protegidas por sessão admin (index.ts).
+// A APLICAÇÃO das regras acontece em routes/notas.ts (análise/cadastro); a
+// decisão pura (qual regra casa) vive em lib/regras.ts, testada à parte.
+import { Hono } from 'hono';
+import { normalizarCnpj } from '../lib/cnpj';
+import type { Regra } from '../lib/regras';
+
+type Bindings = { DB: D1Database };
+
+const regrasRouter = new Hono<{ Bindings: Bindings }>();
+
+const COLUNAS =
+  `id, nome, ativa, prioridade,
+   quando_cnpj, quando_categoria, quando_valor_min, quando_valor_max, quando_valor_exato,
+   entao_gestor_id, entao_categoria, entao_vencimento_dias, entao_estoque,
+   entao_auto_aprovar, entao_auto_teto, criado_em, atualizado_em`;
+
+type Validada = Omit<Regra, 'id'>;
+
+/** Centavos: inteiro ≥ 0 ou null. undefined/null/'' viram null. */
+function centavosOuNull(v: unknown, rotulo: string): { ok: true; valor: number | null } | { ok: false; erro: string } {
+  if (v === undefined || v === null || v === '') return { ok: true, valor: null };
+  if (typeof v !== 'number' || !Number.isInteger(v) || v < 0) {
+    return { ok: false, erro: `${rotulo} inválido — use centavos (número inteiro ≥ 0).` };
+  }
+  return { ok: true, valor: v };
+}
+
+/** Valida o corpo inteiro de criação/edição de regra. */
+async function validarRegra(
+  db: D1Database,
+  corpo: Record<string, unknown>
+): Promise<{ ok: true; regra: Validada } | { ok: false; erro: string }> {
+  const nome = typeof corpo.nome === 'string' ? corpo.nome.trim().replace(/\s+/g, ' ') : '';
+  if (nome.length < 2 || nome.length > 80) {
+    return { ok: false, erro: 'Dê um nome pra regra (2 a 80 caracteres).' };
+  }
+  const prioridade =
+    corpo.prioridade === undefined || corpo.prioridade === null
+      ? 100
+      : typeof corpo.prioridade === 'number' && Number.isInteger(corpo.prioridade) &&
+          corpo.prioridade >= 1 && corpo.prioridade <= 999
+        ? corpo.prioridade
+        : null;
+  if (prioridade === null) {
+    return { ok: false, erro: 'Prioridade inválida — use um número de 1 a 999 (menor roda primeiro).' };
+  }
+
+  // ---- QUANDO ----
+  let quandoCnpj: string | null = null;
+  if (corpo.quando_cnpj !== undefined && corpo.quando_cnpj !== null && corpo.quando_cnpj !== '') {
+    quandoCnpj = normalizarCnpj(corpo.quando_cnpj as string);
+    if (!quandoCnpj) return { ok: false, erro: 'CNPJ do fornecedor inválido na condição.' };
+  }
+  let quandoCategoria: string | null = null;
+  if (corpo.quando_categoria !== undefined && corpo.quando_categoria !== null && corpo.quando_categoria !== '') {
+    if (typeof corpo.quando_categoria !== 'string') {
+      return { ok: false, erro: 'Categoria da condição inválida.' };
+    }
+    quandoCategoria = corpo.quando_categoria.trim().toLowerCase();
+  }
+  const vMin = centavosOuNull(corpo.quando_valor_min, 'Valor mínimo');
+  if (!vMin.ok) return vMin;
+  const vMax = centavosOuNull(corpo.quando_valor_max, 'Valor máximo');
+  if (!vMax.ok) return vMax;
+  const vExato = centavosOuNull(corpo.quando_valor_exato, 'Valor exato');
+  if (!vExato.ok) return vExato;
+  if (vExato.valor !== null && (vMin.valor !== null || vMax.valor !== null)) {
+    return { ok: false, erro: 'Use OU o valor exato OU a faixa (mínimo/máximo) — não os dois.' };
+  }
+  if (vMin.valor !== null && vMax.valor !== null && vMin.valor > vMax.valor) {
+    return { ok: false, erro: 'O valor mínimo não pode ser maior que o máximo.' };
+  }
+  const temCondicao =
+    quandoCnpj !== null || quandoCategoria !== null ||
+    vMin.valor !== null || vMax.valor !== null || vExato.valor !== null;
+  if (!temCondicao) {
+    return { ok: false, erro: 'A regra precisa de ao menos UMA condição (fornecedor, categoria ou valor).' };
+  }
+
+  // ---- ENTÃO ----
+  let entaoGestorId: string | null = null;
+  if (corpo.entao_gestor_id !== undefined && corpo.entao_gestor_id !== null && corpo.entao_gestor_id !== '') {
+    if (typeof corpo.entao_gestor_id !== 'string') {
+      return { ok: false, erro: 'Aprovador da ação inválido.' };
+    }
+    const g = await db
+      .prepare('SELECT id FROM gestores WHERE id = ? AND ativo = 1')
+      .bind(corpo.entao_gestor_id)
+      .first();
+    if (!g) return { ok: false, erro: 'Aprovador da ação não encontrado ou inativo.' };
+    entaoGestorId = corpo.entao_gestor_id;
+  }
+  let entaoCategoria: string | null = null;
+  if (corpo.entao_categoria !== undefined && corpo.entao_categoria !== null && corpo.entao_categoria !== '') {
+    if (typeof corpo.entao_categoria !== 'string') {
+      return { ok: false, erro: 'Categoria da ação inválida.' };
+    }
+    entaoCategoria = corpo.entao_categoria.trim().toLowerCase();
+  }
+  // Categorias (QUANDO e ENTÃO) precisam existir na lista editável — compara
+  // em JS minúsculo (o NOCASE do SQLite não iguala Ç/ç acentuado)
+  for (const [rotulo, cat] of [['condição', quandoCategoria], ['ação', entaoCategoria]] as const) {
+    if (cat !== null) {
+      const { results } = await db.prepare('SELECT nome FROM categorias').all<{ nome: string }>();
+      const achou = results.find((r) => r.nome.trim().toLowerCase() === cat);
+      if (!achou) return { ok: false, erro: `Categoria da ${rotulo} não existe — cadastre em Configurações.` };
+    }
+  }
+  let entaoVencimentoDias: number | null = null;
+  if (corpo.entao_vencimento_dias !== undefined && corpo.entao_vencimento_dias !== null && corpo.entao_vencimento_dias !== '') {
+    const v = corpo.entao_vencimento_dias;
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v > 365) {
+      return { ok: false, erro: 'Vencimento da ação inválido — informe de 0 a 365 dias.' };
+    }
+    entaoVencimentoDias = v;
+  }
+  const entaoEstoque = corpo.entao_estoque === true || corpo.entao_estoque === 1 ? 1 : 0;
+  const entaoAutoAprovar = corpo.entao_auto_aprovar === true || corpo.entao_auto_aprovar === 1 ? 1 : 0;
+  let entaoAutoTeto: number | null = null;
+  if (entaoAutoAprovar === 1) {
+    // Freio 1: teto duro obrigatório na auto-aprovação
+    const teto = centavosOuNull(corpo.entao_auto_teto, 'Teto da auto-aprovação');
+    if (!teto.ok) return teto;
+    if (teto.valor === null || teto.valor <= 0) {
+      return { ok: false, erro: 'A auto-aprovação exige um TETO em R$ maior que zero (freio de segurança).' };
+    }
+    entaoAutoTeto = teto.valor;
+  }
+  const temAcao =
+    entaoGestorId !== null || entaoCategoria !== null || entaoVencimentoDias !== null ||
+    entaoEstoque === 1 || entaoAutoAprovar === 1;
+  if (!temAcao) {
+    return { ok: false, erro: 'A regra precisa de ao menos UMA ação (aprovador, categoria, vencimento, estoque ou auto-aprovação).' };
+  }
+
+  return {
+    ok: true,
+    regra: {
+      nome,
+      ativa: corpo.ativa === false || corpo.ativa === 0 ? 0 : 1,
+      prioridade,
+      quando_cnpj: quandoCnpj,
+      quando_categoria: quandoCategoria,
+      quando_valor_min: vMin.valor,
+      quando_valor_max: vMax.valor,
+      quando_valor_exato: vExato.valor,
+      entao_gestor_id: entaoGestorId,
+      entao_categoria: entaoCategoria,
+      entao_vencimento_dias: entaoVencimentoDias,
+      entao_estoque: entaoEstoque,
+      entao_auto_aprovar: entaoAutoAprovar,
+      entao_auto_teto: entaoAutoTeto,
+    },
+  };
+}
+
+function eventoAuditoria(
+  c: { env: Bindings; req: { header(nome: string): string | undefined } },
+  tipo: string,
+  detalhes: Record<string, unknown>,
+  agora: string
+) {
+  return c.env.DB.prepare(
+    `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+     VALUES (?, NULL, ?, ?, ?, ?, ?)`
+  ).bind(
+    crypto.randomUUID(),
+    tipo,
+    JSON.stringify(detalhes),
+    c.req.header('cf-connecting-ip') ?? null,
+    c.req.header('user-agent') ?? null,
+    agora
+  );
+}
+
+// GET /api/regras — todas, na ordem de avaliação (prioridade, nome)
+regrasRouter.get('/', async (c) => {
+  const { results } = await c.env.DB.prepare(
+    `SELECT ${COLUNAS} FROM regras ORDER BY prioridade, nome`
+  ).all<Regra & { criado_em: string; atualizado_em: string }>();
+  return c.json({ ok: true, regras: results });
+});
+
+// POST /api/regras — cria
+regrasRouter.post('/', async (c) => {
+  let corpo: Record<string, unknown>;
+  try {
+    corpo = (await c.req.json()) as Record<string, unknown>;
+  } catch {
+    return c.json({ ok: false, erro: 'Envie os dados em JSON.' }, 400);
+  }
+  const v = await validarRegra(c.env.DB, corpo);
+  if (!v.ok) return c.json({ ok: false, erro: v.erro }, 400);
+
+  const id = crypto.randomUUID();
+  const agora = new Date().toISOString();
+  const r = v.regra;
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `INSERT INTO regras (id, nome, ativa, prioridade,
+         quando_cnpj, quando_categoria, quando_valor_min, quando_valor_max, quando_valor_exato,
+         entao_gestor_id, entao_categoria, entao_vencimento_dias, entao_estoque,
+         entao_auto_aprovar, entao_auto_teto, criado_em, atualizado_em)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(
+      id, r.nome, r.ativa, r.prioridade,
+      r.quando_cnpj, r.quando_categoria, r.quando_valor_min, r.quando_valor_max, r.quando_valor_exato,
+      r.entao_gestor_id, r.entao_categoria, r.entao_vencimento_dias, r.entao_estoque,
+      r.entao_auto_aprovar, r.entao_auto_teto, agora, agora
+    ),
+    eventoAuditoria(c, 'regra_criada', { regra_id: id, ...r }, agora),
+  ]);
+  return c.json({ ok: true, id }, 201);
+});
+
+// PUT /api/regras/:id — edição COMPLETA (o form manda a regra inteira)
+regrasRouter.put('/:id', async (c) => {
+  const id = c.req.param('id');
+  const atual = await c.env.DB.prepare(`SELECT ${COLUNAS} FROM regras WHERE id = ?`)
+    .bind(id)
+    .first<Regra>();
+  if (!atual) return c.json({ ok: false, erro: 'Regra não encontrada.' }, 404);
+
+  let corpo: Record<string, unknown>;
+  try {
+    corpo = (await c.req.json()) as Record<string, unknown>;
+  } catch {
+    return c.json({ ok: false, erro: 'Envie os dados em JSON.' }, 400);
+  }
+  const v = await validarRegra(c.env.DB, corpo);
+  if (!v.ok) return c.json({ ok: false, erro: v.erro }, 400);
+
+  const agora = new Date().toISOString();
+  const r = v.regra;
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `UPDATE regras SET nome = ?, ativa = ?, prioridade = ?,
+         quando_cnpj = ?, quando_categoria = ?, quando_valor_min = ?, quando_valor_max = ?, quando_valor_exato = ?,
+         entao_gestor_id = ?, entao_categoria = ?, entao_vencimento_dias = ?, entao_estoque = ?,
+         entao_auto_aprovar = ?, entao_auto_teto = ?, atualizado_em = ?
+       WHERE id = ?`
+    ).bind(
+      r.nome, r.ativa, r.prioridade,
+      r.quando_cnpj, r.quando_categoria, r.quando_valor_min, r.quando_valor_max, r.quando_valor_exato,
+      r.entao_gestor_id, r.entao_categoria, r.entao_vencimento_dias, r.entao_estoque,
+      r.entao_auto_aprovar, r.entao_auto_teto, agora, id
+    ),
+    eventoAuditoria(c, 'regra_editada', { regra_id: id, antes: atual, depois: r }, agora),
+  ]);
+  return c.json({ ok: true });
+});
+
+// POST /api/regras/:id/ativa — { ativa: bool } — liga/desliga sem editar o resto
+regrasRouter.post('/:id/ativa', async (c) => {
+  const id = c.req.param('id');
+  let corpo: { ativa?: unknown };
+  try {
+    corpo = await c.req.json();
+  } catch {
+    return c.json({ ok: false, erro: 'Envie os dados em JSON.' }, 400);
+  }
+  if (typeof corpo.ativa !== 'boolean') {
+    return c.json({ ok: false, erro: 'Informe ativa: true ou false.' }, 400);
+  }
+  const agora = new Date().toISOString();
+  const resultado = await c.env.DB.prepare(
+    'UPDATE regras SET ativa = ?, atualizado_em = ? WHERE id = ?'
+  )
+    .bind(corpo.ativa ? 1 : 0, agora, id)
+    .run();
+  if (resultado.meta.changes !== 1) return c.json({ ok: false, erro: 'Regra não encontrada.' }, 404);
+  await eventoAuditoria(c, 'regra_ativada', { regra_id: id, ativa: corpo.ativa }, agora).run();
+  return c.json({ ok: true });
+});
+
+// DELETE /api/regras/:id
+regrasRouter.delete('/:id', async (c) => {
+  const id = c.req.param('id');
+  const atual = await c.env.DB.prepare(`SELECT ${COLUNAS} FROM regras WHERE id = ?`)
+    .bind(id)
+    .first<Regra>();
+  if (!atual) return c.json({ ok: false, erro: 'Regra não encontrada.' }, 404);
+  const agora = new Date().toISOString();
+  await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM regras WHERE id = ?').bind(id),
+    eventoAuditoria(c, 'regra_excluida', { regra_id: id, regra: atual }, agora),
+  ]);
+  return c.json({ ok: true });
+});
+
+// GET /api/regras/relatorio?dias=30 — o que foi AUTO-aprovado no período
+// (freio 5). Sai do evento de auditoria 'autorizada' com origem 'auto'.
+regrasRouter.get('/relatorio', async (c) => {
+  const diasBruto = Number(c.req.query('dias') ?? '30');
+  const dias = Number.isInteger(diasBruto) && diasBruto >= 1 && diasBruto <= 365 ? diasBruto : 30;
+  const corte = new Date(Date.now() - dias * 24 * 60 * 60 * 1000).toISOString();
+  const { results } = await c.env.DB.prepare(
+    `SELECT e.criado_em, e.detalhes, n.id AS nota_id, n.emitente_nome, n.valor, n.status
+     FROM eventos_auditoria e
+     JOIN notas n ON n.id = e.nota_id
+     WHERE e.tipo_evento = 'autorizada'
+       AND e.criado_em >= ?
+       AND json_extract(e.detalhes, '$.origem') = 'auto'
+     ORDER BY e.criado_em DESC
+     LIMIT 200`
+  )
+    .bind(corte)
+    .all<{
+      criado_em: string;
+      detalhes: string | null;
+      nota_id: string;
+      emitente_nome: string | null;
+      valor: number | null;
+      status: string;
+    }>();
+
+  const itens = results.map((r) => {
+    let regraNome: string | null = null;
+    try {
+      const d = r.detalhes ? (JSON.parse(r.detalhes) as { regra_nome?: unknown }) : null;
+      if (d && typeof d.regra_nome === 'string') regraNome = d.regra_nome;
+    } catch {
+      // detalhes ilegível: segue sem o nome da regra
+    }
+    return {
+      nota_id: r.nota_id,
+      emitente_nome: r.emitente_nome,
+      valor: r.valor,
+      status: r.status,
+      autorizada_em: r.criado_em,
+      regra_nome: regraNome,
+    };
+  });
+  return c.json({ ok: true, dias, itens });
+});
+
+export default regrasRouter;

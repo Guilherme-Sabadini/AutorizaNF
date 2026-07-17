@@ -38,17 +38,19 @@
   --color-gray-800: #262b33;
   --color-gray-900: #16191f;
 
-  /* Curva de animação iOS + animações de entrada */
+  /* Curva de animação iOS + animações de entrada. Durações CURTAS de
+     propósito: entrada de tela acima de ~250ms lê como "carregando";
+     abaixo de 200ms lê como instantâneo (sensação 120fps). */
   --ease-ios: cubic-bezier(0.22, 1, 0.36, 1);
-  --animate-fade-in: fade-in 0.4s cubic-bezier(0.22, 1, 0.36, 1);
-  --animate-sheet-in: sheet-in 0.3s cubic-bezier(0.22, 1, 0.36, 1);
-  --animate-pop-in: pop-in 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+  --animate-fade-in: fade-in 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  --animate-sheet-in: sheet-in 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  --animate-pop-in: pop-in 0.18s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @keyframes fade-in {
   from {
     opacity: 0;
-    transform: translateY(10px);
+    transform: translateY(5px);
   }
   to {
     opacity: 1;
@@ -59,7 +61,7 @@
 @keyframes sheet-in {
   from {
     opacity: 0;
-    transform: translateY(40px) scale(0.98);
+    transform: translateY(24px) scale(0.98);
   }
   to {
     opacity: 1;
@@ -143,14 +145,38 @@
     outline: 2px solid var(--color-blue-500);
     outline-offset: 2px;
   }
+
+  /* Seleção de texto na cor da marca */
+  ::selection {
+    background: rgba(30, 58, 95, 0.16);
+  }
+
+  /* Acessibilidade: quem pediu menos movimento no aparelho não recebe
+     animações nem o "press" que encolhe — tudo vira instantâneo. */
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+    button:not(:disabled):active,
+    [role="button"]:not([aria-disabled="true"]):active {
+      transform: none;
+    }
+  }
 }
 
 @layer components {
-  /* ── Card: branco, cantos 22px, sombra suave em camadas ───────── */
+  /* ── Card: o ÚNICO estilo de card do app ──────────────────────────
+     Antes conviviam dois: este e um inline (rounded-3xl + sombra única)
+     repetido em dezenas de telas. Unificado aqui — raio 24px (o que as
+     telas principais já mostravam), borda hairline e sombra em camadas. */
   .card {
     @apply border border-gray-200/70 bg-white;
-    border-radius: 22px;
-    box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 4px 12px rgba(16, 24, 40, 0.05);
+    border-radius: 24px;
+    box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 6px 20px rgba(16, 24, 40, 0.05);
     transition: box-shadow 0.3s var(--ease-ios), transform 0.3s var(--ease-ios);
   }
 
@@ -201,21 +227,54 @@
     @apply bg-gray-50;
   }
 
-  /* ── Campo de formulário arredondado ──────────────────────────── */
+  /* ── Campo de formulário: o ÚNICO estilo de input do app ─────────
+     (as telas tinham 3 cópias de uma string `inputClasses` quase igual —
+     todas agora usam esta classe; raio 16px, o que elas já mostravam) */
   .campo {
     @apply w-full border border-gray-200 bg-white px-4 text-sm text-gray-800
-           placeholder:text-gray-400 outline-none;
+           placeholder:text-gray-400 shadow-sm outline-none;
     min-height: 44px;
-    border-radius: 14px;
+    border-radius: 16px;
   }
   .campo:focus {
     @apply border-blue-400;
     box-shadow: 0 0 0 4px rgba(30, 58, 95, 0.12);
   }
 
-  /* ── Skeleton coerente com o raio dos cards ───────────────────── */
+  /* ── Skeleton com shimmer (a onda de luz que corre) ───────────── */
   .skeleton {
-    @apply animate-pulse bg-gray-100;
+    position: relative;
+    overflow: hidden;
+    background: var(--color-gray-100);
     border-radius: 12px;
   }
+  .skeleton::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    transform: translateX(-100%);
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.7), transparent);
+    animation: shimmer 1.6s var(--ease-ios) infinite;
+  }
+}
+
+@keyframes shimmer {
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+/* ── Largura do conteúdo (preferência do usuário) ─────────────────
+   Controla o quanto o app aproveita a tela, sem mudar o visual. O Layout
+   grava data-largura no <html>; header, main e as telas de lista usam a
+   var. "Padrão" = a largura de sempre (max-w-5xl); as outras aproveitam
+   mais o espaço em telas largas. */
+:root {
+  --largura-app: 64rem;
+}
+:root[data-largura='larga'] {
+  --largura-app: 80rem;
+}
+:root[data-largura='cheia'] {
+  --largura-app: 100%;
 }

@@ -86,13 +86,25 @@ export interface DadosExtraidosIa {
   emitente_nome: string | null;
   emitente_cnpj: string | null;
   numero: string | null;
-  /** Valor total em REAIS (ex.: 1500.00) — o chamador converte pra centavos */
+  /**
+   * Valor LÍQUIDO em REAIS (o que a empresa paga, após retenções) — é o valor
+   * canônico da nota. O chamador converte pra centavos. Quando não há retenção,
+   * é igual ao bruto.
+   */
   valor: number | null;
+  /**
+   * Valor BRUTO em REAIS (dos serviços, antes das retenções) — só vem
+   * preenchido quando é MAIOR que o líquido (ou seja, há retenção). null quando
+   * não há retenção (bruto = líquido) — evita mostrar diferença onde não existe.
+   */
+  valor_bruto: number | null;
   data_emissao: string | null; // AAAA-MM-DD
   /** UF do PRESTADOR: da IA (validada) ou derivada do CEP pela faixa dos Correios */
   uf_emitente: string | null;
   /** Placa de veículo escrita na descrição do serviço (canônica) — null se não há */
   placa: string | null;
+  /** Vencimento ESCRITO no documento (AAAA-MM-DD) — nunca calculado; null se não há */
+  vencimento: string | null;
 }
 
 const FERRAMENTA_NFSE = {
@@ -110,9 +122,20 @@ const FERRAMENTA_NFSE = {
         description: 'CNPJ do prestador, só os 14 dígitos, sem pontuação',
       },
       numero: { type: ['string', 'null'], description: 'Número da nota fiscal' },
-      valor: {
+      valor_bruto: {
         type: ['number', 'null'],
-        description: 'Valor total da nota em reais, ex.: 1500.00 (ponto decimal, sem separador de milhar)',
+        description:
+          'Valor BRUTO em reais (ponto decimal, sem separador de milhar): o valor DOS SERVIÇOS ' +
+          'antes de qualquer retenção (aparece como "Valor dos Serviços", "Valor Total da NFS-e" ou ' +
+          '"Valor Bruto"). ex.: 1500.00',
+      },
+      valor_liquido: {
+        type: ['number', 'null'],
+        description:
+          'Valor LÍQUIDO em reais (ponto decimal): o valor A RECEBER/A PAGAR depois de descontar as ' +
+          'retenções (ISS, IR/IRRF, INSS, PIS, COFINS, CSLL). Aparece como "Valor Líquido", ' +
+          '"Valor Líquido da NFS-e" ou "Líquido a Receber". Se o documento NÃO tiver retenção nenhuma, ' +
+          'repita o mesmo valor do bruto. ex.: 1387.50',
       },
       data_emissao: {
         type: ['string', 'null'],
@@ -134,8 +157,16 @@ const FERRAMENTA_NFSE = {
           '("PLACA: ABC1234", "ABC-1234", "RYY1B48", "RYY-1B48"…). Devolva só a placa, ' +
           'sem hífen. Se houver mais de uma, a primeira. Se nenhuma estiver escrita, null — nunca invente.',
       },
+      vencimento: {
+        type: ['string', 'null'],
+        description:
+          'Data de VENCIMENTO do pagamento no formato AAAA-MM-DD, SOMENTE se estiver ' +
+          'explicitamente escrita no documento (ex.: "Vencimento: 15/08/2026", "Venc. 15/08/26" ' +
+          'na descrição do serviço ou nas observações). NUNCA calcule, deduza ou use a data de ' +
+          'emissão — se nenhum vencimento estiver escrito, devolva null.',
+      },
     },
-    required: ['emitente_nome', 'emitente_cnpj', 'numero', 'valor', 'data_emissao', 'uf_emitente', 'cep_emitente', 'placa'],
+    required: ['emitente_nome', 'emitente_cnpj', 'numero', 'valor_bruto', 'valor_liquido', 'data_emissao', 'uf_emitente', 'cep_emitente', 'placa', 'vencimento'],
   },
 };
 
@@ -145,7 +176,31 @@ const PROMPT_NFSE =
   '(tomadora) é sempre a Barbieri Transportes S/A — não extraia os dados dela. ' +
   'Extraia os dados do PRESTADOR de serviços (emitente da nota), que é a outra empresa. ' +
   'A Barbieri é uma transportadora: a descrição do serviço costuma citar a PLACA do ' +
-  'veículo atendido (em qualquer grafia) — quando estiver escrita, registre no campo placa.';
+  'veículo atendido (em qualquer grafia) — quando estiver escrita, registre no campo placa. ' +
+  'ATENÇÃO AOS VALORES: registre SEPARADAMENTE o valor BRUTO (dos serviços, antes das retenções) ' +
+  'e o valor LÍQUIDO (a pagar, depois de descontar ISS/IR/INSS/PIS/COFINS/CSLL retidos). ' +
+  'Se não houver retenção, os dois são iguais. Nunca some nem calcule — apenas copie o que está escrito.';
+
+/** Número finito e positivo, ou null. */
+function numeroPositivo(x: unknown): number | null {
+  return typeof x === 'number' && Number.isFinite(x) && x > 0 ? x : null;
+}
+
+/**
+ * Resolve o par (valor canônico = LÍQUIDO, valor_bruto). Regras:
+ *  - o valor canônico da nota é o LÍQUIDO (o que se paga); se a IA não achou o
+ *    líquido, cai pro bruto (melhor ter algo pra o admin conferir).
+ *  - `valor_bruto` só é preenchido quando é MAIOR que o líquido (há retenção);
+ *    igual ou ausente vira null (sem retenção — não mostra diferença).
+ *  - aceita o campo legado `valor` como fallback do líquido.
+ */
+function valoresBrutoLiquido(dados: Record<string, unknown>): { valor: number | null; valor_bruto: number | null } {
+  const bruto = numeroPositivo(dados.valor_bruto);
+  const liquido = numeroPositivo(dados.valor_liquido) ?? numeroPositivo(dados.valor);
+  const valor = liquido ?? bruto;
+  const valor_bruto = bruto !== null && valor !== null && bruto > valor ? bruto : null;
+  return { valor, valor_bruto };
+}
 
 function coagirDadosNfse(dados: Record<string, unknown>): DadosExtraidosIa {
   // UF: o que a IA disse só vale se for uma das 27 siglas; senão tenta derivar
@@ -166,7 +221,7 @@ function coagirDadosNfse(dados: Record<string, unknown>): DadosExtraidosIa {
         ? dados.emitente_cnpj.replace(/\D/g, '')
         : null,
     numero: typeof dados.numero === 'string' && dados.numero.trim() ? dados.numero.trim() : null,
-    valor: typeof dados.valor === 'number' && Number.isFinite(dados.valor) && dados.valor > 0 ? dados.valor : null,
+    ...valoresBrutoLiquido(dados),
     data_emissao:
       typeof dados.data_emissao === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dados.data_emissao)
         ? dados.data_emissao
@@ -174,6 +229,11 @@ function coagirDadosNfse(dados: Record<string, unknown>): DadosExtraidosIa {
     uf_emitente: uf,
     // A IA só SUGERE a placa — fora do formato canônico, descarta
     placa: normalizarPlaca(typeof dados.placa === 'string' ? dados.placa : null),
+    // Vencimento só vale explícito e no formato certo — nunca inventado
+    vencimento:
+      typeof dados.vencimento === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dados.vencimento)
+        ? dados.vencimento
+        : null,
   };
 }
 

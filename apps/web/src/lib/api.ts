@@ -85,6 +85,10 @@ export interface PagamentoFornecedor {
   banco_favorecido_doc: string | null
 }
 
+/** Estado do cadastro do fornecedor (Fase 1) */
+export type EstadoFornecedor = 'ativo' | 'inativo' | 'bloqueado'
+export type FormaPagamento = 'boleto' | 'pix' | 'transferencia'
+
 export interface Fornecedor extends PagamentoFornecedor {
   id: string
   cnpj: string
@@ -99,10 +103,85 @@ export interface Fornecedor extends PagamentoFornecedor {
   atualizado_em: string
   /** Score de confiabilidade (D2) — null se histórico insuficiente (<3 decididas) */
   score: ScoreFornecedor | null
+  // ---- Perfil com política (Fase 1, migration 0016) ----
+  /** Apelido / nome fantasia — aparece nas listas junto do nome */
+  apelido: string | null
+  observacoes: string | null
+  estado: EstadoFornecedor
+  /** Nome de uma categoria cadastrada — a nota deste CNPJ já entra classificada */
+  categoria_padrao: string | null
+  /** Condição de pagamento em dias — pré-preenche o vencimento (1–365) */
+  prazo_pagamento_dias: number | null
+  forma_pagamento: FormaPagamento | null
+  /** LEGADO (migration 0016): não é mais lido — a placa virou opt-out na 0027 */
+  placa_obrigatoria: number
+  /** 1 = fornecedor DISPENSADO do aviso de placa (item 3 — padrão é exigir) */
+  placa_dispensada: number
+  /** Resumo padrão (item 6) — vira o resumo de toda nota nova deste fornecedor */
+  resumo_padrao: string | null
+  /** 1 = aprovador padrão é o ESTOQUE (fila compartilhada) — as notas deste
+   *  fornecedor vão pra fila do estoque em vez do gestor regional (0036) */
+  rota_estoque: number
+  /** 1 = descartar na importação — as NFS-e novas deste fornecedor entram
+   *  ARQUIVADAS (fora da fila principal, recuperáveis) — 0037 */
+  descartar_importacao: number
+}
+
+/** Uma categoria da lista editável (Fase 1) */
+export interface Categoria {
+  id: string
+  nome: string
+  criado_em: string
+}
+
+/** Nota do histórico de um fornecedor (aba Notas/Desempenho do detalhe) */
+export interface NotaDoFornecedor {
+  id: string
+  tipo: TipoNota
+  numero: string | null
+  serie: string | null
+  valor: number | null
+  status: StatusNota
+  data_emissao: string | null
+  criada_em: string
+  respondida_em: string | null
+  ressalva: string | null
+  motivo_recusa: string | null
+  boleto_vencimento: string | null
+  categoria: string | null
+  placa: string | null
+  /** 1 = tem documento salvo pra abrir */
+  tem_arquivo: number
+  /** Quem autorizou/recusou (o gestor da nota) */
+  gestor_nome: string | null
+}
+
+/** Campos editáveis do fornecedor (PUT parcial — enviar null LIMPA o campo) */
+export interface CamposEditaveisFornecedor extends Partial<PagamentoFornecedor> {
+  nome?: string
+  apelido?: string | null
+  observacoes?: string | null
+  estado?: EstadoFornecedor
+  destinatario_id?: string | null
+  categoria_padrao?: string | null
+  prazo_pagamento_dias?: number | null
+  forma_pagamento?: FormaPagamento | null
+  /** LEGADO — mantido só por compat; o backend não usa mais */
+  placa_obrigatoria?: boolean
+  /** Item 3: dispensa o fornecedor do aviso de placa (padrão é exigir) */
+  placa_dispensada?: boolean
+  /** Item 6: resumo padrão que vira o resumo de toda nota nova (null limpa) */
+  resumo_padrao?: string | null
+  estoque?: boolean
+  /** Aprovador padrão = Estoque (0036) — liga a rota da fila do estoque */
+  rota_estoque?: boolean
+  /** Descartar na importação (0037) — notas novas dele entram arquivadas */
+  descartar_importacao?: boolean
 }
 
 export type Recorrencia = 'mensal' | 'bimestral' | 'trimestral' | 'semestral' | 'anual'
-export type CategoriaConta = 'energia' | 'aluguel' | 'seguro' | 'gnre' | 'outros'
+/** Categoria agora é o NOME de uma categoria da lista editável (Fase 1) */
+export type CategoriaConta = string
 
 export interface ContaRecorrente {
   id: string
@@ -116,6 +195,30 @@ export interface ContaRecorrente {
   boleto_r2_key: string | null
   gestor_nome: string | null
   proximo_vencimento: string | null
+  /** Config de alerta no sino (null = nunca configurada) */
+  alerta: {
+    dias_antes: number
+    repeticoes: number
+    proximo_vencimento_manual: string | null
+    programado: boolean
+  } | null
+}
+
+/** Salva/atualiza o alerta de vencimento (sino) de uma conta recorrente. */
+export async function salvarAlertaRecorrente(
+  id: string,
+  entrada: {
+    dias_antes: number
+    repeticoes: number
+    proximo_vencimento?: string | null
+    programado: boolean
+  },
+): Promise<void> {
+  await requisitar(`/api/notas/${id}/alerta-recorrente`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(entrada),
+  })
 }
 
 export interface DadosAnalise {
@@ -129,7 +232,11 @@ export interface DadosAnalise {
   emitente_nome: string | null
   emitente_cnpj: string | null
   uf_emitente: string | null
+  /** SEMPRE o valor LÍQUIDO (o que a empresa paga) — é o canônico do sistema */
   valor: number | null
+  /** Valor BRUTO dos serviços — só vem preenchido na NFS-e COM retenção
+   *  (bruto > líquido). null = sem retenção, ou NF-e/CT-e. */
+  valor_bruto: number | null
   natureza_operacao: string | null
   data_emissao: string | null
 }
@@ -170,12 +277,28 @@ export interface ResultadoAnalise {
   /** CNPJ novo cuja raiz já é conhecida — possível filial (Etapa 1.2) */
   possivel_filial: PossivelFilial | null
   gestor_sugerido_id: string | null
-  /** De onde veio a sugestão: histórico do CNPJ, outra unidade do grupo ou UF */
-  origem_sugestao: 'fornecedor' | 'filial' | 'uf' | null
+  /** De onde veio a sugestão: histórico do CNPJ, grupo, UF ou REGRA (Fase 4) */
+  origem_sugestao: 'fornecedor' | 'filial' | 'uf' | 'regra' | null
   /** Placa achada por regex no documento (Etapa A) — só preview; quem manda é o cadastro */
   placa: string | null
   /** Recusa anterior parecida do mesmo fornecedor (Etapa C3) — null se não há */
   alerta_recusa: AlertaRecusa | null
+  // ---- Política do fornecedor (Fase 1) ----
+  /** Categoria padrão do fornecedor — pré-classifica a nota (editável) */
+  categoria_sugerida: string | null
+  /** Vencimento sugerido (AAAA-MM-DD): explícito do documento ou emissão+prazo */
+  vencimento_sugerido: string | null
+  /** De onde veio a sugestão de vencimento */
+  vencimento_origem: 'documento' | 'fornecedor' | 'regra' | null
+  /** Não-nulo quando o CNPJ pertence a um fornecedor BLOQUEADO */
+  fornecedor_bloqueado: { nome: string | null; estado: 'bloqueado' } | null
+  /** Regra do motor (Fase 4) que casou com esta nota — null se nenhuma */
+  regra_aplicada: { id: string; nome: string; auto_aprovavel: boolean } | null
+  /** true = fornecedor "placa não obrigatória" (item 3) — não avisa falta de placa */
+  fornecedor_placa_dispensada: boolean
+  /** true = aprovador padrão do fornecedor é o Estoque (0036) — a nota vai pra
+   *  fila do estoque, não pro gestor regional */
+  fornecedor_rota_estoque: boolean
 }
 
 export interface NotaResumo {
@@ -195,8 +318,11 @@ export interface NotaResumo {
   boleto_vencimento: string | null
   /** Placa canônica (ABC1234/ABC1D23) — extraída, sugerida por IA ou manual */
   placa: string | null
-  /** true = nota de gestor de manutenção sem placa (aviso, não bloqueio) */
+  /** true = nota de gestor de manutenção sem placa (aviso, nunca bloqueia) */
   placa_ausente: boolean
+  /** true = fornecedor marcado "placa não obrigatória" (item 3) — mostra selo
+   *  neutro pro admin no lugar do "⚠ sem placa" */
+  fornecedor_placa_dispensada: boolean
   /** true = esta nota pede códigos de estoque na aprovação (Etapa 5) */
   estoque: boolean
 }
@@ -228,6 +354,8 @@ export interface GuiaResumo {
 
 /** Códigos de estoque preenchidos pelo gestor na aprovação (Etapa 5) */
 export interface CodigosEstoque {
+  /** Lista livre de códigos (novo formato — o estoque adiciona/remove com +/-) */
+  lista?: string[] | null
   /** Alinhado com `itens` (null = item sem código); null se a nota não tem itens */
   itens: (string | null)[] | null
   /** Código único (nota sem itens) */
@@ -237,8 +365,16 @@ export interface CodigosEstoque {
 }
 
 export interface NotaDetalhe extends NotaResumo {
+  /** Valor BRUTO dos serviços — só != null na NFS-e COM retenção (bruto >
+   *  líquido). O `valor` herdado do NotaResumo é o LÍQUIDO (o que se paga).
+   *  Conferência do ADMIN: o gestor nunca recebe este campo. */
+  valor_bruto: number | null
+  /** Id do fornecedor cadastrado com o CNPJ do emitente (Fase 2) — null se não há cadastro */
+  fornecedor_id: string | null
   /** Guias de pagamento que incluem esta nota (mais recente primeiro) */
   guias: GuiaResumo[]
+  /** true = nota arquivada (fornecedor filtrado, 0037) — mostra "recuperar" */
+  descartada?: boolean
   /** Códigos digitados pelo gestor na aprovação — null se não preencheu */
   codigos_itens: CodigosEstoque | null
   /** Itens do documento (descrição/valor) — [] quando não há */
@@ -246,6 +382,8 @@ export interface NotaDetalhe extends NotaResumo {
   chave_acesso: string | null
   natureza_operacao: string | null
   arquivo_r2_key: string | null
+  /** DANFE gerado do XML (documento auxiliar) — null se não é NF-e-XML ou não gerado */
+  danfe_r2_key: string | null
   boleto_r2_key: string | null
   boleto_valor: number | null
   motivo_recusa: string | null
@@ -266,6 +404,28 @@ export interface NotaDetalhe extends NotaResumo {
   atualizada_em: string | null
   link: LinkInfo | null
   eventos: EventoAuditoria[]
+  /** Etiquetas livres da nota (Fase 3B) */
+  tags: string[]
+  /** Observações internas do time fiscal (Fase 3B), mais antiga primeiro */
+  comentarios: { id: string; texto: string; criado_em: string }[]
+  /** Todas as placas da nota (Fase 3C); `placa` (herdado) é a primeira */
+  placas: string[]
+  /** Rateio por veículo/centro de custo (Fase 3D); valores em centavos */
+  rateio: { id: string; rotulo: string; valor_centavos: number }[]
+  /** Anexos extras (Fase 3E) — Ordens de Serviço, comprovantes, fotos */
+  anexos: AnexoNota[]
+}
+
+export interface AnexoNota {
+  id: string
+  /** 'os' = Ordem de Serviço (ganha resumo por IA); 'outro' = demais arquivos */
+  tipo: 'os' | 'outro'
+  nome: string
+  content_type: string | null
+  tamanho: number
+  /** Resumo curto gerado pela IA (só OS; null enquanto não gerou/falhou) */
+  resumo_ia: string | null
+  criado_em: string
 }
 
 export interface Contadores {
@@ -274,23 +434,44 @@ export interface Contadores {
   a_pagar: number
 }
 
+/** Bloco de paginação devolvido pelas listas (Fase 1) */
+export interface Paginacao {
+  pagina: number
+  por_pagina: number
+  total: number
+  total_paginas: number
+}
+
 export interface FiltrosNotas {
   status?: string
   tipo?: string
   gestor_id?: string
   busca?: string
+  /** Paginação (Fase 1) — ausente = traz tudo (compat) */
+  pagina?: number
+  por_pagina?: number
+  /** true = mostra SÓ as notas descartadas (área "Descartadas", 0037) */
+  descartada?: boolean
 }
 
 export interface DadosNovaNota {
   tipo: TipoNota
-  gestor_id: string
+  /** Gestor responsável. Opcional só quando rota_estoque=true (a nota vai pra
+   *  fila do estoque em vez de um gestor). */
+  gestor_id?: string
+  /** true = esta nota vai pra fila do Estoque (não pro gestor) — 0036 */
+  rota_estoque?: boolean
   boleto_vencimento?: string
   boleto_valor?: number
   emitente_nome?: string
   emitente_cnpj?: string
   numero?: string
   serie?: string
+  /** LÍQUIDO em centavos (o que a empresa paga) — o canônico */
   valor?: number
+  /** BRUTO em centavos (NFS-e com retenção). O servidor só guarda se for MAIOR
+   *  que o líquido; igual/menor ele ignora (entende como "sem retenção"). */
+  valor_bruto?: number
   data_emissao?: string
   /** UF do prestador (NFS-e) — a análise sugere via IA/CEP, editável no form */
   uf_emitente?: string
@@ -357,14 +538,28 @@ async function processarResposta<T>(res: Response): Promise<T> {
   return corpo as T
 }
 
-async function requisitar<T>(caminho: string, init?: RequestInit): Promise<T> {
+async function requisitar<T>(
+  caminho: string,
+  init?: RequestInit,
+  timeoutMs?: number,
+): Promise<T> {
   const chaveSessao = obterChaveSessao()
   const cabecalhos = new Headers(init?.headers)
   if (chaveSessao) cabecalhos.set('Authorization', `Bearer ${chaveSessao}`)
 
+  // Aborta requisição pendurada (usado nas rotas públicas do gestor, que rodam
+  // em rede móvel): sem isso, um fetch que nunca volta deixava "Enviando…"/
+  // "Entendendo o áudio…" presos pra sempre — só recarregando a página. O
+  // abort cai no catch abaixo e vira o mesmo erro de rede que os fluxos já
+  // tratam (toast, fallback pra texto, tela de tentar de novo).
+  const sinal =
+    timeoutMs && typeof AbortSignal.timeout === 'function'
+      ? AbortSignal.timeout(timeoutMs)
+      : init?.signal
+
   let res: Response
   try {
-    res = await fetch(`${API_URL}${caminho}`, { ...init, headers: cabecalhos })
+    res = await fetch(`${API_URL}${caminho}`, { ...init, headers: cabecalhos, signal: sinal })
   } catch {
     throw new ApiError(ERRO_REDE, 0)
   }
@@ -420,6 +615,44 @@ export async function excluirDestinatario(id: string): Promise<void> {
   await requisitar(`/api/gestores/${id}`, { method: 'DELETE' })
 }
 
+// ---------- Delegações (Fase 2) ----------
+
+export interface Delegacao {
+  id: string
+  gestor_id: string
+  gestor_nome: string | null
+  suplente_id: string
+  suplente_nome: string | null
+  /** AAAA-MM-DD, inclusivas */
+  inicio: string
+  fim: string
+  /** true se hoje está dentro do período e o suplente está ativo */
+  vigente: boolean
+  criado_em: string
+}
+
+export async function listarDelegacoes(): Promise<Delegacao[]> {
+  const dados = await requisitar<{ ok: true; delegacoes: Delegacao[] }>('/api/delegacoes')
+  return dados.delegacoes
+}
+
+export async function criarDelegacao(dados: {
+  gestor_id: string
+  suplente_id: string
+  inicio: string
+  fim: string
+}): Promise<void> {
+  await requisitar('/api/delegacoes', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(dados),
+  })
+}
+
+export async function excluirDelegacao(id: string): Promise<void> {
+  await requisitar(`/api/delegacoes/${id}`, { method: 'DELETE' })
+}
+
 /** Define/redefine o PIN (4-6 dígitos) que o gestor usa pra aprovar as notas. */
 export async function definirPinGestor(id: string, pin: string): Promise<void> {
   await requisitar(`/api/gestores/${id}/pin`, {
@@ -432,6 +665,14 @@ export async function definirPinGestor(id: string, pin: string): Promise<void> {
 /** Remove o PIN do gestor (volta ao acesso só pelo link). */
 export async function removerPinGestor(id: string): Promise<void> {
   await requisitar(`/api/gestores/${id}/pin`, { method: 'DELETE' })
+}
+
+/** Busca o link permanente da página do aprovador (/p/…) pra copiar. */
+export async function obterLinkPaginaAprovador(id: string): Promise<string> {
+  const dados = await requisitar<{ ok: true; link: string }>(
+    `/api/gestores/${id}/link-pagina`,
+  )
+  return dados.link
 }
 
 /** Ativa/desativa um gestor (inativo some das sugestões e da lista de destino). */
@@ -450,6 +691,26 @@ export async function listarFornecedores(): Promise<Fornecedor[]> {
   return dados.fornecedores
 }
 
+/** Lista paginada por GRUPO (raiz de CNPJ) + busca server-side — usada pela
+ *  tela Fornecedores. A `listarFornecedores` (sem paginação) segue existindo
+ *  pra quem precisa da lista completa (ModalGuia, Regras). */
+export async function listarFornecedoresPagina(params: {
+  pagina: number
+  por_pagina?: number
+  busca?: string
+}): Promise<{ fornecedores: Fornecedor[]; paginacao: Paginacao }> {
+  const query = new URLSearchParams()
+  query.set('pagina', String(params.pagina))
+  if (params.por_pagina) query.set('por_pagina', String(params.por_pagina))
+  if (params.busca?.trim()) query.set('busca', params.busca.trim())
+  const dados = await requisitar<{
+    ok: true
+    fornecedores: Fornecedor[]
+    paginacao: Paginacao
+  }>(`/api/fornecedores?${query.toString()}`)
+  return { fornecedores: dados.fornecedores, paginacao: dados.paginacao }
+}
+
 /** Cria/atualiza (upsert por CNPJ) o vínculo fornecedor -> destinatário.
  *  `somente_criar: true` (Adicionar fornecedor) bloqueia CNPJ repetido com
  *  409 + `fornecedor_existente` no ApiError, em vez de mesclar em silêncio.
@@ -462,6 +723,8 @@ export async function salvarFornecedor(dados: {
   somente_criar?: boolean
   /** Flag de estoque (Etapa 5) — ausente preserva o que está salvo */
   estoque?: boolean
+  /** Aprovador padrão = Estoque (0036) — ausente preserva o que está salvo */
+  rota_estoque?: boolean
 } & Partial<PagamentoFornecedor>): Promise<Fornecedor> {
   const resposta = await requisitar<{ ok: true; fornecedor: Fornecedor }>('/api/fornecedores', {
     method: 'POST',
@@ -473,6 +736,79 @@ export async function salvarFornecedor(dados: {
 
 export async function excluirFornecedor(id: string): Promise<void> {
   await requisitar(`/api/fornecedores/${id}`, { method: 'DELETE' })
+}
+
+// ---------- Perfil do fornecedor (Fase 1) ----------
+
+/** Detalhe completo de um fornecedor (com o score detalhado). */
+export async function obterFornecedor(id: string): Promise<Fornecedor> {
+  const dados = await requisitar<{ ok: true; fornecedor: Fornecedor }>(
+    `/api/fornecedores/${id}`,
+  )
+  return dados.fornecedor
+}
+
+/** Histórico de todas as notas do CNPJ deste fornecedor. */
+export async function listarNotasFornecedor(id: string): Promise<NotaDoFornecedor[]> {
+  const dados = await requisitar<{ ok: true; notas: NotaDoFornecedor[] }>(
+    `/api/fornecedores/${id}/notas`,
+  )
+  return dados.notas
+}
+
+/** Edição PARCIAL do fornecedor — enviar um campo como null LIMPA (zera) ele.
+ *  Campo ausente preserva o que está salvo. Auditado. */
+export async function editarFornecedor(
+  id: string,
+  campos: CamposEditaveisFornecedor,
+): Promise<Fornecedor> {
+  const dados = await requisitar<{ ok: true; fornecedor: Fornecedor }>(
+    `/api/fornecedores/${id}`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(campos),
+    },
+  )
+  return dados.fornecedor
+}
+
+/** Funde dois cadastros duplicados: o vencedor herda o que não tem e o
+ *  perdedor é apagado (só mesmo CNPJ ou mesmo grupo/raiz). Auditado. */
+export async function fundirFornecedores(
+  vencedorId: string,
+  perdedorId: string,
+): Promise<Fornecedor> {
+  const dados = await requisitar<{ ok: true; fornecedor: Fornecedor }>(
+    '/api/fornecedores/merge',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ vencedor_id: vencedorId, perdedor_id: perdedorId }),
+    },
+  )
+  return dados.fornecedor
+}
+
+// ---------- Categorias (Fase 1 — lista editável) ----------
+
+export async function listarCategorias(): Promise<Categoria[]> {
+  const dados = await requisitar<{ ok: true; categorias: Categoria[] }>('/api/categorias')
+  return dados.categorias
+}
+
+export async function criarCategoria(nome: string): Promise<Categoria> {
+  const dados = await requisitar<{ ok: true; categoria: Categoria }>('/api/categorias', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ nome }),
+  })
+  return dados.categoria
+}
+
+/** Excluir é bloqueado se alguma nota ou fornecedor usa a categoria. */
+export async function excluirCategoria(id: string): Promise<void> {
+  await requisitar(`/api/categorias/${id}`, { method: 'DELETE' })
 }
 
 // ---------- Contas recorrentes (Etapa 5) ----------
@@ -502,6 +838,13 @@ export async function analisarDocumento(arquivo: File): Promise<ResultadoAnalise
     origem_sugestao: dados.origem_sugestao,
     placa: dados.placa,
     alerta_recusa: dados.alerta_recusa,
+    categoria_sugerida: dados.categoria_sugerida ?? null,
+    vencimento_sugerido: dados.vencimento_sugerido ?? null,
+    vencimento_origem: dados.vencimento_origem ?? null,
+    fornecedor_bloqueado: dados.fornecedor_bloqueado ?? null,
+    regra_aplicada: dados.regra_aplicada ?? null,
+    fornecedor_placa_dispensada: dados.fornecedor_placa_dispensada ?? false,
+    fornecedor_rota_estoque: dados.fornecedor_rota_estoque ?? false,
   }
 }
 
@@ -509,33 +852,39 @@ export async function criarNota(entrada: {
   arquivo: File
   boleto?: File | null
   dados: DadosNovaNota
-}): Promise<NotaDetalhe> {
+}): Promise<{ nota: NotaDetalhe; auto_aprovada: boolean }> {
   const form = new FormData()
   form.append('arquivo', entrada.arquivo)
   if (entrada.boleto) form.append('boleto', entrada.boleto)
   form.append('dados', JSON.stringify(entrada.dados))
-  const resposta = await requisitar<{ ok: true; nota: NotaDetalhe }>(
+  const resposta = await requisitar<{ ok: true; nota: NotaDetalhe; auto_aprovada?: boolean }>(
     '/api/notas',
     { method: 'POST', body: form },
   )
-  return resposta.nota
+  // auto_aprovada (Fase 4): a nota casou uma regra com auto-aprovação e já
+  // entrou autorizada — o chamador AVISA o admin (nada de dinheiro em silêncio)
+  return { nota: resposta.nota, auto_aprovada: resposta.auto_aprovada === true }
 }
 
 export async function listarNotas(
   filtros: FiltrosNotas = {},
-): Promise<{ notas: NotaResumo[]; contadores: Contadores }> {
+): Promise<{ notas: NotaResumo[]; contadores: Contadores; paginacao: Paginacao }> {
   const params = new URLSearchParams()
   if (filtros.status) params.set('status', filtros.status)
   if (filtros.tipo) params.set('tipo', filtros.tipo)
   if (filtros.gestor_id) params.set('gestor_id', filtros.gestor_id)
   if (filtros.busca) params.set('busca', filtros.busca)
+  if (filtros.pagina) params.set('pagina', String(filtros.pagina))
+  if (filtros.por_pagina) params.set('por_pagina', String(filtros.por_pagina))
+  if (filtros.descartada) params.set('descartada', '1')
   const query = params.toString()
   const dados = await requisitar<{
     ok: true
     notas: NotaResumo[]
     contadores: Contadores
+    paginacao: Paginacao
   }>(`/api/notas${query ? `?${query}` : ''}`)
-  return { notas: dados.notas, contadores: dados.contadores }
+  return { notas: dados.notas, contadores: dados.contadores, paginacao: dados.paginacao }
 }
 
 export async function obterNota(id: string): Promise<NotaDetalhe> {
@@ -561,12 +910,89 @@ export async function atualizarPlacaNota(
   return dados.nota
 }
 
+/** Envia um anexo (OS/comprovante/foto) pra nota (Fase 3E). */
+export async function enviarAnexoNota(
+  id: string,
+  arquivo: File,
+  tipo: 'os' | 'outro',
+  lerIa = false,
+): Promise<NotaDetalhe> {
+  const form = new FormData()
+  form.append('arquivo', arquivo)
+  form.append('tipo', tipo)
+  // Estágio 5: leitura por IA da OS é opt-in — só manda 'sim' quando pedida.
+  if (lerIa) form.append('ler_ia', 'sim')
+  const dados = await requisitar<{ ok: true; nota: NotaDetalhe }>(
+    `/api/notas/${id}/anexos`,
+    { method: 'POST', body: form },
+  )
+  return dados.nota
+}
+
+/** Remove um anexo da nota (linha + arquivo). */
+export async function removerAnexoNota(id: string, anexoId: string): Promise<NotaDetalhe> {
+  const dados = await requisitar<{ ok: true; nota: NotaDetalhe }>(
+    `/api/notas/${id}/anexos/${anexoId}`,
+    { method: 'DELETE' },
+  )
+  return dados.nota
+}
+
+/** Caminho do anexo pro admin (aberto via fetch autenticado + blob). */
+export function caminhoAnexo(id: string, anexoId: string): string {
+  return `/api/notas/${id}/anexos/${anexoId}/arquivo`
+}
+
+/** URL pública de um anexo pro GESTOR (mesmo esquema do documento: passe pós-PIN). */
+export function urlAnexoPublico(
+  token: string,
+  notaId: string,
+  anexoId: string,
+  acesso?: string | null,
+): string {
+  const base = `${API_URL}/api/publico/${token}/anexo?nota=${encodeURIComponent(notaId)}&anexo=${encodeURIComponent(anexoId)}`
+  return acesso ? `${base}&acesso=${encodeURIComponent(acesso)}` : base
+}
+
+/** Substitui o rateio da nota (Fase 3D). Lista vazia remove o rateio. */
+export async function salvarRateioNota(
+  id: string,
+  rateio: { rotulo: string; valor_centavos: number }[],
+): Promise<NotaDetalhe> {
+  const dados = await requisitar<{ ok: true; nota: NotaDetalhe }>(
+    `/api/notas/${id}/rateio`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rateio }),
+    },
+  )
+  return dados.nota
+}
+
+/** Substitui a LISTA de placas da nota (Fase 3C). Lista vazia remove todas. */
+export async function salvarPlacasNota(id: string, placas: string[]): Promise<NotaDetalhe> {
+  const dados = await requisitar<{ ok: true; nota: NotaDetalhe }>(
+    `/api/notas/${id}/placa`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ placas }),
+    },
+  )
+  return dados.nota
+}
+
 /** Campos que o admin pode corrigir na nota (todos opcionais — só os enviados
  *  mudam). `valor` em centavos. Só antes de a nota ser autorizada. */
 export interface CamposEditaveisNota {
   emitente_nome?: string
   emitente_cnpj?: string | null
+  /** LÍQUIDO em centavos */
   valor?: number
+  /** BRUTO em centavos; null limpa (= sem retenção). O servidor recusa bruto
+   *  igual/menor que o líquido. */
+  valor_bruto?: number | null
   numero?: string | null
   serie?: string | null
   data_emissao?: string | null
@@ -611,6 +1037,20 @@ export function caminhoBoleto(id: string): string {
 
 export function caminhoSnapshot(id: string): string {
   return `/api/notas/${id}/snapshot`
+}
+
+/** DANFE (documento auxiliar gerado do XML de NF-e) — abrir via blob protegido. */
+export function caminhoDanfe(id: string): string {
+  return `/api/notas/${id}/danfe`
+}
+
+/** (Re)gera o DANFE de uma nota XML de NF-e já cadastrada (botão do detalhe). */
+export async function gerarDanfeNota(id: string): Promise<NotaDetalhe> {
+  const dados = await requisitar<{ ok: true; nota: NotaDetalhe }>(
+    `/api/notas/${id}/gerar-danfe`,
+    { method: 'POST' },
+  )
+  return dados.nota
 }
 
 /** Áudio da recusa/ressalva por voz (Etapa C2) — a chave vem do evento de
@@ -694,6 +1134,86 @@ export async function baixarArquivoProtegido(
   setTimeout(() => URL.revokeObjectURL(url), 60_000)
 }
 
+// ---------- Área do Estoque (papel 'estoque') ----------
+
+export interface ItemEstoque {
+  nota_id: string
+  tipo: TipoNota
+  numero: string | null
+  serie: string | null
+  emitente_nome: string | null
+  emitente_cnpj: string | null
+  uf_emitente: string | null
+  valor: number | null
+  natureza_operacao: string | null
+  data_emissao: string | null
+  tem_pdf: boolean
+  placas: string[]
+  pede_estoque: boolean
+  itens: { indice: number; descricao: string; valor: number | null }[]
+  codigos: {
+    lista?: string[] | null
+    itens: (string | null)[] | null
+    geral: string | null
+    por: string
+    em: string
+  } | null
+  resumo_ia: string | null
+}
+
+export async function buscarFilaEstoque(): Promise<ItemEstoque[]> {
+  const dados = await requisitar<{ ok: true; fila: ItemEstoque[]; total: number }>(
+    '/api/estoque/fila',
+  )
+  return dados.fila
+}
+
+export async function autorizarEstoque(
+  notaId: string,
+  observacao?: string,
+): Promise<void> {
+  await requisitar(`/api/estoque/${notaId}/autorizar`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(observacao ? { observacao } : {}),
+  })
+}
+
+export async function recusarEstoque(notaId: string, motivo: string): Promise<void> {
+  await requisitar(`/api/estoque/${notaId}/recusar`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ motivo }),
+  })
+}
+
+/** Conferir o código de estoque (ação separada da decisão). Passe `lista`
+ *  (lista livre de códigos, com +/-) — ou os formatos antigos `codigos`/`codigo_geral`. */
+export async function codigoEstoque(
+  notaId: string,
+  corpo: { lista?: string[]; codigos?: { indice: number; codigo: string }[]; codigo_geral?: string },
+): Promise<ItemEstoque['codigos']> {
+  const dados = await requisitar<{ ok: true; codigos: ItemEstoque['codigos'] }>(
+    `/api/estoque/${notaId}/codigo`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(corpo),
+    },
+  )
+  return dados.codigos
+}
+
+/** Documento da nota de estoque (PDF/XML) — abrir via blob protegido. */
+export function caminhoArquivoEstoque(notaId: string): string {
+  return `/api/estoque/${notaId}/arquivo`
+}
+
+/** DANFE (gerado do XML) da nota de estoque — abrir via blob protegido. */
+export function caminhoDanfeEstoque(notaId: string): string {
+  return `/api/estoque/${notaId}/danfe`
+}
+
 // ---------- Fila "A pagar" (Etapa 3) ----------
 
 export interface ItemFilaPagar {
@@ -729,7 +1249,13 @@ export interface EnvioLoteGestor {
   quantidade: number
   magic_url: string
   wa_url: string
+  /** true quando a mensagem foi a de AVISO (link da página permanente do aprovador) */
+  modo_aviso?: boolean
 }
+
+/** Modo do envio em lote: 'link' = link de autorização (padrão);
+ *  'aviso' = só avisa que há notas novas, com o link da página do aprovador. */
+export type ModoEnvioLote = 'link' | 'aviso'
 
 export interface ResultadoEnvioLote {
   enviados: EnvioLoteGestor[]
@@ -743,6 +1269,7 @@ export async function enviarLote(
   notaIds: string[],
   overrideGestorId?: string,
   pedirEstoque?: boolean,
+  modo?: ModoEnvioLote,
 ): Promise<ResultadoEnvioLote> {
   const dados = await requisitar<{ ok: true } & ResultadoEnvioLote>('/api/notas/enviar-lote', {
     method: 'POST',
@@ -751,6 +1278,7 @@ export async function enviarLote(
       nota_ids: notaIds,
       ...(overrideGestorId ? { override_gestor_id: overrideGestorId } : {}),
       ...(pedirEstoque ? { estoque: true } : {}),
+      ...(modo === 'aviso' ? { modo: 'aviso' } : {}),
     }),
   })
   return { enviados: dados.enviados, ignorados: dados.ignorados }
@@ -768,6 +1296,98 @@ export async function desfazerEnviadaFinanceiro(id: string): Promise<NotaDetalhe
   const dados = await requisitar<{ ok: true; nota: NotaDetalhe }>(
     `/api/notas/${id}/desfazer-financeiro`,
     { method: 'POST' },
+  )
+  return dados.nota
+}
+
+/** O admin autoriza a nota ele mesmo ("já estou ciente"), com observação opcional. */
+export async function autorizarNotaAdmin(id: string, observacao?: string): Promise<NotaDetalhe> {
+  const dados = await requisitar<{ ok: true; nota: NotaDetalhe }>(
+    `/api/notas/${id}/autorizar-admin`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(observacao ? { observacao } : {}),
+    },
+  )
+  return dados.nota
+}
+
+/** Reabre (estorna) uma nota autorizada/recusada, voltando pra "recebida". */
+export async function reabrirNota(id: string): Promise<NotaDetalhe> {
+  const dados = await requisitar<{ ok: true; nota: NotaDetalhe }>(
+    `/api/notas/${id}/reabrir`,
+    { method: 'POST' },
+  )
+  return dados.nota
+}
+
+/** Descarta o FORNECEDOR desta nota: marca o CNPJ pra descartar as próximas e
+ *  arquiva as pendentes do mesmo fornecedor (0037). Devolve quantas arquivou. */
+export async function descartarFornecedorNota(id: string): Promise<number> {
+  const dados = await requisitar<{ ok: true; arquivadas: number }>(
+    `/api/notas/${id}/descartar-fornecedor`,
+    { method: 'POST' },
+  )
+  return dados.arquivadas
+}
+
+/** Recupera uma nota descartada (volta pra fila como "recebida"). */
+export async function recuperarNota(id: string): Promise<NotaDetalhe> {
+  const dados = await requisitar<{ ok: true; nota: NotaDetalhe }>(
+    `/api/notas/${id}/recuperar`,
+    { method: 'POST' },
+  )
+  return dados.nota
+}
+
+/** Adiciona uma observação interna (thread do time fiscal, Fase 3B). */
+export async function adicionarComentario(id: string, texto: string): Promise<NotaDetalhe> {
+  const dados = await requisitar<{ ok: true; nota: NotaDetalhe }>(
+    `/api/notas/${id}/comentarios`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ texto }),
+    },
+  )
+  return dados.nota
+}
+
+/** Remove uma observação interna. */
+export async function removerComentario(id: string, comentarioId: string): Promise<NotaDetalhe> {
+  const dados = await requisitar<{ ok: true; nota: NotaDetalhe }>(
+    `/api/notas/${id}/comentarios/${comentarioId}`,
+    { method: 'DELETE' },
+  )
+  return dados.nota
+}
+
+/** Substitui as etiquetas (tags) da nota (Fase 3B). */
+export async function salvarTagsNota(id: string, tags: string[]): Promise<NotaDetalhe> {
+  const dados = await requisitar<{ ok: true; nota: NotaDetalhe }>(
+    `/api/notas/${id}/tags`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tags }),
+    },
+  )
+  return dados.nota
+}
+
+/** Item 4: edita o resumo que o gestor vê no topo do card. `null`/vazio limpa. */
+export async function editarResumoNota(
+  id: string,
+  resumo: string | null,
+): Promise<NotaDetalhe> {
+  const dados = await requisitar<{ ok: true; nota: NotaDetalhe }>(
+    `/api/notas/${id}/resumo`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ resumo }),
+    },
   )
   return dados.nota
 }
@@ -810,9 +1430,94 @@ export function caminhoGuiaPdf(id: string): string {
   return `/api/guias/${id}/pdf`
 }
 
+/** Guia AVULSA (sem NF): gerada a partir das opções do fornecedor. Reusa o
+ *  mesmo PDF Blue. `anexo` opcional (PDF/JPG/PNG) vira página extra da guia. */
+export async function gerarGuiaAvulsa(entrada: {
+  fornecedor_cnpj: string
+  vencimento: string
+  valor_centavos: number
+  referencia?: string
+  pagamento?: Partial<PagamentoFornecedor>
+  salvar_no_fornecedor?: boolean
+  anexo?: File | null
+}): Promise<GuiaCriada & { avulsa: true }> {
+  const form = new FormData()
+  form.append('fornecedor_cnpj', entrada.fornecedor_cnpj)
+  form.append('vencimento', entrada.vencimento)
+  form.append('valor_centavos', String(entrada.valor_centavos))
+  if (entrada.referencia) form.append('referencia', entrada.referencia)
+  if (entrada.pagamento) form.append('pagamento', JSON.stringify(entrada.pagamento))
+  if (entrada.salvar_no_fornecedor) form.append('salvar_no_fornecedor', 'true')
+  if (entrada.anexo) form.append('anexo', entrada.anexo)
+  const dados = await requisitar<{ ok: true; guia: GuiaCriada & { avulsa: true } }>(
+    '/api/guias/avulsa',
+    { method: 'POST', body: form },
+  )
+  return dados.guia
+}
+
+export interface GuiaFornecedor {
+  id: string
+  numero: string
+  vencimento: string
+  valor_total: number
+  status: 'ativa' | 'substituida'
+  criado_em: string
+  num_notas: number
+  avulsa: boolean
+}
+
+/** Lista as guias de um fornecedor (avulsas e ligadas a notas). */
+export async function listarGuiasFornecedor(cnpj: string): Promise<GuiaFornecedor[]> {
+  const dados = await requisitar<{ ok: true; guias: GuiaFornecedor[] }>(
+    `/api/guias/fornecedor/${encodeURIComponent(cnpj)}`,
+  )
+  return dados.guias
+}
+
+// ---------- Lotes de envio (Estágio 8) ----------
+
+export type DecisaoLote = 'autorizada' | 'autorizada_com_ressalva' | 'recusada' | 'pendente'
+
+export interface NotaDoLote {
+  id: string
+  numero: string | null
+  emitente_nome: string | null
+  valor: number | null
+  decisao: DecisaoLote
+  motivo_recusa: string | null
+  ressalva: string | null
+  respondida_em: string | null
+}
+
+export interface LoteDetalhe {
+  id: string
+  gestor_nome: string | null
+  total_notas: number
+  concluido: boolean
+  concluido_em: string | null
+  criado_em: string
+  notas: NotaDoLote[]
+}
+
+/** Detalhamento de um lote conferido pelo gestor (o que autorizou/recusou). */
+export async function obterLote(id: string): Promise<LoteDetalhe> {
+  const dados = await requisitar<{ ok: true; lote: LoteDetalhe }>(`/api/lotes/${id}`)
+  return dados.lote
+}
+
 // ---------- Central de Avisos (Etapa 3) ----------
 
-export type TipoAviso = 'duplicata' | 'filial' | 'nome_parecido' | 'divergencia'
+export type TipoAviso =
+  | 'duplicata'
+  | 'filial'
+  | 'nome_parecido'
+  | 'divergencia'
+  | 'fornecedor_bloqueado'
+  | 'sla_parada'
+  | 'conta_recorrente'
+  | 'lote_concluido'
+  | 'estoque_acao'
 export type SeveridadeAviso = 'info' | 'atencao'
 export type StatusAviso = 'aberto' | 'resolvido' | 'ignorado'
 
@@ -828,6 +1533,7 @@ export interface AvisoPayload {
   nota_existente_id?: string
   fornecedor_id?: string
   fornecedor_existente_id?: string
+  lote_id?: string
   rotulo_a?: string
   rotulo_b?: string
   comparacao?: ComparacaoCampo[]
@@ -848,11 +1554,22 @@ export interface Aviso {
 
 export async function listarAvisos(
   arquivados = false,
-): Promise<{ avisos: Aviso[]; nao_lidos: number }> {
-  const dados = await requisitar<{ ok: true; avisos: Aviso[]; nao_lidos: number }>(
-    `/api/avisos${arquivados ? '?arquivados=1' : ''}`,
-  )
-  return { avisos: dados.avisos, nao_lidos: dados.nao_lidos }
+  paginacao?: { pagina: number; por_pagina?: number },
+): Promise<{ avisos: Aviso[]; nao_lidos: number; paginacao: Paginacao }> {
+  const query = new URLSearchParams()
+  if (arquivados) query.set('arquivados', '1')
+  if (paginacao) {
+    query.set('pagina', String(paginacao.pagina))
+    if (paginacao.por_pagina) query.set('por_pagina', String(paginacao.por_pagina))
+  }
+  const qs = query.toString()
+  const dados = await requisitar<{
+    ok: true
+    avisos: Aviso[]
+    nao_lidos: number
+    paginacao: Paginacao
+  }>(`/api/avisos${qs ? `?${qs}` : ''}`)
+  return { avisos: dados.avisos, nao_lidos: dados.nao_lidos, paginacao: dados.paginacao }
 }
 
 /** Só o número do sininho (usado no polling do topo). */
@@ -880,8 +1597,12 @@ export interface Configuracoes {
   guia_prefixo: string
   /** Vencimento sugerido no modal da guia = hoje + N dias */
   guia_vencimento_dias: number
+  /** KILL SWITCH da auto-aprovação por regra (Fase 4) — default desligado */
+  auto_aprovacao_ativa: boolean
   /** Liga/desliga cada tipo de aviso do sino */
   avisos_ativos: Record<TipoAviso, boolean>
+  /** Entrada de emergência (senha mestre) ligada? (Fase de usuários) */
+  login_mestre_ativo: boolean
 }
 
 export async function obterConfiguracoes(): Promise<Configuracoes> {
@@ -982,8 +1703,10 @@ export interface NotaFila {
   natureza_operacao: string | null
   data_emissao: string | null
   tem_pdf: boolean
-  /** Placa canônica (ABC1234/ABC1D23) — null se ainda não identificada */
+  /** Placa canônica (ABC1234/ABC1D23) — a PRIMEIRA; null se não identificada */
   placa: string | null
+  /** Todas as placas da nota (Fase 3C) — pode cobrir vários veículos */
+  placas: string[]
   /** true = nota de gestor de manutenção sem placa (aviso, não bloqueio) */
   placa_ausente: boolean
   /** Itens/serviços da nota, já ordenados do mais caro pro mais barato */
@@ -994,6 +1717,8 @@ export interface NotaFila {
   pede_estoque: boolean
   /** Recusa anterior parecida do mesmo fornecedor (Etapa C3) — null se não há */
   alerta_recusa: AlertaRecusa | null
+  /** Anexos da nota (Fase 3E) — OS aparece com resumo pro gestor conferir */
+  anexos: { id: string; tipo: 'os' | 'outro'; nome: string; resumo_ia: string | null }[]
 }
 
 export interface ItemNota {
@@ -1007,21 +1732,28 @@ export interface ItemNota {
 export interface RespostaFila {
   gestor_nome: string | null
   nota_link_id: string
+  /** Passe curto (assinado) pra abrir o documento — emitido só depois do PIN
+   *  conferido. Vai na URL do "Ver a nota". Null quando não há gestor. */
+  acesso_arquivos: string | null
   pendentes: NotaFila[]
 }
 
 /** Passo 1: valida o link e diz se precisa de PIN (sem trazer dados da nota). */
 export async function obterStatusLink(token: string): Promise<StatusLink> {
-  return requisitar<{ ok: true } & StatusLink>(`/api/publico/${token}`)
+  return requisitar<{ ok: true } & StatusLink>(`/api/publico/${token}`, undefined, 20_000)
 }
 
 /** Passo 2: entra na fila (valida o PIN quando houver) e lista as pendentes. */
 export async function entrarFila(token: string, pin?: string): Promise<RespostaFila> {
-  return requisitar<{ ok: true } & RespostaFila>(`/api/publico/${token}/fila`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(pin ? { pin } : {}),
-  })
+  return requisitar<{ ok: true } & RespostaFila>(
+    `/api/publico/${token}/fila`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(pin ? { pin } : {}),
+    },
+    20_000,
+  )
 }
 
 /** Autoriza/recusa UMA nota da fila (o PIN viaja junto quando houver).
@@ -1050,6 +1782,7 @@ export async function responderNotaPublica(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(dados),
     },
+    30_000,
   )
 }
 
@@ -1063,9 +1796,11 @@ export async function transcreverAudioPublico(
   form.append('audio', dados.audio, 'gravacao')
   form.append('nota_id', dados.nota_id)
   if (dados.pin) form.append('pin', dados.pin)
+  // Timeout folgado: upload de até 5 MB em rede móvel + transcrição do Whisper
   return requisitar<{ ok: true; transcricao: string; audio_key: string }>(
     `/api/publico/${token}/audio`,
     { method: 'POST', body: form },
+    90_000,
   )
 }
 
@@ -1081,22 +1816,219 @@ export async function editarPlacaPublica(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(dados),
     },
+    20_000,
   )
 }
 
-export function urlArquivoPublico(token: string, notaId: string): string {
-  return `${API_URL}/api/publico/${token}/arquivo?nota=${encodeURIComponent(notaId)}`
+// ---------- Motor de regras (Fase 4) ----------
+
+export interface RegraApi {
+  id: string
+  nome: string
+  /** 1 = ativa (avaliada); 0 = desligada */
+  ativa: number
+  /** Menor roda primeiro (1–999) */
+  prioridade: number
+  quando_cnpj: string | null
+  quando_categoria: string | null
+  quando_valor_min: number | null
+  quando_valor_max: number | null
+  quando_valor_exato: number | null
+  entao_gestor_id: string | null
+  entao_categoria: string | null
+  entao_vencimento_dias: number | null
+  entao_estoque: number
+  entao_auto_aprovar: number
+  entao_auto_teto: number | null
+  criado_em: string
+  atualizado_em: string
+}
+
+/** Corpo de criação/edição — a regra inteira (o form manda tudo). */
+export type RegraCorpo = Omit<RegraApi, 'id' | 'criado_em' | 'atualizado_em' | 'ativa'> & {
+  ativa?: boolean
+}
+
+export async function listarRegras(): Promise<RegraApi[]> {
+  const dados = await requisitar<{ ok: true; regras: RegraApi[] }>('/api/regras')
+  return dados.regras
+}
+
+export async function criarRegra(corpo: RegraCorpo): Promise<void> {
+  await requisitar('/api/regras', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(corpo),
+  })
+}
+
+export async function editarRegra(id: string, corpo: RegraCorpo): Promise<void> {
+  await requisitar(`/api/regras/${id}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(corpo),
+  })
+}
+
+export async function alternarAtivaRegra(id: string, ativa: boolean): Promise<void> {
+  await requisitar(`/api/regras/${id}/ativa`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ativa }),
+  })
+}
+
+export async function excluirRegra(id: string): Promise<void> {
+  await requisitar(`/api/regras/${id}`, { method: 'DELETE' })
+}
+
+export interface AutoAprovadaItem {
+  nota_id: string
+  emitente_nome: string | null
+  valor: number | null
+  status: string
+  autorizada_em: string
+  regra_nome: string | null
+}
+
+/** Relatório do que foi AUTO-aprovado no período (freio 5). */
+export async function relatorioAutoAprovadas(dias: number): Promise<AutoAprovadaItem[]> {
+  const dados = await requisitar<{ ok: true; itens: AutoAprovadaItem[] }>(
+    `/api/regras/relatorio?dias=${dias}`,
+  )
+  return dados.itens
+}
+
+export function urlArquivoPublico(
+  token: string,
+  notaId: string,
+  acesso?: string | null,
+): string {
+  const base = `${API_URL}/api/publico/${token}/arquivo?nota=${encodeURIComponent(notaId)}`
+  // O passe (emitido pela /fila após o PIN) é exigido pelo backend quando o
+  // gestor tem PIN — sem ele o documento não abre.
+  return acesso ? `${base}&acesso=${encodeURIComponent(acesso)}` : base
+}
+
+// ---------- Página permanente do aprovador (/p/:token) ----------
+// Mesmo espírito do magic link do gestor, mas o link é FIXO por aprovador
+// ("a aba dele"): valida o token → PIN (quando houver) → fila de pendentes.
+
+/** Cada nota da fila do aprovador — mesmo shape da fila do estoque. */
+export type ItemAprovador = ItemEstoque
+
+export interface StatusAprovador {
+  gestor_nome: string | null
+  precisa_pin: boolean
+}
+
+/** Passo 1: valida o link permanente e diz se precisa de PIN. */
+export async function statusAprovador(token: string): Promise<StatusAprovador> {
+  return requisitar<{ ok: true } & StatusAprovador>(
+    `/api/aprovador/${token}`,
+    undefined,
+    20_000,
+  )
+}
+
+export interface RespostaFilaAprovador {
+  gestor_nome: string | null
+  /** Passe curto (assinado) pra abrir o documento — emitido só depois do PIN
+   *  conferido. Vai na URL do "Ver documento". */
+  acesso_arquivos: string | null
+  pendentes: ItemAprovador[]
+}
+
+/** Passo 2: entra na fila (valida o PIN quando houver) e lista as pendentes. */
+export async function filaAprovador(
+  token: string,
+  pin?: string,
+): Promise<RespostaFilaAprovador> {
+  return requisitar<{ ok: true } & RespostaFilaAprovador>(
+    `/api/aprovador/${token}/fila`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(pin ? { pin } : {}),
+    },
+    20_000,
+  )
+}
+
+/** Autoriza/recusa UMA nota da fila do aprovador (o PIN viaja em cada ação).
+ *  `ressalva` (só na autorização) = observação opcional; `codigos_lista` =
+ *  lista livre de códigos de estoque (só na autorização, opcional). */
+export async function responderAprovador(
+  token: string,
+  dados: {
+    nota_id: string
+    decisao: 'autorizar' | 'recusar'
+    pin?: string
+    motivo?: string
+    ressalva?: string
+    codigos_lista?: string[]
+  },
+): Promise<{ resultado: 'autorizada' | 'recusada'; nota_id: string }> {
+  return requisitar<{ ok: true; resultado: 'autorizada' | 'recusada'; nota_id: string }>(
+    `/api/aprovador/${token}/responder`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(dados),
+    },
+    30_000,
+  )
+}
+
+/** URL do documento (PDF/DANFE) de uma nota da fila do aprovador. */
+export function urlArquivoAprovador(
+  token: string,
+  notaId: string,
+  acesso?: string | null,
+): string {
+  const base = `${API_URL}/api/aprovador/${token}/arquivo?nota=${encodeURIComponent(notaId)}`
+  return acesso ? `${base}&acesso=${encodeURIComponent(acesso)}` : base
 }
 
 // ---------- Login admin (Etapa 4) ----------
 
-export async function login(senha: string): Promise<void> {
-  const dados = await requisitar<{ ok: true; sessao: string }>('/api/admin/login', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ senha }),
-  })
+// ---------- Usuários e papéis (RBAC, migration 0026) ----------
+
+export type Papel = 'visualizador' | 'operador' | 'administrador' | 'admin_principal' | 'estoque'
+
+/** Usuário logado (o que o /sessao e o /login devolvem) */
+export interface UsuarioSessao {
+  id: string
+  nome: string
+  login: string
+  papel: Papel
+}
+
+/** Usuário na tela de gestão (sem nada de senha) */
+export interface Usuario {
+  id: string
+  nome: string
+  login: string
+  papel: Papel
+  status: 'ativo' | 'inativo'
+  ultimo_acesso_em: string | null
+  criado_em: string
+  /** true se já tem senha definida (false = só entra pela senha mestre, no caso do principal) */
+  tem_senha: boolean
+}
+
+/** Entra com login + senha; guarda a sessão e devolve o usuário. */
+export async function login(loginNome: string, senha: string): Promise<UsuarioSessao> {
+  const dados = await requisitar<{ ok: true; sessao: string; usuario: UsuarioSessao }>(
+    '/api/admin/login',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ login: loginNome, senha }),
+    },
+  )
   salvarChaveSessao(dados.sessao)
+  return dados.usuario
 }
 
 export async function logout(): Promise<void> {
@@ -1107,12 +2039,169 @@ export async function logout(): Promise<void> {
   }
 }
 
-export async function verificarSessao(): Promise<boolean> {
-  if (!obterChaveSessao()) return false
+/** Devolve o usuário logado (com o papel) ou null. */
+export async function verificarSessao(): Promise<UsuarioSessao | null> {
+  if (!obterChaveSessao()) return null
   try {
-    const dados = await requisitar<{ ok: true; autenticado: boolean }>('/api/admin/sessao')
-    return dados.autenticado
+    const dados = await requisitar<{ ok: true; autenticado: boolean; usuario: UsuarioSessao | null }>(
+      '/api/admin/sessao',
+    )
+    return dados.autenticado ? dados.usuario : null
   } catch {
-    return false
+    return null
   }
+}
+
+/** Troca a PRÓPRIA senha. */
+export async function trocarMinhaSenha(senhaAtual: string, senhaNova: string): Promise<void> {
+  await requisitar('/api/admin/senha', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ senha_atual: senhaAtual, senha_nova: senhaNova }),
+  })
+}
+
+// ---- Gestão de usuários (só admin principal) ----
+
+export async function listarUsuarios(): Promise<Usuario[]> {
+  const dados = await requisitar<{ ok: true; usuarios: Usuario[] }>('/api/usuarios')
+  return dados.usuarios
+}
+
+export async function criarUsuario(dados: {
+  nome: string
+  login: string
+  senha: string
+  papel: Papel
+}): Promise<Usuario> {
+  const resp = await requisitar<{ ok: true; usuario: Usuario }>('/api/usuarios', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(dados),
+  })
+  return resp.usuario
+}
+
+export async function editarUsuario(
+  id: string,
+  campos: { nome?: string; login?: string; papel?: Papel; status?: 'ativo' | 'inativo' },
+): Promise<Usuario> {
+  const resp = await requisitar<{ ok: true; usuario: Usuario }>(`/api/usuarios/${id}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(campos),
+  })
+  return resp.usuario
+}
+
+export async function resetarSenhaUsuario(id: string, senhaNova: string): Promise<void> {
+  await requisitar(`/api/usuarios/${id}/senha`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ senha_nova: senhaNova }),
+  })
+}
+
+export async function excluirUsuario(id: string): Promise<void> {
+  await requisitar(`/api/usuarios/${id}`, { method: 'DELETE' })
+}
+
+/** Liga/desliga a entrada de emergência (senha mestre). Só admin principal. */
+export async function alternarLoginMestre(ativo: boolean): Promise<void> {
+  await requisitar('/api/usuarios/login-mestre', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ativo }),
+  })
+}
+
+// ---------- Lembretes (agenda pessoal, privada por usuário) ----------
+
+export interface Lembrete {
+  id: string
+  texto: string
+  /** false = data única | true = repete todo mês */
+  repete_mensal: boolean
+  /** AAAA-MM-DD (data única) — null quando é mensal ou sem prazo */
+  data: string | null
+  /** 1..31, dia do vencimento (quando é mensal) */
+  dia_mes: number | null
+  /** avisar N dias antes (0 = no dia). Usado a partir da Fatia 2. */
+  dias_antes: number
+  concluido: boolean
+  concluido_em: string | null
+  /** mensal: 'AAAA-MM' do último mês marcado como pago */
+  pago_referencia: string | null
+  /** só dígitos — fornecedor vinculado (Fatia 3). null = lembrete solto. */
+  fornecedor_cnpj: string | null
+  /** derivado (Fatia 3): a nota desse fornecedor que já chegou neste mês. */
+  nota_do_mes: LembreteNotaDoMes | null
+  /** derivado: já resolvido (feito, ou pago no mês corrente) */
+  resolvido: boolean
+  /** derivado: já entrou na janela de aviso (chegando ou vencido) */
+  chegando: boolean
+  criado_em: string
+  atualizado_em: string
+}
+
+/** A nota do fornecedor vinculado que entrou no sistema neste mês — só aviso:
+ *  nota chegou NÃO quer dizer que foi paga, então nada se resolve sozinho. */
+export interface LembreteNotaDoMes {
+  id: string
+  numero: string | null
+  emitente_nome: string | null
+  /** centavos */
+  valor: number | null
+  criada_em: string
+}
+
+/** Campos que a tela envia pra criar/editar um lembrete. */
+export interface DadosLembrete {
+  texto: string
+  repete_mensal: boolean
+  data?: string | null
+  dia_mes?: number | null
+  dias_antes?: number
+  /** CNPJ do fornecedor a vincular; null/'' desvincula. */
+  fornecedor_cnpj?: string | null
+}
+
+export async function listarLembretes(): Promise<Lembrete[]> {
+  const dados = await requisitar<{ ok: true; lembretes: Lembrete[] }>('/api/lembretes')
+  return dados.lembretes
+}
+
+/** Quantos lembretes meus estão chegando/vencidos (badge no menu). */
+export async function contadorLembretes(): Promise<number> {
+  const dados = await requisitar<{ ok: true; chegando: number }>('/api/lembretes/contador')
+  return dados.chegando
+}
+
+export async function criarLembrete(dados: DadosLembrete): Promise<string> {
+  const resposta = await requisitar<{ ok: true; id: string }>('/api/lembretes', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(dados),
+  })
+  return resposta.id
+}
+
+export async function editarLembrete(id: string, dados: DadosLembrete): Promise<void> {
+  await requisitar(`/api/lembretes/${id}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(dados),
+  })
+}
+
+export async function concluirLembrete(id: string): Promise<void> {
+  await requisitar(`/api/lembretes/${id}/concluir`, { method: 'POST' })
+}
+
+export async function reabrirLembrete(id: string): Promise<void> {
+  await requisitar(`/api/lembretes/${id}/reabrir`, { method: 'POST' })
+}
+
+export async function excluirLembrete(id: string): Promise<void> {
+  await requisitar(`/api/lembretes/${id}`, { method: 'DELETE' })
 }
