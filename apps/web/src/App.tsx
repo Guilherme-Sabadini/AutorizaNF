@@ -16,12 +16,16 @@ const ListaNotas = lazy(() => import('./pages/ListaNotas'))
 const NovaNota = lazy(() => import('./pages/NovaNota'))
 const ImportarLote = lazy(() => import('./pages/ImportarLote'))
 const DetalheNota = lazy(() => import('./pages/DetalheNota'))
-const FilaPagar = lazy(() => import('./pages/FilaPagar'))
+const Autorizados = lazy(() => import('./pages/Autorizados'))
 const ContasRecorrentes = lazy(() => import('./pages/ContasRecorrentes'))
 const Lembretes = lazy(() => import('./pages/Lembretes'))
 const Fornecedores = lazy(() => import('./pages/Fornecedores'))
 const FornecedorDetalhe = lazy(() => import('./pages/FornecedorDetalhe'))
 const DesempenhoGestores = lazy(() => import('./pages/DesempenhoGestores'))
+const Custo = lazy(() => import('./pages/Custo'))
+const Veiculos = lazy(() => import('./pages/Veiculos'))
+const VeiculoDetalhe = lazy(() => import('./pages/VeiculoDetalhe'))
+const ItensCanonicos = lazy(() => import('./pages/ItensCanonicos'))
 const Configuracoes = lazy(() => import('./pages/Configuracoes'))
 const Avisos = lazy(() => import('./pages/Avisos'))
 const LoteDetalhe = lazy(() => import('./pages/LoteDetalhe'))
@@ -60,12 +64,16 @@ export default function App() {
             <Route path="/estoque" element={<AreaEstoque />} />
             <Route element={<Layout />}>
               <Route path="/" element={<ListaNotas />} />
-              <Route path="/a-pagar" element={<FilaPagar />} />
+              <Route path="/autorizados" element={<Autorizados />} />
               <Route path="/contas" element={<ContasRecorrentes />} />
               <Route path="/lembretes" element={<Lembretes />} />
               <Route path="/fornecedores" element={<Fornecedores />} />
               <Route path="/fornecedores/:id" element={<FornecedorDetalhe />} />
               <Route path="/desempenho" element={<DesempenhoGestores />} />
+              <Route path="/custo" element={<Custo />} />
+              <Route path="/veiculos" element={<Veiculos />} />
+              <Route path="/veiculos/:id" element={<VeiculoDetalhe />} />
+              <Route path="/itens-canonicos" element={<ItensCanonicos />} />
               <Route path="/notas/:id" element={<DetalheNota />} />
               <Route path="/avisos" element={<Avisos />} />
               <Route path="/lotes/:id" element={<LoteDetalhe />} />

@@ -17,6 +17,9 @@ export interface Regra {
   ativa: number;
   prioridade: number;
   quando_cnpj: string | null;
+  /** Etapa 6 (0045): palavra-chave que precisa aparecer na DESCRIÇÃO da nota
+   *  (itens/serviços + info complementar). Comparação sem acento/caixa. */
+  quando_descricao: string | null;
   quando_categoria: string | null;
   quando_valor_min: number | null;
   quando_valor_max: number | null;
@@ -36,12 +39,27 @@ export interface NotaParaRegra {
   categoria: string | null;
   /** Valor em centavos (ou null) */
   valor: number | null;
+  /** Texto da descrição da nota (itens/serviços + info complementar), pro
+   *  matching por palavra-chave (Etapa 6). Ausente/vazio nunca casa. */
+  descricao?: string | null;
+}
+
+/** Normaliza texto pra busca: MAIÚSCULO, sem acento, espaços colapsados —
+ *  "Rastreador" = "rastreador" = "RASTREADOR" = "rastreadór". */
+export function normalizarTextoBusca(texto: string): string {
+  return texto
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .toUpperCase()
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 /** true quando a regra tem ao menos uma condição preenchida. */
 export function regraTemCondicao(regra: Regra): boolean {
   return (
     regra.quando_cnpj !== null ||
+    regra.quando_descricao !== null ||
     regra.quando_categoria !== null ||
     regra.quando_valor_min !== null ||
     regra.quando_valor_max !== null ||
@@ -55,6 +73,11 @@ export function regraCasa(regra: Regra, nota: NotaParaRegra): boolean {
 
   if (regra.quando_cnpj !== null) {
     if (!nota.cnpj14 || nota.cnpj14 !== regra.quando_cnpj) return false;
+  }
+  if (regra.quando_descricao !== null) {
+    const alvo = normalizarTextoBusca(regra.quando_descricao);
+    const texto = nota.descricao ? normalizarTextoBusca(nota.descricao) : '';
+    if (!alvo || !texto.includes(alvo)) return false;
   }
   if (regra.quando_categoria !== null) {
     if (!nota.categoria) return false;

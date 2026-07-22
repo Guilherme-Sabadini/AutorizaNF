@@ -635,11 +635,64 @@ fornecedoresRouter.put('/:id', async (c) => {
     ),
   ]);
 
+  // Pedido do Guilherme (20/07/2026): ao DEFINIR/TROCAR o aprovador padrão do
+  // fornecedor, as notas dele que ainda estão 'recebida' (nem enviadas ao
+  // aprovador) passam pro novo padrão AUTOMATICAMENTE. Só 'recebida' — nota já
+  // enviada/decidida fica como está. Roda depois do UPDATE do fornecedor.
+  let notasAtualizadas = 0;
+  const mudouDestino = 'destinatario_id' in depois || 'rota_estoque' in depois;
+  if (mudouDestino) {
+    const paraEstoque = depois.rota_estoque === 1;
+    const novoGestor = paraEstoque ? null : ((depois.destinatario_id as string | null) ?? null);
+    const dispensada =
+      ('placa_dispensada' in depois ? depois.placa_dispensada : atual.placa_dispensada) === 1 ? 1 : 0;
+    const agora2 = new Date().toISOString();
+    if (paraEstoque) {
+      const r = await c.env.DB.prepare(
+        `UPDATE notas SET rota_estoque = 1, gestor_id = NULL, placa_ausente = 0, atualizada_em = ?
+         WHERE emitente_cnpj = ? AND status = 'recebida' AND rota_estoque = 0`
+      ).bind(agora2, atual.cnpj).run();
+      notasAtualizadas = r.meta.changes ?? 0;
+    } else if (novoGestor) {
+      const g = await c.env.DB.prepare('SELECT tipo FROM gestores WHERE id = ?')
+        .bind(novoGestor)
+        .first<{ tipo: string }>();
+      const ehManutencao = g?.tipo === 'manutencao' ? 1 : 0;
+      const r = await c.env.DB.prepare(
+        `UPDATE notas
+           SET gestor_id = ?, rota_estoque = 0,
+               placa_ausente = CASE WHEN placa IS NULL AND ? = 1 AND ? = 0 THEN 1 ELSE 0 END,
+               atualizada_em = ?
+         WHERE emitente_cnpj = ? AND status = 'recebida'
+           AND (gestor_id IS NOT ? OR rota_estoque = 1)`
+      ).bind(novoGestor, ehManutencao, dispensada, agora2, atual.cnpj, novoGestor).run();
+      notasAtualizadas = r.meta.changes ?? 0;
+    }
+    if (notasAtualizadas > 0) {
+      await c.env.DB.prepare(
+        `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+         VALUES (?, NULL, 'notas_reatribuidas_padrao', ?, ?, ?, ?)`
+      ).bind(
+        crypto.randomUUID(),
+        JSON.stringify({
+          fornecedor_id: id,
+          cnpj: atual.cnpj,
+          para: paraEstoque ? 'estoque' : novoGestor,
+          quantidade: notasAtualizadas,
+        }),
+        c.req.header('cf-connecting-ip') ?? null,
+        c.req.header('user-agent') ?? null,
+        agora2
+      ).run();
+    }
+  }
+
   const salvo = await buscarFornecedorCompleto(c.env.DB, id);
   const scores = await scoresPorCnpj(c.env.DB);
   const cnpj14 = limparCnpj(atual.cnpj);
   return c.json({
     ok: true,
+    notas_atualizadas: notasAtualizadas,
     fornecedor: { ...salvo, score: cnpj14 ? scores.get(cnpj14) ?? null : null },
   });
 });

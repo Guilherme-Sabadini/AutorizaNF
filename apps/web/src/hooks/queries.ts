@@ -5,6 +5,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   adicionarComentario,
+  adicionarNotaAoLink,
+  adicionarNotasAoLinkLote,
   atualizarPlacaNota,
   autorizarNotaAdmin,
   enviarAnexoNota,
@@ -36,6 +38,30 @@ import {
   marcarEnviadaFinanceiro,
   obterConfiguracoes,
   obterNota,
+  custoDaNota,
+  painelCusto,
+  custoVeiculos,
+  fichaVeiculo,
+  listarVeiculos,
+  criarVeiculo,
+  editarVeiculo,
+  ativarVeiculo,
+  excluirVeiculo,
+  serieCusto,
+  rankingCusto,
+  compararFornecedoresCusto,
+  custoModelos,
+  trocasPrecipitadas,
+  produtoDoCusto,
+  listarCategoriasPeca,
+  criarCategoriaPeca,
+  editarCategoriaPeca,
+  excluirCategoriaPeca,
+  itensComCategoria,
+  confirmarCategoriaItem,
+  type PeriodoVeiculo,
+  type DadosVeiculo,
+  type DadosCategoriaPeca,
   resolverAviso,
   salvarConfiguracoes,
   listarLembretes,
@@ -49,6 +75,7 @@ import {
   type CamposEditaveisNota,
   type Configuracoes,
   type DadosLembrete,
+  type FiltrosAutorizacoes,
   type FiltrosNotas,
   type ItemFilaPagar,
   type ModoEnvioLote,
@@ -67,10 +94,28 @@ export const chaves = {
   notas: (filtros: FiltrosNotas) => ['notas', filtros] as const,
   notasTodas: ['notas'] as const,
   nota: (id: string) => ['nota', id] as const,
+  custoNota: (id: string) => ['nota', id, 'custo'] as const,
+  custoPainel: ['custo-painel'] as const,
+  custoVeiculos: (dias: PeriodoVeiculo) => ['custo-veiculos', dias] as const,
+  // Módulo Custo (Etapa 8) — tudo abaixo do prefixo ['custo'] pra invalidar junto
+  custoSerie: (meses: number) => ['custo', 'serie', meses] as const,
+  custoRanking: () => ['custo', 'ranking'] as const,
+  custoComparar: (a?: string, b?: string) => ['custo', 'comparar', a ?? '', b ?? ''] as const,
+  custoModelos: (dias: PeriodoVeiculo) => ['custo', 'modelos', dias] as const,
+  custoProduto: (chave: string) => ['custo', 'produto', chave] as const,
+  custoTrocas: (dias: PeriodoVeiculo) => ['custo', 'trocas', dias] as const,
+  categoriasPeca: () => ['custo', 'categorias-peca'] as const,
+  itensCategoria: () => ['custo', 'itens-categoria'] as const,
+  veiculos: (params: { busca: string; ativo?: '1' | '0'; pagina: number; por_pagina?: number }) =>
+    ['veiculos', params] as const,
+  veiculosTodos: ['veiculos'] as const,
+  fichaVeiculo: (id: string, dias: PeriodoVeiculo) => ['veiculo', id, 'ficha', dias] as const,
   filaPagar: ['fila-pagar'] as const,
+  autorizacoes: (filtros: FiltrosAutorizacoes) => ['autorizacoes', filtros] as const,
   gestores: ['gestores'] as const,
   sla: (dias: PeriodoSla) => ['sla', dias] as const,
-  avisos: (arquivados: boolean, pagina: number) => ['avisos', arquivados, pagina] as const,
+  avisos: (arquivados: boolean, pagina: number, porPagina = 50) =>
+    ['avisos', arquivados, pagina, porPagina] as const,
   avisosTodos: ['avisos'] as const,
   avisosContador: ['avisos', 'contador'] as const,
   fornecedores: (params: ParamsFornecedores) => ['fornecedores', params] as const,
@@ -97,8 +142,210 @@ export function useNota(id: string | undefined) {
   })
 }
 
+/** "O Olho" do custo de uma nota (tríade: preço justo, custo futuro, contestação). */
+export function useCustoNota(id: string | undefined) {
+  return useQuery({
+    queryKey: chaves.custoNota(id ?? ''),
+    queryFn: () => custoDaNota(id as string),
+    enabled: Boolean(id),
+    staleTime: 5 * 60 * 1000,
+  })
+}
+
 export function useFilaPagar() {
   return useQuery({ queryKey: chaves.filaPagar, queryFn: listarFilaPagar })
+}
+
+/** A área "Custo": onde dá pra economizar + o que mudou de preço. */
+export function usePainelCusto() {
+  return useQuery({
+    queryKey: chaves.custoPainel,
+    queryFn: painelCusto,
+    staleTime: 5 * 60 * 1000,
+  })
+}
+
+/** Custo por veículo (placa). `ativo` só busca quando a lente está aberta. */
+export function useCustoVeiculos(dias: PeriodoVeiculo, ativo: boolean) {
+  return useQuery({
+    queryKey: chaves.custoVeiculos(dias),
+    queryFn: () => custoVeiculos(dias),
+    enabled: ativo,
+    staleTime: 5 * 60 * 1000,
+  })
+}
+
+// ---- Módulo Custo (Etapa 8) ----
+// Tudo aqui é análise pesada no servidor: cache de 5 minutos, igual ao
+// useCustoVeiculos. As lentes que só abrem no clique usam `ativo`.
+
+/** Gasto mês a mês (linha do tempo) + tendência. */
+export function useSerieCusto(meses = 12) {
+  return useQuery({
+    queryKey: chaves.custoSerie(meses),
+    queryFn: () => serieCusto(meses),
+    staleTime: 5 * 60 * 1000,
+  })
+}
+
+/** Ranking de fornecedores por sobrepreço. */
+export function useRankingCusto(ativo = true) {
+  return useQuery({
+    queryKey: chaves.custoRanking(),
+    queryFn: rankingCusto,
+    enabled: ativo,
+    staleTime: 5 * 60 * 1000,
+  })
+}
+
+/** Compara dois fornecedores item a item (sem a e b, só traz a lista pra escolher). */
+export function useCompararFornecedoresCusto(a?: string, b?: string, ativo = true) {
+  return useQuery({
+    queryKey: chaves.custoComparar(a, b),
+    queryFn: () => compararFornecedoresCusto(a, b),
+    enabled: ativo,
+    staleTime: 5 * 60 * 1000,
+  })
+}
+
+/** Custo por modelo de veículo no período. */
+export function useCustoModelos(dias: PeriodoVeiculo, ativo = true) {
+  return useQuery({
+    queryKey: chaves.custoModelos(dias),
+    queryFn: () => custoModelos(dias),
+    enabled: ativo,
+    staleTime: 5 * 60 * 1000,
+  })
+}
+
+/** Peça essencial comprada de novo pra mesma placa antes da hora (Etapa 9). */
+export function useTrocasPrecipitadas(dias: PeriodoVeiculo, ativo = true) {
+  return useQuery({
+    queryKey: chaves.custoTrocas(dias),
+    queryFn: () => trocasPrecipitadas(dias),
+    enabled: ativo,
+    staleTime: 5 * 60 * 1000,
+  })
+}
+
+/** Ficha de um produto (histórico de compras e preços). Com `null` não busca. */
+export function useProdutoCusto(chave: string | null) {
+  return useQuery({
+    queryKey: chaves.custoProduto(chave ?? ''),
+    queryFn: () => produtoDoCusto(chave as string),
+    enabled: Boolean(chave),
+    staleTime: 5 * 60 * 1000,
+  })
+}
+
+/** Categorias de peça (o dicionário que ensina o sistema a agrupar). */
+export function useCategoriasPeca() {
+  return useQuery({
+    queryKey: chaves.categoriasPeca(),
+    queryFn: listarCategoriasPeca,
+    staleTime: 5 * 60 * 1000,
+  })
+}
+
+/** Itens do catálogo com a categoria que caiu neles (pra confirmar na mão). */
+export function useItensCategoria(ativo = true) {
+  return useQuery({
+    queryKey: chaves.itensCategoria(),
+    queryFn: itensComCategoria,
+    enabled: ativo,
+    staleTime: 5 * 60 * 1000,
+  })
+}
+
+// Mexer no dicionário de categorias muda todas as análises de custo —
+// por isso invalida o prefixo ['custo'] inteiro além da lista de categorias.
+function useMutacaoCategoriaPeca<T>(fn: (arg: T) => Promise<unknown>, tambemItens = false) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: fn,
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: chaves.categoriasPeca() })
+      qc.invalidateQueries({ queryKey: ['custo'] })
+      if (tambemItens) qc.invalidateQueries({ queryKey: chaves.itensCategoria() })
+    },
+  })
+}
+
+export function useCriarCategoriaPeca() {
+  return useMutacaoCategoriaPeca((dados: DadosCategoriaPeca) => criarCategoriaPeca(dados))
+}
+
+export function useEditarCategoriaPeca() {
+  return useMutacaoCategoriaPeca(({ id, dados }: { id: string; dados: DadosCategoriaPeca }) =>
+    editarCategoriaPeca(id, dados),
+  )
+}
+
+export function useExcluirCategoriaPeca() {
+  return useMutacaoCategoriaPeca((id: string) => excluirCategoriaPeca(id), true)
+}
+
+/** Admin confirma (ou corrige) a categoria de um item do catálogo. */
+export function useConfirmarCategoriaItem() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, categoria }: { id: string; categoria: string | null }) =>
+      confirmarCategoriaItem(id, categoria),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['custo'] })
+    },
+  })
+}
+
+// ---- Cadastro de veículos (frota) ----
+
+export function useVeiculos(params: {
+  busca: string
+  ativo?: '1' | '0'
+  pagina: number
+  por_pagina?: number
+}) {
+  return useQuery({
+    queryKey: chaves.veiculos(params),
+    queryFn: () => listarVeiculos({ ...params, por_pagina: params.por_pagina ?? 30 }),
+    placeholderData: (anterior) => anterior,
+  })
+}
+
+/** Ficha de um veículo (identidade + custo no período + notas). */
+export function useFichaVeiculo(id: string, dias: PeriodoVeiculo) {
+  return useQuery({
+    queryKey: chaves.fichaVeiculo(id, dias),
+    queryFn: () => fichaVeiculo(id, dias),
+    placeholderData: (anterior) => anterior,
+    staleTime: 5 * 60 * 1000,
+  })
+}
+
+/** Depois de mexer na frota, revalida a lista, a ficha aberta E o custo. */
+function useMutacaoVeiculo<T>(fn: (arg: T) => Promise<unknown>) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: fn,
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: chaves.veiculosTodos })
+      qc.invalidateQueries({ queryKey: ['veiculo'] })
+      qc.invalidateQueries({ queryKey: ['custo-veiculos'] })
+    },
+  })
+}
+
+export function useCriarVeiculo() {
+  return useMutacaoVeiculo((dados: DadosVeiculo) => criarVeiculo(dados))
+}
+export function useEditarVeiculo() {
+  return useMutacaoVeiculo(({ id, dados }: { id: string; dados: DadosVeiculo }) => editarVeiculo(id, dados))
+}
+export function useAtivarVeiculo() {
+  return useMutacaoVeiculo(({ id, ativo }: { id: string; ativo: boolean }) => ativarVeiculo(id, ativo))
+}
+export function useExcluirVeiculo() {
+  return useMutacaoVeiculo((id: string) => excluirVeiculo(id))
 }
 
 export function useGestores() {
@@ -124,7 +371,7 @@ export function useContadorAvisos() {
 
 export function useAvisos(arquivados: boolean, pagina: number, porPagina = 50) {
   return useQuery({
-    queryKey: chaves.avisos(arquivados, pagina),
+    queryKey: chaves.avisos(arquivados, pagina, porPagina),
     queryFn: () => listarAvisos(arquivados, { pagina, por_pagina: porPagina }),
   })
 }
@@ -278,6 +525,20 @@ export function useReabrirNota() {
   })
 }
 
+// Adiciona a nota à página fixa (/p/) do aprovador, sem gerar link/WhatsApp.
+export function useAdicionarAoLink() {
+  const invalidar = useInvalidarAposStatus()
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, gestorId }: { id: string; gestorId?: string }) =>
+      adicionarNotaAoLink(id, gestorId),
+    onSuccess: (resultado) => {
+      qc.setQueryData(chaves.nota(resultado.nota.id), resultado.nota)
+      invalidar(resultado.nota.id)
+    },
+  })
+}
+
 // Descarte por fornecedor (0037): arquiva as pendentes do CNPJ + marca o
 // fornecedor. Some da fila principal — invalida listas/contadores.
 export function useDescartarFornecedor() {
@@ -355,15 +616,15 @@ export function useEnviarAnexo() {
   return useMutation({
     mutationFn: ({
       id,
-      arquivo,
+      arquivos,
       tipo,
       lerIa,
     }: {
       id: string
-      arquivo: File
+      arquivos: File[]
       tipo: 'os' | 'outro'
       lerIa?: boolean
-    }) => enviarAnexoNota(id, arquivo, tipo, lerIa),
+    }) => enviarAnexoNota(id, arquivos, tipo, lerIa),
     onSuccess: (nota) => qc.setQueryData(chaves.nota(nota.id), nota),
   })
 }
@@ -432,6 +693,18 @@ export function useEnviarLote() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: chaves.notasTodas })
       qc.invalidateQueries({ queryKey: chaves.filaPagar })
+    },
+  })
+}
+
+// Adiciona várias notas à página fixa do aprovador (sem WhatsApp).
+export function useAdicionarAoLinkLote() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ notaIds, gestorId }: { notaIds: string[]; gestorId?: string }) =>
+      adicionarNotasAoLinkLote(notaIds, gestorId),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: chaves.notasTodas })
     },
   })
 }

@@ -8,7 +8,9 @@ import { normalizarCnpj, normalizarCnpjValido } from '../lib/cnpj';
 import { acharNomeParecido, criarAviso, type ComparacaoCampo } from '../lib/avisos';
 import { anexarPaginaCodigos } from '../lib/estoque-pdf';
 import { proximoVencimento } from '../lib/recorrencia';
-import { extrairPlacaDeTextos, normalizarPlaca, normalizarPlacas } from '../lib/placa';
+import { extrairPlacaDeTextos, escolherPlacaComFrota, normalizarPlaca, normalizarPlacas } from '../lib/placa';
+import { carregarFrota, placaForaDaFrota } from '../lib/frota';
+import { atribuirCanonicosDeNotas } from '../lib/canonico';
 import { gerarResumoNota } from '../lib/ia-resumo';
 import { gerarResumoOs } from '../lib/ia-os';
 import { montarDanfeNFe } from '../lib/danfe-dados';
@@ -16,6 +18,21 @@ import { gerarPdfDanfe } from '../lib/danfe-pdf';
 import { PDFDocument } from 'pdf-lib';
 import { extrairNfseTextoComIa, arrayBufferParaBase64 } from '../lib/ia-extracao';
 import { buscarRecusaSemelhante } from '../lib/alertas';
+import {
+  avaliarItemNaEntrada,
+  precoUnitarioCentavos,
+  compararProdutosEntreFornecedores,
+  mudancasDePreco,
+  custoPorVeiculo,
+  medianaCentavos,
+  limparNomeProduto,
+  unidadeCanonica,
+  type AchadoCusto,
+  type ItemHistorico,
+  type NotaVeiculo,
+  type ItemVeiculo,
+} from '../lib/custo';
+import { SQL_ITENS_HISTORICO, derivarItens } from '../lib/custo-consulta';
 import { calcularSla, type EntradaDecidida, type EntradaPendente } from '../lib/sla';
 import {
   gerarToken,
@@ -30,6 +47,7 @@ import { resolverDelegacaoVigente, hojeYmd } from '../lib/delegacao';
 import { escolherRegra, podeAutoAprovar, type Regra } from '../lib/regras';
 import { lerConfiguracoes } from '../lib/configuracoes';
 import { lerPaginacao, respostaPaginacao, paginacaoTudoNumaPagina } from '../lib/paginacao';
+import { coletarArquivos, primeiroTexto, salvarAnexos } from '../lib/anexos';
 
 type Bindings = {
   DB: D1Database;
@@ -93,6 +111,8 @@ type LinhaNota = {
   status: string;
   motivo_recusa: string | null;
   ressalva: string | null;
+  /** Quem decidiu (0042): 'gestor'|'pagina_aprovador'|'admin'|'auto'|'estoque'; null = sem decisão */
+  decisao_origem: string | null;
   respondida_em: string | null;
   recorrente: number;
   recorrencia: string | null;
@@ -107,6 +127,8 @@ type LinhaNota = {
   placa_ausente: number;
   // Etapa 5: flag "pede código de estoque" + códigos digitados na aprovação
   estoque: number;
+  // 0036: rota de estoque (nota vai pra fila compartilhada do estoque, sem gestor)
+  rota_estoque: number;
   codigos_itens: string | null;
   /** JSON [{descricao, valor}] dos itens (XML) — Etapa B/migration 0006 */
   itens_json: string | null;
@@ -157,12 +179,12 @@ function lerTags(tagsJson: string | null): string[] {
 
 /** Regras ativas (Fase 4), na ordem de avaliação. Nunca lança — se a tabela
  *  ainda não existir (migration pendente) devolve [] e o fluxo segue sem regra. */
-async function carregarRegrasAtivas(db: D1Database): Promise<Regra[]> {
+export async function carregarRegrasAtivas(db: D1Database): Promise<Regra[]> {
   try {
     const { results } = await db
       .prepare(
         `SELECT id, nome, ativa, prioridade,
-                quando_cnpj, quando_categoria, quando_valor_min, quando_valor_max, quando_valor_exato,
+                quando_cnpj, quando_descricao, quando_categoria, quando_valor_min, quando_valor_max, quando_valor_exato,
                 entao_gestor_id, entao_categoria, entao_vencimento_dias, entao_estoque,
                 entao_auto_aprovar, entao_auto_teto
          FROM regras WHERE ativa = 1`
@@ -245,6 +267,11 @@ function paraResumo(nota: LinhaNota) {
     placa: nota.placa,
     placa_ausente: nota.placa_ausente === 1,
     estoque: nota.estoque === 1,
+    // 0036: nota roteada pra fila do Estoque (destino = Estoque, sem gestor)
+    rota_estoque: nota.rota_estoque === 1,
+    // Etapa 2 (0042): quem decidiu (badge ciano pro 'admin') + ressalva na lista
+    decisao_origem: nota.decisao_origem ?? null,
+    com_ressalva: nota.ressalva != null,
   };
 }
 
@@ -269,7 +296,9 @@ async function montarNotaDetalhe(db: D1Database, id: string) {
     await db.batch([
       db
         .prepare(
-          `SELECT n.*, g.nome AS gestor_nome
+          `SELECT n.*, g.nome AS gestor_nome,
+                  (SELECT COUNT(*) FROM veiculos) AS frota_total,
+                  (SELECT COUNT(*) FROM veiculos v WHERE v.placa = n.placa) AS placa_na_frota
            FROM notas n
            LEFT JOIN gestores g ON g.id = n.gestor_id
            WHERE n.id = ?`
@@ -319,6 +348,16 @@ async function montarNotaDetalhe(db: D1Database, id: string) {
 
   const nota = (notaRes.results[0] as LinhaNota | undefined) ?? null;
   if (!nota) return null;
+
+  // "Placa fora da frota" (calculado, sem coluna nova): a nota tem placa mas ela
+  // NÃO está no cadastro de veículos — aviso discreto pro admin conferir (pode
+  // ser digitação errada na nota, ou caminhão novo ainda fora do cadastro). Só
+  // quando existe frota cadastrada (senão nunca avisa).
+  const linhaFrota = notaRes.results[0] as { frota_total?: number; placa_na_frota?: number };
+  const placaForaFrota =
+    !!nota.placa &&
+    Number(linhaFrota.frota_total ?? 0) > 0 &&
+    Number(linhaFrota.placa_na_frota ?? 0) === 0;
 
   const eventos = eventosRes.results as {
     id: string;
@@ -399,6 +438,9 @@ async function montarNotaDetalhe(db: D1Database, id: string) {
     anexos,
     tags: lerTags(nota.tags),
     placas: lerPlacas(nota.placas, nota.placa),
+    // Aviso "confira": placa achada mas fora da frota cadastrada (nunca cadastra
+    // sozinho — placa fora da frota não é nossa).
+    placa_fora_frota: placaForaFrota,
     ...paraResumo(nota),
     // Valor bruto (só quando há retenção) — conferência do admin. O gestor NÃO
     // recebe isto; a fila pública só expõe o `valor` (líquido).
@@ -422,6 +464,8 @@ async function montarNotaDetalhe(db: D1Database, id: string) {
     placa_origem: nota.placa_origem,
     // Etapa 5: flag de estoque + códigos preenchidos pelo gestor (JSON parseado)
     estoque: nota.estoque === 1,
+    // 0036: rota de estoque (nota vai pra fila compartilhada do estoque)
+    rota_estoque: nota.rota_estoque === 1,
     // Descarte (0037): true = arquivada (fornecedor filtrado) — mostra "recuperar"
     descartada: nota.descartada === 1,
     codigos_itens: parseDetalhes(nota.codigos_itens),
@@ -673,7 +717,7 @@ export type ContextoEnriquecimento = {
  * a chave gravada, ou null quando o XML não é NF-e (ex.: CT-e — DACTE fica
  * pra depois). Nunca lança pro chamador tratar em background sem quebrar nada.
  */
-async function gerarEGuardarDanfe(
+export async function gerarEGuardarDanfe(
   env: Bindings,
   notaId: string,
   xmlTexto: string
@@ -1044,16 +1088,20 @@ notasRouter.post('/analisar', async (c) => {
   // 'texto' = PDF com camada de texto, 'ocr_ia' = PDF escaneado lido por IA.
   let origem: 'xml' | 'texto' | 'ocr_ia' = 'xml';
 
+  // Frota cadastrada: a placa achada no texto prefere a que está na frota, e o
+  // preview avisa quando a placa não é da frota (confira).
+  const frota = await carregarFrota(c.env.DB);
+
   if (ehXml(arquivo)) {
     const textoXml = await arquivo.text();
     const resultado = parseDocumentoFiscal(textoXml);
     if (resultado.ok) {
       dados = resultado.dados;
       avisos = [...resultado.avisos];
-      placa = extrairPlacaDeTextos([
-        ...resultado.dados.itens_descricoes,
-        resultado.dados.info_complementar,
-      ]);
+      placa = escolherPlacaComFrota(
+        [...resultado.dados.itens_descricoes, resultado.dados.info_complementar],
+        frota,
+      );
     } else if (c.env.ANTHROPIC_API_KEY) {
       // Não é NF-e/CT-e (estrutura infNFe/infCte não reconhecida) — tenta
       // como NFS-e: cada prefeitura tem um schema de XML diferente, então em
@@ -1192,10 +1240,23 @@ notasRouter.post('/analisar', async (c) => {
   // Motor de regras (Fase 4): a primeira regra ativa que casa vira SUGESTÃO no
   // preview — aprovador da regra vence fornecedor/UF; categoria da regra vence
   // a padrão do fornecedor; vencimento: documento > regra > prazo do fornecedor.
+  // Etapa 6: a descrição da nota (itens + info complementar + natureza) entra
+  // no motor pra regra por palavra-chave. PDF/NFS-e sem itens = só a natureza.
+  const dDesc = dados as {
+    itens_descricoes?: string[];
+    info_complementar?: string | null;
+    natureza_operacao?: string | null;
+  };
+  const descricaoParaRegra = [
+    ...(dDesc.itens_descricoes ?? []),
+    dDesc.info_complementar ?? '',
+    dDesc.natureza_operacao ?? '',
+  ].join(' ');
   const regraCasada = escolherRegra(await carregarRegrasAtivas(c.env.DB), {
     cnpj14: normalizarCnpj(dados.emitente_cnpj),
     categoria: categoriaSugerida,
     valor: dados.valor,
+    descricao: descricaoParaRegra,
   });
   let regraAplicada: { id: string; nome: string; auto_aprovavel: boolean } | null = null;
   if (regraCasada) {
@@ -1251,6 +1312,8 @@ notasRouter.post('/analisar', async (c) => {
     gestor_sugerido_id: gestorSugeridoId,
     origem_sugestao: origemSugestao,
     placa,
+    // Placa achada mas fora da frota cadastrada → o preview mostra "confira".
+    placa_fora_frota: placaForaDaFrota(placa, frota),
     origem,
     alerta_recusa: alertaRecusa,
     categoria_sugerida: categoriaSugerida,
@@ -1633,6 +1696,8 @@ notasRouter.post('/', async (c) => {
     cnpj14: normalizarCnpj(emitenteCnpj),
     categoria,
     valor,
+    // Etapa 6: regra por palavra-chave lê a descrição (itens + info compl.)
+    descricao: [...itensDescricoes, infoComplementar ?? ''].join(' '),
   });
   const acoesRegra: string[] = [];
   let estoquePorRegra = 0;
@@ -1654,10 +1719,12 @@ notasRouter.post('/', async (c) => {
     }
   }
 
-  // --- placa (Etapa A3): regex sobre itens + infCpl do XML ou texto do PDF;
-  // pra NFS-e, a sugestão da IA (vinda da análise, validada de novo aqui)
-  // cobre grafias que a regex não pega ---
-  let placa = extrairPlacaDeTextos([...itensDescricoes, infoComplementar, textoDocumento]);
+  // --- placa (Etapa A3): regex sobre itens + infCpl do XML ou texto do PDF,
+  // PREFERINDO a que está na frota cadastrada (fonte da verdade); pra NFS-e, a
+  // sugestão da IA (vinda da análise, validada de novo aqui) cobre grafias que a
+  // regex não pega ---
+  const frotaCadastrada = await carregarFrota(c.env.DB);
+  let placa = escolherPlacaComFrota([...itensDescricoes, infoComplementar, textoDocumento], frotaCadastrada);
   let placaOrigem: 'regex' | 'ia' | null = placa ? 'regex' : null;
   if (!placa && placaCacheada) {
     // PDF (NF-e/CT-e): a análise em cache já resolveu a placa (inclusive a
@@ -1803,6 +1870,44 @@ notasRouter.post('/', async (c) => {
     )
     .run();
 
+  // --- nota_itens (fundação do "O Olho" — controle de custo por item) ---
+  // Só NF-e vinda de XML tem quantidade/preço unitário reais. Grava em tabela
+  // paralela (o itens_json segue intacto). Falha aqui NÃO derruba o cadastro —
+  // a nota já existe e a nota_itens pode ser reconstruída do snapshot depois.
+  if (tipo === 'nfe' && itens.length > 0) {
+    try {
+      const inserirItens = itens.map((it, idx) =>
+        c.env.DB.prepare(
+          `INSERT INTO nota_itens
+             (id, nota_id, emitente_cnpj, indice, codigo, ncm, descricao,
+              descricao_base, unidade, quantidade_e4, valor_unitario_e6,
+              valor_total, criada_em)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ).bind(
+          crypto.randomUUID(),
+          id,
+          emitenteCnpj,
+          idx,
+          it.codigo ?? null,
+          it.ncm ?? null,
+          it.descricao,
+          it.descricao_base ?? null,
+          it.unidade ?? null,
+          it.quantidade_e4 ?? null,
+          it.valor_unitario_e6 ?? null,
+          it.valor ?? null,
+          agora
+        )
+      );
+      await c.env.DB.batch(inserirItens);
+      // Etapa 7: atribui o item CANÔNICO (a mesma peça entre fornecedores) aos
+      // itens recém-gravados. Determinístico; nunca derruba o cadastro.
+      await atribuirCanonicosDeNotas(c.env.DB, [id]);
+    } catch (erro) {
+      console.error('nota_itens: falha ao gravar itens (nota já criada):', erro);
+    }
+  }
+
   // --- regra aplicada (Fase 4): auditoria + AUTO-aprovação com os freios ---
   let autoAprovada = false;
   if (regraNota) {
@@ -1844,6 +1949,7 @@ notasRouter.post('/', async (c) => {
       cnpj14: normalizarCnpj(emitenteCnpj),
       categoria: politica?.categoria_padrao ?? null,
       valor,
+      descricao: [...itensDescricoes, infoComplementar ?? ''].join(' '),
     });
     if (podeAutoAprovar(regraNota, valor) && boletoDentroDoTeto && regraCheck?.id === regraNota.id) {
       try {
@@ -1869,7 +1975,7 @@ notasRouter.post('/', async (c) => {
           // (batch é atômico contra falha, mas não aborta por changes=0).
           const [t] = await c.env.DB.batch([
             c.env.DB.prepare(
-              `UPDATE notas SET status = 'autorizada', atualizada_em = ? WHERE id = ? AND status = 'recebida'`
+              `UPDATE notas SET status = 'autorizada', decisao_origem = 'auto', atualizada_em = ? WHERE id = ? AND status = 'recebida'`
             ).bind(agoraAuto, id),
             c.env.DB.prepare(
               `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
@@ -2031,6 +2137,55 @@ function montarFiltrosNotas(req: { query(nome: string): string | undefined }): {
     parametros.push(termo, termo, termo);
   }
 
+  // ---- Filtros Detalhados (painel avançado da tela Notas) ----
+
+  // Categoria da nota (manutenção, aluguel, estoque, ...). Nome canônico em
+  // minúsculas, igual ao gravado; comparação NOCASE por garantia.
+  const categoria = req.query('categoria');
+  if (categoria) { condicoes.push('n.categoria = ? COLLATE NOCASE'); parametros.push(categoria); }
+
+  // Período por data de ENTRADA no sistema (criada_em, UTC — dia inclusivo).
+  const criadaDe = req.query('criada_de');
+  if (criadaDe) { condicoes.push('substr(n.criada_em, 1, 10) >= ?'); parametros.push(criadaDe); }
+  const criadaAte = req.query('criada_ate');
+  if (criadaAte) { condicoes.push('substr(n.criada_em, 1, 10) <= ?'); parametros.push(criadaAte); }
+
+  // Faixa de valor LÍQUIDO (n.valor está em centavos, inteiro).
+  const valorMin = req.query('valor_min');
+  if (valorMin && /^\d+$/.test(valorMin)) { condicoes.push('n.valor >= ?'); parametros.push(Number(valorMin)); }
+  const valorMax = req.query('valor_max');
+  if (valorMax && /^\d+$/.test(valorMax)) { condicoes.push('n.valor <= ?'); parametros.push(Number(valorMax)); }
+
+  // "Sem placa": nota de manutenção sem placa (o mesmo flag do badge ⚠).
+  if (req.query('sem_placa') === '1') { condicoes.push('n.placa_ausente = 1'); }
+
+  // Placa específica: casa tanto a coluna antiga (n.placa) quanto a lista
+  // canônica JSON (n.placas). Entrada normalizada (MAIÚSCULA, só letra/número).
+  const placa = req.query('placa');
+  if (placa) {
+    const canon = placa.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (canon) {
+      const termo = `%${canon}%`;
+      condicoes.push('(UPPER(n.placa) LIKE ? OR UPPER(n.placas) LIKE ?)');
+      parametros.push(termo, termo);
+    }
+  }
+
+  // Marcadores (sim/não) — cada um só entra quando pedido explicitamente.
+  if (req.query('com_ressalva') === '1') { condicoes.push('n.ressalva IS NOT NULL'); }
+  if (req.query('recorrente') === '1') { condicoes.push('n.recorrente = 1'); }
+  if (req.query('com_retencao') === '1') { condicoes.push('n.valor_bruto IS NOT NULL'); }
+  if (req.query('rota_estoque') === '1') { condicoes.push('n.rota_estoque = 1'); }
+  if (req.query('pede_codigo') === '1') { condicoes.push('n.estoque = 1'); }
+
+  // "Despesas Gerais": tudo que NÃO é de um caminhão específico da frota — nota
+  // sem placa OU com placa que não está no cadastro de veículos. (NOT EXISTS já
+  // cobre os dois: placa NULL nunca casa a subconsulta.) Roda sobre `notas n`
+  // só, sem depender do JOIN da lista — vale no COUNT e na lista.
+  if (req.query('despesas_gerais') === '1') {
+    condicoes.push('NOT EXISTS (SELECT 1 FROM veiculos v WHERE v.placa = n.placa)');
+  }
+
   return { condicoes, parametros };
 }
 
@@ -2051,11 +2206,17 @@ notasRouter.get('/', async (c) => {
   const sqlLista = `SELECT n.id, n.tipo, n.numero, n.serie, n.emitente_nome, n.emitente_cnpj,
             n.uf_emitente, n.valor, n.status, n.data_emissao, n.criada_em,
             n.gestor_id, g.nome AS gestor_nome, n.boleto_vencimento,
-            n.placa, n.placa_ausente, n.estoque,
-            COALESCE(f.placa_dispensada, 0) AS fornecedor_placa_dispensada
+            n.placa, n.placa_ausente, n.estoque, n.rota_estoque,
+            n.decisao_origem, n.ressalva,
+            COALESCE(f.placa_dispensada, 0) AS fornecedor_placa_dispensada,
+            COALESCE(f.rota_estoque, 0) AS fornecedor_rota_estoque,
+            CASE WHEN n.placa IS NOT NULL AND n.placa != '' AND vv.placa IS NULL
+                      AND EXISTS (SELECT 1 FROM veiculos)
+                 THEN 1 ELSE 0 END AS placa_fora_frota
      FROM notas n
      LEFT JOIN gestores g ON g.id = n.gestor_id
      LEFT JOIN fornecedores f ON f.cnpj = n.emitente_cnpj
+     LEFT JOIN veiculos vv ON vv.placa = n.placa
      ${where}
      ORDER BY n.criada_em DESC`;
 
@@ -2079,7 +2240,11 @@ notasRouter.get('/', async (c) => {
     stmtContadores,
   ]);
   const total = (totalRes.results[0] as { total: number } | undefined)?.total ?? 0;
-  const results = listaRes.results as (LinhaNota & { fornecedor_placa_dispensada: number })[];
+  const results = listaRes.results as (LinhaNota & {
+    fornecedor_placa_dispensada: number;
+    fornecedor_rota_estoque: number;
+    placa_fora_frota: number;
+  })[];
   const contadores =
     (contadoresRes.results[0] as
       | { aguardando_gestor: number; autorizadas: number; a_pagar: number }
@@ -2091,6 +2256,10 @@ notasRouter.get('/', async (c) => {
       ...paraResumo(n),
       // Item 3: pro admin ver "placa não obrigatória" no lugar de "⚠ sem placa"
       fornecedor_placa_dispensada: n.fornecedor_placa_dispensada === 1,
+      // Frente 1: destino = Estoque quando a nota OU o fornecedor roteia pro estoque
+      fornecedor_rota_estoque: n.fornecedor_rota_estoque === 1,
+      // Placa achada mas fora da frota cadastrada (badge "confira" na lista)
+      placa_fora_frota: n.placa_fora_frota === 1,
     })),
     contadores: contadores ?? { aguardando_gestor: 0, autorizadas: 0, a_pagar: 0 },
     paginacao: pag.paginado
@@ -2100,17 +2269,26 @@ notasRouter.get('/', async (c) => {
 });
 
 // GET /api/notas/lote-pdf — junta os PDF (DANFE/DANFSe) das notas filtradas num
-// PDF ÚNICO, uma nota após a outra, na MESMA ordem da lista (criada_em DESC).
-// Usa os MESMOS filtros da listagem (dia, fornecedor, filial, etc.). Só entram
-// notas que TÊM PDF (danfe_r2_key). Registrada ANTES de /:id pra ter prioridade.
+// PDF ÚNICO. Ordem padrão: a MESMA da lista (criada_em DESC). Com
+// ?ordenar=organizado: agrupa por DIA (emissão) > FORNECEDOR > FILIAL (só muda a
+// ORDEM em que as notas entram no arquivo — SEM página separadora). Usa os
+// MESMOS filtros da listagem. Só entram notas com PDF.
 notasRouter.get('/lote-pdf', async (c) => {
   const { condicoes, parametros } = montarFiltrosNotas(c.req);
   condicoes.push('n.danfe_r2_key IS NOT NULL');
   const where = `WHERE ${condicoes.join(' AND ')}`;
   const MAX = 80; // teto de segurança (memória do Worker); ajustável se precisar
 
+  // Opção (NÃO é padrão): organizar por dia > fornecedor > filial.
+  const organizado = c.req.query('ordenar') === 'organizado';
+  const ordem = organizado
+    ? `ORDER BY (substr(n.data_emissao, 1, 10) IS NULL), substr(n.data_emissao, 1, 10) ASC,
+               n.emitente_nome COLLATE NOCASE ASC, n.empresa_cnpj ASC, n.criada_em ASC`
+    : `ORDER BY n.criada_em DESC`;
+
   const { results } = await c.env.DB.prepare(
-    `SELECT n.id, n.danfe_r2_key FROM notas n ${where} ORDER BY n.criada_em DESC LIMIT ${MAX + 1}`
+    `SELECT n.id, n.danfe_r2_key
+     FROM notas n ${where} ${ordem} LIMIT ${MAX + 1}`
   )
     .bind(...parametros)
     .all<{ id: string; danfe_r2_key: string }>();
@@ -2128,7 +2306,9 @@ notasRouter.get('/lote-pdf', async (c) => {
   // Junta os PDF: carrega um por vez e copia as páginas pro documento de saída.
   const saida = await PDFDocument.create();
   let incluidas = 0;
+
   for (const n of results) {
+
     const obj = await c.env.STORAGE.get(n.danfe_r2_key);
     if (!obj) continue;
     try {
@@ -2145,7 +2325,8 @@ notasRouter.get('/lote-pdf', async (c) => {
   }
 
   const bytes = await saida.save();
-  const nomeArquivo = `notas-lote-${new Date().toISOString().slice(0, 10)}.pdf`;
+  const sufixo = organizado ? 'organizado' : new Date().toISOString().slice(0, 10);
+  const nomeArquivo = `notas-lote-${sufixo}.pdf`;
   return new Response(bytes, {
     headers: {
       'Content-Type': 'application/pdf',
@@ -2188,6 +2369,139 @@ notasRouter.get('/a-pagar', async (c) => {
   );
 
   return c.json({ ok: true, notas: results, total_centavos: totalCentavos });
+});
+
+// GET /api/notas/autorizacoes — histórico de DECISÕES (tela "Autorizados").
+// Lista a decisão MAIS RECENTE de cada nota (autorizada/recusada), com quem
+// decidiu, quando, o que (ressalva/observação/motivo/código/placa). Filtros:
+// ?autorizador= &de= &ate= (data BR) &decisao=autorizada|com_ressalva|recusada.
+// Registrada ANTES de /:id pra rota estática ter prioridade.
+notasRouter.get('/autorizacoes', async (c) => {
+  // Autorizador derivado: o nome gravado no evento (admin/estoque/página do
+  // aprovador gravam `por`) OU, quando foi o gestor pelo magic link (evento sem
+  // `por`), o nome do gestor da nota.
+  const autorizadorExpr = `COALESCE(json_extract(e.detalhes, '$.por'), g.nome)`;
+  // Só a decisão mais recente de cada nota (ignora reaberturas antigas).
+  const ehUltima = `e.criado_em = (
+      SELECT MAX(e2.criado_em) FROM eventos_auditoria e2
+      WHERE e2.nota_id = e.nota_id AND e2.tipo_evento IN ('autorizada','recusada'))`;
+
+  const cond: string[] = [`e.tipo_evento IN ('autorizada','recusada')`, ehUltima];
+  const params: (string | number)[] = [];
+
+  const autorizadorFiltro = c.req.query('autorizador');
+  if (autorizadorFiltro) {
+    cond.push(`${autorizadorExpr} = ?`);
+    params.push(autorizadorFiltro);
+  }
+  // Data no fuso do Brasil (criado_em é UTC — sem o -3h a decisão das 22h
+  // cairia no dia seguinte).
+  const dataExpr = `strftime('%Y-%m-%d', e.criado_em, '-3 hours')`;
+  const de = c.req.query('de');
+  if (de) {
+    cond.push(`${dataExpr} >= ?`);
+    params.push(de);
+  }
+  const ate = c.req.query('ate');
+  if (ate) {
+    cond.push(`${dataExpr} <= ?`);
+    params.push(ate);
+  }
+  const decisao = c.req.query('decisao');
+  if (decisao === 'recusada') cond.push(`e.tipo_evento = 'recusada'`);
+  else if (decisao === 'autorizada') cond.push(`e.tipo_evento = 'autorizada' AND n.ressalva IS NULL`);
+  else if (decisao === 'com_ressalva')
+    cond.push(`e.tipo_evento = 'autorizada' AND n.ressalva IS NOT NULL`);
+
+  const where = `WHERE ${cond.join(' AND ')}`;
+  const base = `FROM eventos_auditoria e
+     JOIN notas n ON n.id = e.nota_id
+     LEFT JOIN gestores g ON g.id = n.gestor_id
+     ${where}`;
+
+  const pag = lerPaginacao(c.req.query('pagina'), c.req.query('por_pagina'));
+
+  const stmtTotal = c.env.DB.prepare(`SELECT COUNT(*) AS total ${base}`).bind(...params);
+
+  const sqlLista = `SELECT e.nota_id, e.tipo_evento, e.criado_em, e.detalhes,
+            n.numero, n.emitente_nome, n.valor, n.tipo, n.status, n.ressalva,
+            n.motivo_recusa, n.codigos_itens, n.placa, n.placas,
+            ${autorizadorExpr} AS autorizador
+     ${base}
+     ORDER BY e.criado_em DESC`;
+  const stmtLista = pag.paginado
+    ? c.env.DB.prepare(`${sqlLista} LIMIT ? OFFSET ?`).bind(...params, pag.porPagina, pag.offset)
+    : c.env.DB.prepare(sqlLista).bind(...params);
+
+  // Lista de autorizadores DISTINTOS (pro filtro), sem os filtros aplicados.
+  const stmtAutorizadores = c.env.DB.prepare(
+    `SELECT DISTINCT ${autorizadorExpr} AS autorizador
+     FROM eventos_auditoria e
+     JOIN notas n ON n.id = e.nota_id
+     LEFT JOIN gestores g ON g.id = n.gestor_id
+     WHERE e.tipo_evento IN ('autorizada','recusada') AND ${ehUltima}
+     ORDER BY autorizador`
+  );
+
+  const [totalRes, listaRes, autoresRes] = await c.env.DB.batch([
+    stmtTotal,
+    stmtLista,
+    stmtAutorizadores,
+  ]);
+  const total = (totalRes.results[0] as { total: number } | undefined)?.total ?? 0;
+  const linhas = listaRes.results as {
+    nota_id: string;
+    tipo_evento: string;
+    criado_em: string;
+    detalhes: string | null;
+    numero: string | null;
+    emitente_nome: string | null;
+    valor: number | null;
+    tipo: string;
+    status: string;
+    ressalva: string | null;
+    motivo_recusa: string | null;
+    codigos_itens: string | null;
+    placa: string | null;
+    placas: string | null;
+    autorizador: string | null;
+  }[];
+
+  const decisoes = linhas.map((l) => {
+    const det = (parseDetalhes(l.detalhes) ?? {}) as Record<string, unknown>;
+    const tipoDecisao =
+      l.tipo_evento === 'recusada' ? 'recusada' : l.ressalva ? 'com_ressalva' : 'autorizada';
+    return {
+      nota_id: l.nota_id,
+      numero: l.numero,
+      emitente_nome: l.emitente_nome,
+      valor: l.valor,
+      tipo: l.tipo,
+      status: l.status,
+      decisao: tipoDecisao,
+      autorizador: l.autorizador ?? '—',
+      origem: typeof det.origem === 'string' ? det.origem : null,
+      quando: l.criado_em,
+      observacao: typeof det.observacao === 'string' ? det.observacao : null,
+      ressalva: l.ressalva,
+      motivo: l.motivo_recusa ?? (typeof det.motivo === 'string' ? det.motivo : null),
+      placas: lerPlacas(l.placas, l.placa),
+      codigos: parseDetalhes(l.codigos_itens),
+    };
+  });
+
+  const autorizadores = (autoresRes.results as { autorizador: string | null }[])
+    .map((a) => a.autorizador)
+    .filter((a): a is string => !!a);
+
+  return c.json({
+    ok: true,
+    decisoes,
+    autorizadores,
+    paginacao: pag.paginado
+      ? respostaPaginacao(pag.pagina, pag.porPagina, total)
+      : paginacaoTudoNumaPagina(total),
+  });
 });
 
 // GET /api/notas/recorrentes — contas marcadas como recorrentes, com o
@@ -2482,7 +2796,7 @@ notasRouter.post('/:id/autorizar-admin', async (c) => {
   //  - ressalva é "observação DO GESTOR" (aciona selo + penaliza o score do
   //    fornecedor). A observação do admin vai só pra AUDITORIA abaixo.
   const resultado = await c.env.DB.prepare(
-    `UPDATE notas SET status = 'autorizada', motivo_recusa = NULL, atualizada_em = ?
+    `UPDATE notas SET status = 'autorizada', motivo_recusa = NULL, decisao_origem = 'admin', atualizada_em = ?
       WHERE id = ? AND status IN ('recebida', 'enviada_gestor', 'recusada')`
   )
     .bind(agora, id)
@@ -2559,7 +2873,7 @@ notasRouter.post('/:id/reabrir', async (c) => {
   // Transição atômica: o WHERE status='autorizada' fecha a corrida (ex.: alguém
   // envia ao financeiro no mesmo instante). Limpa a decisão anterior.
   const resultado = await c.env.DB.prepare(
-    `UPDATE notas SET status = 'recebida', motivo_recusa = NULL, ressalva = NULL, respondida_em = NULL, atualizada_em = ?
+    `UPDATE notas SET status = 'recebida', motivo_recusa = NULL, ressalva = NULL, respondida_em = NULL, decisao_origem = NULL, atualizada_em = ?
       WHERE id = ? AND status = 'autorizada'`
   )
     .bind(agora, id)
@@ -2829,149 +3143,104 @@ notasRouter.put('/:id/rateio', async (c) => {
 });
 
 // ---- Anexos da nota (Fase 3E): Ordens de Serviço e outros arquivos ----
+// (validação/gravação no R2/auditoria ficam no lib/anexos.ts, compartilhado
+//  com estoque e as páginas públicas do aprovador/gestor.)
 
-/** Tipos de anexo aceitos (PDF e fotos — a OS costuma ser um dos dois). */
-const ANEXO_TIPOS_OK = new Set(['application/pdf', 'image/jpeg', 'image/png', 'image/webp']);
-
-/** Resolve o content-type do anexo pelo tipo do arquivo OU pela extensão. */
-function contentTypeAnexo(arquivo: File): string | null {
-  const tipo = (arquivo.type || '').toLowerCase().split(';')[0].trim();
-  if (ANEXO_TIPOS_OK.has(tipo)) return tipo;
-  const nome = arquivo.name.toLowerCase();
-  if (nome.endsWith('.pdf')) return 'application/pdf';
-  if (nome.endsWith('.jpg') || nome.endsWith('.jpeg')) return 'image/jpeg';
-  if (nome.endsWith('.png')) return 'image/png';
-  if (nome.endsWith('.webp')) return 'image/webp';
-  return null;
-}
-
-/** Nome de arquivo seguro pra compor a chave do R2 (sem path/caracteres soltos). */
-function nomeSeguroAnexo(nome: string): string {
-  const semCaminho = nome.split(/[\\/]/).pop() ?? 'anexo';
-  const limpo = semCaminho.replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^_+|_+$/g, '');
-  return (limpo || 'anexo').slice(0, 80);
-}
-
-// POST /api/notas/:id/anexos — multipart { arquivo, tipo? ('os'|'outro') }.
-// Salva no R2 (anexos/{nota_id}/...), grava a linha e audita. Se for uma OS
-// (e houver ANTHROPIC_API_KEY), um RESUMO por IA roda em background — texto do
-// PDF quando há camada de texto; senão o próprio arquivo (escaneado/foto) vai
-// como imagem pro modelo. Falha da IA nunca afeta o upload.
+// POST /api/notas/:id/anexos — multipart { arquivos[] (ou arquivo), tipo?
+// ('os'|'outro'), ler_ia? }. Aceita VÁRIOS arquivos de uma vez. Salva no R2
+// (anexos/{nota_id}/...), grava as linhas e audita. Se for OS (e houver
+// ANTHROPIC_API_KEY e ler_ia='sim'), um RESUMO por IA roda em background pra
+// CADA arquivo — texto do PDF quando há camada de texto; senão o próprio
+// arquivo (escaneado/foto) vai como imagem pro modelo. Falha da IA nunca afeta
+// o upload.
 notasRouter.post('/:id/anexos', async (c) => {
   const id = c.req.param('id');
 
-  let corpo: Record<string, string | File>;
+  let corpo: Record<string, unknown>;
   try {
-    corpo = (await c.req.parseBody()) as Record<string, string | File>;
+    // all:true — arquivos mandados sob a MESMA chave 'arquivos' viram array.
+    corpo = (await c.req.parseBody({ all: true })) as Record<string, unknown>;
   } catch {
     return c.json(
-      { ok: false, erro: "Envie o arquivo como multipart/form-data no campo 'arquivo'." },
+      { ok: false, erro: "Envie o(s) arquivo(s) como multipart/form-data no campo 'arquivos'." },
       400
     );
   }
-  const arquivo = corpo['arquivo'];
-  if (!(arquivo instanceof File)) {
-    return c.json({ ok: false, erro: "Envie o anexo no campo 'arquivo'." }, 400);
+  const arquivos = coletarArquivos(corpo);
+  if (arquivos.length === 0) {
+    return c.json({ ok: false, erro: "Envie ao menos um anexo no campo 'arquivos'." }, 400);
   }
-  if (arquivo.size > TAMANHO_MAXIMO) {
-    return c.json({ ok: false, erro: 'O anexo é grande demais — o limite é 10 MB.' }, 400);
-  }
-  const contentType = contentTypeAnexo(arquivo);
-  if (!contentType) {
-    return c.json(
-      { ok: false, erro: 'Tipo de anexo não aceito — envie PDF ou foto (JPG/PNG/WebP).' },
-      400
-    );
-  }
-  const tipo = corpo['tipo'] === 'os' ? 'os' : 'outro';
-  // Estágio 5: a leitura por IA da OS agora é OPT-IN — só roda quando o admin
-  // escolhe "Anexar e ler com IA" (ler_ia='sim'). "Apenas anexar" = sem IA.
-  const lerIa = corpo['ler_ia'] === 'sim';
+  const tipo = primeiroTexto(corpo['tipo']) === 'os' ? 'os' : 'outro';
+  // Estágio 5: a leitura por IA da OS é OPT-IN — só roda com ler_ia='sim'.
+  const lerIa = primeiroTexto(corpo['ler_ia']) === 'sim';
 
   const nota = await c.env.DB.prepare('SELECT id, placas, placa FROM notas WHERE id = ?')
     .bind(id)
     .first<{ id: string; placas: string | null; placa: string | null }>();
   if (!nota) return c.json({ ok: false, erro: 'Nota não encontrada' }, 404);
 
-  const quantos = await c.env.DB.prepare(
-    'SELECT COUNT(*) AS n FROM nota_anexos WHERE nota_id = ?'
-  )
-    .bind(id)
-    .first<{ n: number }>();
-  if ((quantos?.n ?? 0) >= 10) {
-    return c.json({ ok: false, erro: 'No máximo 10 anexos por nota.' }, 400);
-  }
-
-  const anexoId = crypto.randomUUID();
-  const agora = new Date().toISOString();
-  const nomeOriginal = nomeSeguroAnexo(arquivo.name);
-  const r2Key = `anexos/${id}/${anexoId.slice(0, 8)}-${nomeOriginal}`;
-  const bytes = await arquivo.arrayBuffer();
-
-  await c.env.STORAGE.put(r2Key, bytes, { httpMetadata: { contentType } });
-  await c.env.DB.batch([
-    c.env.DB.prepare(
-      `INSERT INTO nota_anexos (id, nota_id, tipo, nome, r2_key, content_type, tamanho, criado_em)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-    ).bind(anexoId, id, tipo, nomeOriginal, r2Key, contentType, arquivo.size, agora),
-    c.env.DB.prepare(
-      `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
-       VALUES (?, ?, 'anexo_adicionado', ?, ?, ?, ?)`
-    ).bind(
-      crypto.randomUUID(),
-      id,
-      JSON.stringify({ anexo_id: anexoId, tipo, nome: nomeOriginal, tamanho: arquivo.size }),
-      c.req.header('cf-connecting-ip') ?? null,
-      c.req.header('user-agent') ?? null,
-      agora
-    ),
-  ]);
+  const r = await salvarAnexos(c.env, {
+    notaId: id,
+    arquivos,
+    tipo,
+    origem: 'admin',
+    ip: c.req.header('cf-connecting-ip') ?? null,
+    userAgent: c.req.header('user-agent') ?? null,
+  });
+  if (!r.ok) return c.json({ ok: false, erro: r.erro }, r.status);
 
   // Resumo por IA (só pra OS E quando pedido): em background, nunca trava a
-  // resposta. Sem ler_ia='sim' NENHUMA chamada de IA acontece (economia real).
+  // resposta. Roda pra CADA arquivo salvo (os `salvos` saem na mesma ordem dos
+  // `arquivos`, então dá pra casar 1-a-1). Sem ler_ia='sim' nenhuma chamada
+  // de IA acontece.
   const apiKey = c.env.ANTHROPIC_API_KEY;
   if (tipo === 'os' && lerIa && apiKey) {
     const placasDaNota = lerPlacas(nota.placas, nota.placa);
-    const resumoEmSegundoPlano = (async () => {
-      try {
-        let texto: string | null = null;
-        if (contentType === 'application/pdf') {
-          // extrairTextoPdf DETACHA o buffer que recebe — passa uma CÓPIA
-          texto = await extrairTextoPdf(bytes.slice(0));
-        }
-        const resultado = await gerarResumoOs(
-          {
-            nome: nomeOriginal,
-            texto,
-            base64: texto ? null : arrayBufferParaBase64(bytes),
-            contentType,
-            placasDaNota,
-          },
-          apiKey
-        );
-        if (resultado?.resumo) {
-          let resumo = resultado.resumo;
-          // Placa achada na OS e ainda não vinculada à nota → aparece no resumo
-          // (só informativo — vincular de verdade é decisão do admin)
-          if (resultado.placa && !placasDaNota.includes(resultado.placa)) {
-            resumo = `${resumo} (placa ${resultado.placa})`;
+    r.salvos.forEach((salvo, i) => {
+      const arquivo = arquivos[i];
+      const contentType = salvo.contentType;
+      const resumoEmSegundoPlano = (async () => {
+        try {
+          const bytes = await arquivo.arrayBuffer();
+          let texto: string | null = null;
+          if (contentType === 'application/pdf') {
+            // extrairTextoPdf DETACHA o buffer que recebe — passa uma CÓPIA
+            texto = await extrairTextoPdf(bytes.slice(0));
           }
-          await c.env.DB.prepare(
-            `UPDATE nota_anexos SET resumo_ia = ? WHERE id = ? AND resumo_ia IS NULL`
-          )
-            .bind(resumo.slice(0, 220), anexoId)
-            .run();
+          const resultado = await gerarResumoOs(
+            {
+              nome: salvo.nome,
+              texto,
+              base64: texto ? null : arrayBufferParaBase64(bytes),
+              contentType,
+              placasDaNota,
+            },
+            apiKey
+          );
+          if (resultado?.resumo) {
+            let resumo = resultado.resumo;
+            // Placa achada na OS e ainda não vinculada à nota → aparece no resumo
+            // (só informativo — vincular de verdade é decisão do admin)
+            if (resultado.placa && !placasDaNota.includes(resultado.placa)) {
+              resumo = `${resumo} (placa ${resultado.placa})`;
+            }
+            await c.env.DB.prepare(
+              `UPDATE nota_anexos SET resumo_ia = ? WHERE id = ? AND resumo_ia IS NULL`
+            )
+              .bind(resumo.slice(0, 220), salvo.id)
+              .run();
+          }
+        } catch (erro) {
+          console.error('Resumo da OS falhou (ignorado — anexo já está salvo):', erro);
         }
-      } catch (erro) {
-        console.error('Resumo da OS falhou (ignorado — anexo já está salvo):', erro);
+      })();
+      try {
+        c.executionCtx.waitUntil(resumoEmSegundoPlano);
+      } catch {
+        // Ambiente sem waitUntil (teste local fora do Workers): roda solto mesmo
+        void resumoEmSegundoPlano;
       }
-    })();
-    try {
-      c.executionCtx.waitUntil(resumoEmSegundoPlano);
-    } catch {
-      // Ambiente sem waitUntil (teste local fora do Workers): roda solto mesmo
-      void resumoEmSegundoPlano;
-    }
+    });
   }
 
   return c.json({ ok: true, nota: await montarNotaDetalhe(c.env.DB, id) }, 201);
@@ -3036,6 +3305,388 @@ notasRouter.get('/:id/anexos/:anexoId/arquivo', async (c) => {
       'Content-Disposition': `inline; filename="${anexo.nome}"`,
       'X-Content-Type-Options': 'nosniff',
     },
+  });
+});
+
+// POST /api/notas/reprocessar-itens — BACKFILL do controle de custo.
+// Lê os snapshots imutáveis (XML original) das NF-e e (re)constrói a itemização
+// na nota_itens — quantidade/preço unitário/código E, desde o Passo 1 da
+// comparação, o NCM + o nome-base limpo que o parser agora captura.
+//
+// Modo "substituir por nota": pega quem ainda NÃO tem item MIGRADO (nenhuma
+// linha com `descricao_base` preenchida) — isso cobre os dois casos numa
+// varredura só: nota que nunca teve item E nota com item ANTIGO (sem NCM/nome).
+// Pra essas, apaga os itens atuais e regrava do zero já com os campos novos.
+// Idempotente (depois de migrada, a nota não é reselecionada), em blocos
+// (?limite, default 100) pra não estourar subrequests/tempo, e só toca a tabela
+// de custo — nenhuma nota é alterada. Re-rodar até `restantes` chegar a 0.
+//
+// Só XML: DANFE em PDF não tem quantidade/preço unitário, então nunca rende
+// itens — o `LIKE '%.xml'` os exclui de vez (senão ficariam "pendentes" pra
+// sempre e o `restantes` não zerava).
+notasRouter.post('/reprocessar-itens', async (c) => {
+  const limite = Math.min(Math.max(Number(c.req.query('limite')) || 100, 1), 200);
+
+  // "Não migrada" = não existe NENHUM item dela com descricao_base preenchida.
+  // (Todo item tem xProd, então após migrar a descricao_base fica != NULL — é o
+  // marcador confiável de "já passou pelo parser novo".)
+  // Descartada não entra: ela não conta no custo, então reprocessar é à toa
+  // (e deixaria o `restantes` nunca zerar, igual ao caso dos PDFs).
+  const PENDENTE = `tipo = 'nfe'
+        AND descartada = 0
+        AND COALESCE(snapshot_r2_key, arquivo_r2_key) LIKE '%.xml'
+        AND NOT EXISTS (
+          SELECT 1 FROM nota_itens i
+           WHERE i.nota_id = notas.id AND i.descricao_base IS NOT NULL
+        )`;
+
+  const { results: pendentes } = await c.env.DB.prepare(
+    `SELECT id, emitente_cnpj, snapshot_r2_key, arquivo_r2_key, criada_em
+       FROM notas
+      WHERE ${PENDENTE}
+      ORDER BY criada_em
+      LIMIT ?`
+  )
+    .bind(limite)
+    .all<{
+      id: string;
+      emitente_cnpj: string | null;
+      snapshot_r2_key: string | null;
+      arquivo_r2_key: string | null;
+      criada_em: string;
+    }>();
+
+  let processadas = 0;
+  let com_itens = 0;
+  let itens_gravados = 0;
+  const erros: string[] = [];
+
+  for (const nota of pendentes) {
+    processadas += 1;
+    const chave = nota.snapshot_r2_key ?? nota.arquivo_r2_key;
+    if (!chave) continue;
+    try {
+      const objeto = await c.env.STORAGE.get(chave);
+      if (!objeto) {
+        erros.push(`${nota.id}: arquivo não encontrado no R2`);
+        continue;
+      }
+      const xml = await objeto.text();
+      const r = parseDocumentoFiscal(xml);
+      // Só apaga+regrava quando o XML realmente rende itens — assim uma falha de
+      // parse nunca destrói os itens antigos que já estavam lá.
+      if (!r.ok || r.dados.tipo !== 'nfe' || r.dados.itens.length === 0) continue;
+
+      // Substitui por nota (limpa os antigos + insere os novos, num batch só).
+      await c.env.DB.batch([
+        c.env.DB.prepare('DELETE FROM nota_itens WHERE nota_id = ?').bind(nota.id),
+        ...r.dados.itens.map((it, idx) =>
+          c.env.DB.prepare(
+            `INSERT INTO nota_itens
+               (id, nota_id, emitente_cnpj, indice, codigo, ncm, descricao,
+                descricao_base, unidade, quantidade_e4, valor_unitario_e6,
+                valor_total, criada_em)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ).bind(
+            crypto.randomUUID(),
+            nota.id,
+            nota.emitente_cnpj,
+            idx,
+            it.codigo ?? null,
+            it.ncm ?? null,
+            it.descricao,
+            it.descricao_base ?? null,
+            it.unidade ?? null,
+            it.quantidade_e4 ?? null,
+            it.valor_unitario_e6 ?? null,
+            it.valor ?? null,
+            nota.criada_em
+          )
+        ),
+      ]);
+      com_itens += 1;
+      itens_gravados += r.dados.itens.length;
+    } catch (erro) {
+      erros.push(`${nota.id}: ${erro instanceof Error ? erro.message : String(erro)}`);
+    }
+  }
+
+  // Etapa 7: atribui o item canônico aos itens recém-(re)construídos. Só as
+  // notas que renderam itens neste bloco (as outras não têm item novo).
+  try {
+    const idsComItens = pendentes.map((n) => n.id);
+    await atribuirCanonicosDeNotas(c.env.DB, idsComItens);
+  } catch (erro) {
+    console.error('reprocessar-itens: falha ao atribuir canônicos (ignorada):', erro);
+  }
+
+  // Quantas NF-e em XML ainda faltam migrar depois deste bloco. Assim o
+  // `restantes` realmente zera e o botão termina.
+  const restante = await c.env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM notas WHERE ${PENDENTE}`
+  ).first<{ n: number }>();
+
+  return c.json({
+    ok: true,
+    processadas,
+    com_itens,
+    itens_gravados,
+    restantes: restante?.n ?? 0,
+    erros: erros.slice(0, 20),
+  });
+});
+
+// GET /api/notas/custo-painel — a ÁREA "Custo" (Passo 2). Numa consulta só lê
+// TODA a nota_itens e devolve: (1) ESTADO (contadores + quantas notas ainda
+// faltam reprocessar pra entrar na comparação), (2) ONDE DÁ PRA ECONOMIZAR
+// (mesmo NCM em 2+ fornecedores, com as travas anti-mentira), (3) O QUE MUDOU
+// DE PREÇO (subiu — pico×degrau) e (4) PLACAR. Registrada ANTES de /:id.
+notasRouter.get('/custo-painel', async (c) => {
+  const [estadoRes, itensRes] = await c.env.DB.batch<Record<string, number>>([
+    c.env.DB.prepare(
+      // Todos os contadores ignoram nota DESCARTADA — o painel tem que bater
+      // com o que as lentes mostram (e reprocessar nota descartada é à toa).
+      `SELECT
+         (SELECT COUNT(*) FROM notas WHERE descartada = 0) AS notas_total,
+         (SELECT COUNT(*) FROM notas
+            WHERE descartada = 0 AND tipo='nfe'
+              AND COALESCE(snapshot_r2_key, arquivo_r2_key) LIKE '%.xml') AS nfe_xml,
+         (SELECT COUNT(DISTINCT i.nota_id) FROM nota_itens i
+            JOIN notas n ON n.id = i.nota_id WHERE n.descartada = 0) AS notas_com_itens,
+         (SELECT COUNT(*) FROM nota_itens i
+            JOIN notas n ON n.id = i.nota_id WHERE n.descartada = 0) AS itens_total,
+         (SELECT COUNT(*) FROM notas n
+            WHERE n.descartada = 0 AND n.tipo='nfe'
+              AND COALESCE(n.snapshot_r2_key, n.arquivo_r2_key) LIKE '%.xml'
+              AND NOT EXISTS (
+                SELECT 1 FROM nota_itens i WHERE i.nota_id = n.id AND i.descricao_base IS NOT NULL
+              )) AS pendentes_backfill`
+    ),
+    c.env.DB.prepare(SQL_ITENS_HISTORICO),
+  ]);
+
+  const estado = (estadoRes.results?.[0] ?? {}) as Record<string, number>;
+  // Deriva cada linha uma vez (preço unitário, nome limpo, unidade canônica) —
+  // o mesmo derivador que o módulo de relatórios usa (lib/custo-consulta.ts).
+  const itens = derivarItens((itensRes.results ?? []) as never);
+
+  const economias = compararProdutosEntreFornecedores(itens);
+  const mudancas = mudancasDePreco(itens);
+
+  // Estado derivado dos itens (produtos por NCM, fornecedores, comparáveis).
+  const ncmPorFornecedores = new Map<string, Set<string>>();
+  const fornecedores = new Set<string>();
+  const produtosNcm = new Set<string>();
+  for (const it of itens) {
+    if (it.cnpj) fornecedores.add(it.cnpj);
+    if (it.ncm) {
+      produtosNcm.add(it.ncm);
+      const set = ncmPorFornecedores.get(it.ncm) ?? new Set<string>();
+      if (it.cnpj) set.add(it.cnpj);
+      ncmPorFornecedores.set(it.ncm, set);
+    }
+  }
+  let comparaveis = 0;
+  for (const set of ncmPorFornecedores.values()) if (set.size >= 2) comparaveis += 1;
+
+  return c.json({
+    ok: true,
+    estado: {
+      notas_total: estado.notas_total ?? 0,
+      notas_com_itens: estado.notas_com_itens ?? 0,
+      itens_total: estado.itens_total ?? 0,
+      pendentes_backfill: estado.pendentes_backfill ?? 0,
+      fornecedores: fornecedores.size,
+      produtos: produtosNcm.size,
+      produtos_comparaveis: comparaveis,
+    },
+    placar: {
+      economia_anual: economias.reduce((s, o) => s + o.economia_anual, 0),
+      impacto_anual: mudancas.reduce((s, m) => s + m.impacto_anual, 0),
+      oportunidades: economias.length,
+      produtos_subindo: mudancas.length,
+    },
+    economias: economias.slice(0, 60),
+    mudancas: mudancas.slice(0, 60),
+  });
+});
+
+// GET /api/notas/custo-veiculos?dias=90|365|tudo — custo por veículo (placa).
+// Atribui o valor líquido de cada nota à(s) placa(s) e compara com o período
+// anterior de mesmo tamanho (quem está SUBINDO). Registrada ANTES de /:id.
+notasRouter.get('/custo-veiculos', async (c) => {
+  const diasParam = c.req.query('dias');
+  const dias = diasParam === 'tudo' ? null : Math.min(Math.max(Number(diasParam) || 90, 1), 3650);
+
+  // Nota DESCARTADA não conta no gasto do veículo (saiu da fila, não é despesa).
+  const filtroPlaca = `descartada = 0 AND ((placa IS NOT NULL AND placa != '') OR (placas IS NOT NULL AND placas != '' AND placas != '[]'))`;
+  const filtroPlacaN = `n.descartada = 0 AND ((n.placa IS NOT NULL AND n.placa != '') OR (n.placas IS NOT NULL AND n.placas != '' AND n.placas != '[]'))`;
+  const [notasRes, itensRes] = await c.env.DB.batch<Record<string, unknown>>([
+    c.env.DB.prepare(`SELECT id, valor, criada_em, placa, placas FROM notas WHERE ${filtroPlaca}`),
+    c.env.DB.prepare(
+      `SELECT i.nota_id, i.descricao, i.descricao_base, i.valor_total
+         FROM nota_itens i JOIN notas n ON n.id = i.nota_id
+        WHERE ${filtroPlacaN}`
+    ),
+  ]);
+
+  const notas: NotaVeiculo[] = ((notasRes.results ?? []) as Array<{
+    id: string;
+    valor: number | null;
+    criada_em: string;
+    placa: string | null;
+    placas: string | null;
+  }>).map((n) => ({
+    id: n.id,
+    valor: n.valor ?? 0,
+    data: n.criada_em,
+    placas: lerPlacas(n.placas, n.placa),
+  }));
+
+  const itens: ItemVeiculo[] = ((itensRes.results ?? []) as Array<{
+    nota_id: string;
+    descricao: string;
+    descricao_base: string | null;
+    valor_total: number | null;
+  }>)
+    .filter((i) => i.valor_total != null && i.valor_total > 0)
+    .map((i) => ({
+      nota_id: i.nota_id,
+      descricao: limparNomeProduto(i.descricao_base ?? i.descricao),
+      valor: i.valor_total as number,
+    }));
+
+  const veiculos = custoPorVeiculo(notas, itens, { agora: Date.now(), dias });
+
+  // Enriquece com o CADASTRO da frota (renavam/tipo/marca/ano) e marca quem NÃO
+  // está cadastrado (placa numa nota mas fora da frota → erro de digitação ou
+  // veículo faltando no cadastro).
+  const { results: reg } = await c.env.DB.prepare(
+    'SELECT placa, renavam, tipo, marca_modelo, ano_modelo FROM veiculos'
+  ).all<{
+    placa: string;
+    renavam: string | null;
+    tipo: string | null;
+    marca_modelo: string | null;
+    ano_modelo: number | null;
+  }>();
+  const mapa = new Map(reg.map((r) => [r.placa, r]));
+
+  const enriquecidos = veiculos.map((v) => {
+    const r = mapa.get(v.placa);
+    return {
+      ...v,
+      cadastrado: !!r,
+      renavam: r?.renavam ?? null,
+      tipo: r?.tipo ?? null,
+      marca_modelo: r?.marca_modelo ?? null,
+      ano_modelo: r?.ano_modelo ?? null,
+    };
+  });
+
+  return c.json({
+    ok: true,
+    dias,
+    veiculos: enriquecidos.slice(0, 200),
+    total_gasto: veiculos.reduce((s, v) => s + v.total, 0),
+    com_custo: enriquecidos.length,
+    nao_cadastrados: enriquecidos.filter((v) => !v.cadastrado).length,
+    frota_total: reg.length,
+    // Mediana dos gastos → o front marca "alto" quem passa de ~2× a mediana.
+    mediana: medianaCentavos(veiculos.map((v) => v.total)),
+  });
+});
+
+// GET /api/notas/:id/custo — "O Olho" do custo: roda a tríade (preço justo,
+// excesso, custo futuro, contestação) em cada item da nota contra o histórico do
+// MESMO produto (emitente_cnpj + código) na nota_itens. Só itens com código e
+// com 3+ compras anteriores acusam (nunca no escuro). Uma consulta de histórico
+// pra todos os itens (regra de ouro: menos viagens ao D1).
+notasRouter.get('/:id/custo', async (c) => {
+  const id = c.req.param('id');
+  const nota = await c.env.DB.prepare(
+    'SELECT id, emitente_cnpj, emitente_nome, criada_em FROM notas WHERE id = ?'
+  )
+    .bind(id)
+    .first<{ id: string; emitente_cnpj: string | null; emitente_nome: string | null; criada_em: string }>();
+  if (!nota) return c.json({ ok: false, erro: 'Nota não encontrada.' }, 404);
+
+  const { results: itens } = await c.env.DB.prepare(
+    `SELECT codigo, descricao, unidade, quantidade_e4, valor_unitario_e6, valor_total
+       FROM nota_itens WHERE nota_id = ? ORDER BY indice`
+  )
+    .bind(id)
+    .all<{
+      codigo: string | null;
+      descricao: string;
+      unidade: string | null;
+      quantidade_e4: number | null;
+      valor_unitario_e6: number | null;
+      valor_total: number | null;
+    }>();
+
+  const codigos = [...new Set(itens.map((i) => i.codigo).filter((x): x is string => !!x))];
+
+  // Histórico de compras do MESMO fornecedor pros códigos desta nota, antes dela.
+  const historicoPorCodigo = new Map<string, { data: string; preco: number; quantidade: number }[]>();
+  if (nota.emitente_cnpj && codigos.length > 0) {
+    const marcadores = codigos.map(() => '?').join(',');
+    const { results: hist } = await c.env.DB.prepare(
+      // Nota descartada não entra no "preço justo" aprendido do produto.
+      `SELECT i.codigo, i.criada_em, i.quantidade_e4, i.valor_unitario_e6, i.valor_total
+         FROM nota_itens i
+         JOIN notas n ON n.id = i.nota_id
+        WHERE i.emitente_cnpj = ? AND i.nota_id != ? AND i.criada_em < ?
+          AND n.descartada = 0
+          AND i.codigo IN (${marcadores})`
+    )
+      .bind(nota.emitente_cnpj, id, nota.criada_em, ...codigos)
+      .all<{
+        codigo: string;
+        criada_em: string;
+        quantidade_e4: number | null;
+        valor_unitario_e6: number | null;
+        valor_total: number | null;
+      }>();
+    for (const h of hist) {
+      const preco = precoUnitarioCentavos(h.valor_total, h.quantidade_e4, h.valor_unitario_e6);
+      if (preco == null) continue;
+      const lista = historicoPorCodigo.get(h.codigo) ?? [];
+      lista.push({
+        data: h.criada_em,
+        preco,
+        quantidade: h.quantidade_e4 != null && h.quantidade_e4 > 0 ? h.quantidade_e4 / 10000 : 0,
+      });
+      historicoPorCodigo.set(h.codigo, lista);
+    }
+  }
+
+  const achados: AchadoCusto[] = [];
+  for (const item of itens) {
+    if (!item.codigo) continue;
+    const precoAtual = precoUnitarioCentavos(item.valor_total, item.quantidade_e4, item.valor_unitario_e6);
+    if (precoAtual == null) continue;
+    const achado = avaliarItemNaEntrada({
+      descricao: item.descricao,
+      unidade: item.unidade,
+      preco_atual: precoAtual,
+      quantidade_atual: item.quantidade_e4 != null && item.quantidade_e4 > 0 ? item.quantidade_e4 / 10000 : 0,
+      historico: historicoPorCodigo.get(item.codigo) ?? [],
+    });
+    if (achado) achados.push(achado);
+  }
+
+  // Mais graves (maior custo futuro) primeiro.
+  achados.sort((a, b) => b.custo_futuro_12m - a.custo_futuro_12m);
+
+  return c.json({
+    ok: true,
+    fornecedor: nota.emitente_nome,
+    total_itens: itens.length,
+    com_codigo: codigos.length,
+    achados,
+    total_nesta_nota: achados.reduce((s, a) => s + a.excesso_nesta_nota, 0),
+    total_futuro_12m: achados.reduce((s, a) => s + a.custo_futuro_12m, 0),
   });
 });
 
@@ -3305,7 +3956,13 @@ notasRouter.put('/:id', async (c) => {
   // Troca de destinatário: valida que existe e está ativo; guarda o tipo pra
   // recalcular placa_ausente logo abaixo.
   let gestorTipo = nota.gestor_tipo;
-  if ('gestor_id' in corpo) {
+  // Rota de estoque por nota (0036): manda pra fila COMPARTILHADA do estoque, sem
+  // gestor. Exclusiva com o destinatário de gestor — ligar a rota zera o gestor.
+  if (corpo.rota_estoque === true) {
+    if (nota.rota_estoque !== 1) mudou('rota_estoque', 1, nota.rota_estoque);
+    if (nota.gestor_id !== null) mudou('gestor_id', null, nota.gestor_id);
+    gestorTipo = null;
+  } else if ('gestor_id' in corpo) {
     const v = corpo.gestor_id;
     if (typeof v !== 'string' || v.trim() === '') {
       return c.json({ ok: false, erro: 'Destinatário inválido.' }, 400);
@@ -3316,6 +3973,8 @@ notasRouter.put('/:id', async (c) => {
     if (!g) return c.json({ ok: false, erro: 'Destinatário não encontrado ou inativo.' }, 400);
     gestorTipo = g.tipo;
     if (v.trim() !== nota.gestor_id) mudou('gestor_id', v.trim(), nota.gestor_id);
+    // Escolher um gestor tira a nota da rota de estoque (são exclusivos).
+    if (nota.rota_estoque === 1) mudou('rota_estoque', 0, nota.rota_estoque);
   }
 
   // placa_ausente é derivado (placa vazia + nota de MANUTENÇÃO + fornecedor NÃO
@@ -3340,7 +3999,7 @@ notasRouter.put('/:id', async (c) => {
   // Então, ao trocar, invalida os tokens ativos da nota (abaixo, no batch); se
   // ela estava aguardando aprovação, volta pra 'recebida' — o admin reenvia pro
   // novo destinatário, gerando um link novo. Ver análise 08/07/2026.
-  const trocouDestinatario = 'gestor_id' in depois;
+  const trocouDestinatario = 'gestor_id' in depois || 'rota_estoque' in depois;
   const reverterParaRecebida = trocouDestinatario && nota.status === 'enviada_gestor';
   if (reverterParaRecebida) {
     sets.push(`status = 'recebida'`);
@@ -3450,6 +4109,246 @@ notasRouter.put('/:id', async (c) => {
   return c.json({ ok: true, nota: await montarNotaDetalhe(c.env.DB, id) });
 });
 
+// ---- "Adicionar ao link" (página fixa do aprovador) ----
+// Diferente do "enviar ao aprovador" (que gera token e mensagem de WhatsApp),
+// aqui a nota só é COLOCADA na página permanente /p/ do aprovador — sem token,
+// sem mensagem. A página fixa já lista todas as notas 'recebida'/'enviada_gestor'
+// no nome do aprovador; então "adicionar ao link" = garantir que a nota está no
+// nome do aprovador certo (avulso, com página fixa) e visível (fora da rota de
+// estoque). O "enviar ao aprovador" continua existindo do lado.
+
+type NotaParaLink = {
+  id: string;
+  gestor_id: string | null;
+  gestor_tipo: string | null;
+  status: string;
+  rota_estoque: number;
+  placa: string | null;
+  emitente_cnpj: string | null;
+};
+
+type ResultadoLink =
+  | { ok: true; nota_id: string; gestor_id: string; gestor_nome: string; ja_estava: boolean }
+  | { ok: false; nota_id: string; erro: string };
+
+/** Lê os campos da nota necessários pro "adicionar ao link". */
+async function lerNotaParaLink(db: D1Database, id: string): Promise<NotaParaLink | null> {
+  return db
+    .prepare(
+      `SELECT n.id, n.gestor_id, n.status, n.rota_estoque, n.placa, n.emitente_cnpj,
+              g.tipo AS gestor_tipo
+       FROM notas n
+       LEFT JOIN gestores g ON g.id = n.gestor_id
+       WHERE n.id = ?`
+    )
+    .bind(id)
+    .first<NotaParaLink>();
+}
+
+/** Valida um aprovador ALVO da página fixa: existe, está ativo e NÃO é de
+ *  manutenção (esses usam o magic link do WhatsApp, não a página /p/). */
+async function resolverAprovadorPagina(
+  db: D1Database,
+  gestorId: string
+): Promise<{ id: string; nome: string; tipo: string } | { erro: string }> {
+  const g = await db
+    .prepare('SELECT id, nome, tipo, ativo FROM gestores WHERE id = ?')
+    .bind(gestorId)
+    .first<{ id: string; nome: string; tipo: string; ativo: number }>();
+  if (!g) return { erro: 'Aprovador não encontrado.' };
+  if (g.ativo !== 1) return { erro: 'Este aprovador está inativo.' };
+  if (g.tipo === 'manutencao') {
+    return { erro: 'Aprovador de manutenção (Norte/Sul) usa o link do WhatsApp, não a página fixa.' };
+  }
+  return { id: g.id, nome: g.nome, tipo: g.tipo };
+}
+
+/** Coloca UMA nota na página fixa do aprovador alvo. Não gera token nem
+ *  mensagem. Se a nota já estava no nome dele e visível, é no-op (ja_estava). */
+async function colocarNotaNoLink(
+  db: D1Database,
+  nota: NotaParaLink,
+  alvo: { id: string; nome: string },
+  ip: string | null,
+  userAgent: string | null
+): Promise<ResultadoLink> {
+  if (nota.status !== 'recebida' && nota.status !== 'enviada_gestor') {
+    return { ok: false, nota_id: nota.id, erro: 'Esta nota já foi decidida — não dá pra adicionar ao link.' };
+  }
+
+  const trocou = alvo.id !== nota.gestor_id || nota.rota_estoque === 1;
+
+  // Já está no nome desse aprovador e visível: nada a fazer.
+  if (!trocou) {
+    return { ok: true, nota_id: nota.id, gestor_id: alvo.id, gestor_nome: alvo.nome, ja_estava: true };
+  }
+
+  const agora = new Date().toISOString();
+  // Alvo é sempre avulso (não-manutenção), então a placa nunca é obrigatória
+  // aqui → placa_ausente = 0. Tira da rota de estoque (pra aparecer na /p/).
+  // Se estava aguardando aprovação por link antigo, volta pra 'recebida' e o
+  // token velho é invalidado (mesma proteção da troca de destinatário no PUT).
+  const reverter = nota.status === 'enviada_gestor';
+  const statusSet = reverter ? `, status = 'recebida'` : '';
+  const atualizacao = await db
+    .prepare(
+      `UPDATE notas SET gestor_id = ?, rota_estoque = 0, placa_ausente = 0${statusSet}, atualizada_em = ?
+       WHERE id = ? AND status = ?`
+    )
+    .bind(alvo.id, agora, nota.id, nota.status)
+    .run();
+  if (atualizacao.meta.changes !== 1) {
+    return {
+      ok: false,
+      nota_id: nota.id,
+      erro: 'A nota mudou de situação (provavelmente foi respondida). Recarregue e confira.',
+    };
+  }
+
+  const comandos: D1PreparedStatement[] = [
+    db
+      .prepare(
+        `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+         VALUES (?, ?, 'adicionada_ao_link', ?, ?, ?, ?)`
+      )
+      .bind(
+        crypto.randomUUID(),
+        nota.id,
+        JSON.stringify({ gestor_id: alvo.id, gestor_nome: alvo.nome, gestor_anterior: nota.gestor_id }),
+        ip,
+        userAgent,
+        agora
+      ),
+  ];
+  // Trocou de destinatário → mata qualquer link (token) antigo ainda ativo.
+  comandos.push(
+    db.prepare(`UPDATE tokens SET status = 'invalidado' WHERE nota_id = ? AND status = 'ativo'`).bind(nota.id)
+  );
+  await db.batch(comandos);
+
+  return { ok: true, nota_id: nota.id, gestor_id: alvo.id, gestor_nome: alvo.nome, ja_estava: false };
+}
+
+/** Monta o link /p/ permanente do aprovador (pra devolver na resposta). Se a
+ *  PUBLIC_BASE_URL estiver torta, devolve null em vez de quebrar. */
+async function linkPaginaAprovador(env: Bindings, gestorId: string): Promise<string | null> {
+  try {
+    const base = normalizarBaseUrl(env.PUBLIC_BASE_URL);
+    const token = await tokenPaginaAprovador(gestorId, env.TOKEN_SECRET);
+    return montarLinkPagina(base, token);
+  } catch {
+    return null;
+  }
+}
+
+// POST /api/notas/adicionar-ao-link-lote — { nota_ids: string[], gestor_id? } —
+// adiciona VÁRIAS notas de uma vez à página fixa. Sem gestor_id, cada nota usa
+// o aprovador que ela já tem. Registrada ANTES de /:id (path sem :id).
+notasRouter.post('/adicionar-ao-link-lote', async (c) => {
+  let corpo: { nota_ids?: unknown; gestor_id?: unknown };
+  try {
+    corpo = await c.req.json();
+  } catch {
+    return c.json({ ok: false, erro: 'Envie os dados em JSON.' }, 400);
+  }
+  const ids = corpo.nota_ids;
+  if (!Array.isArray(ids) || ids.length === 0) {
+    return c.json({ ok: false, erro: 'Nenhuma nota selecionada.' }, 400);
+  }
+  if (ids.length > 200) {
+    return c.json({ ok: false, erro: 'Muitas notas de uma vez (máximo 200).' }, 400);
+  }
+
+  const ip = c.req.header('cf-connecting-ip') ?? null;
+  const userAgent = c.req.header('user-agent') ?? null;
+  const gestorEscolhido = typeof corpo.gestor_id === 'string' && corpo.gestor_id.trim() !== '' ? corpo.gestor_id.trim() : null;
+
+  // Cache de aprovadores já validados (evita revalidar o mesmo gestor por nota).
+  const cacheAprovador = new Map<string, { id: string; nome: string } | { erro: string }>();
+  async function aprovadorValidado(gestorId: string) {
+    const emCache = cacheAprovador.get(gestorId);
+    if (emCache) return emCache;
+    const r = await resolverAprovadorPagina(c.env.DB, gestorId);
+    cacheAprovador.set(gestorId, r);
+    return r;
+  }
+
+  const resultados: ResultadoLink[] = [];
+  for (const idBruto of ids) {
+    const id = typeof idBruto === 'string' ? idBruto : '';
+    if (id === '') {
+      resultados.push({ ok: false, nota_id: String(idBruto), erro: 'Nota inválida.' });
+      continue;
+    }
+    const nota = await lerNotaParaLink(c.env.DB, id);
+    if (!nota) {
+      resultados.push({ ok: false, nota_id: id, erro: 'Nota não encontrada.' });
+      continue;
+    }
+    const alvoId = gestorEscolhido ?? nota.gestor_id;
+    if (!alvoId) {
+      resultados.push({ ok: false, nota_id: id, erro: 'Esta nota não tem aprovador — escolha um.' });
+      continue;
+    }
+    const aprovador = await aprovadorValidado(alvoId);
+    if ('erro' in aprovador) {
+      resultados.push({ ok: false, nota_id: id, erro: aprovador.erro });
+      continue;
+    }
+    resultados.push(await colocarNotaNoLink(c.env.DB, nota, aprovador, ip, userAgent));
+  }
+
+  const adicionadas = resultados.filter((r) => r.ok);
+  return c.json({ ok: true, resultados, total_adicionadas: adicionadas.length });
+});
+
+// POST /api/notas/:id/adicionar-ao-link — { gestor_id? } — adiciona UMA nota à
+// página fixa do aprovador. Sem gestor_id, usa o aprovador que a nota já tem.
+notasRouter.post('/:id/adicionar-ao-link', async (c) => {
+  const id = c.req.param('id');
+  let corpo: { gestor_id?: unknown } = {};
+  try {
+    corpo = await c.req.json();
+  } catch {
+    // corpo opcional: sem gestor_id usa o aprovador atual da nota
+  }
+
+  const nota = await lerNotaParaLink(c.env.DB, id);
+  if (!nota) return c.json({ ok: false, erro: 'Nota não encontrada.' }, 404);
+
+  const gestorEscolhido =
+    typeof corpo.gestor_id === 'string' && corpo.gestor_id.trim() !== '' ? corpo.gestor_id.trim() : null;
+  const alvoId = gestorEscolhido ?? nota.gestor_id;
+  if (!alvoId) {
+    return c.json(
+      { ok: false, erro: 'Esta nota não tem aprovador — escolha para qual aprovador adicionar.', precisa_escolher: true },
+      400
+    );
+  }
+
+  const aprovador = await resolverAprovadorPagina(c.env.DB, alvoId);
+  if ('erro' in aprovador) return c.json({ ok: false, erro: aprovador.erro }, 400);
+
+  const resultado = await colocarNotaNoLink(
+    c.env.DB,
+    nota,
+    aprovador,
+    c.req.header('cf-connecting-ip') ?? null,
+    c.req.header('user-agent') ?? null
+  );
+  if (!resultado.ok) return c.json({ ok: false, erro: resultado.erro }, 409);
+
+  const linkPagina = await linkPaginaAprovador(c.env, aprovador.id);
+  return c.json({
+    ok: true,
+    gestor_id: aprovador.id,
+    gestor_nome: aprovador.nome,
+    ja_estava: resultado.ja_estava,
+    link_pagina: linkPagina,
+    nota: await montarNotaDetalhe(c.env.DB, id),
+  });
+});
+
 // DELETE /api/notas/:id — exclui uma nota cadastrada por engano (ex.: PDF
 // trocado). Só ANTES de autorizar/pagar. Remove o registro, a trilha de
 // eventos e os tokens, e apaga os arquivos do R2 (documento, boleto e o
@@ -3531,10 +4430,11 @@ notasRouter.delete('/:id', async (c) => {
     ),
     c.env.DB.prepare('DELETE FROM eventos_auditoria WHERE nota_id = ?').bind(id),
     c.env.DB.prepare('DELETE FROM tokens WHERE nota_id = ?').bind(id),
-    // Observações (3B), rateio (3D) e anexos (3E) — sem FK, limpam junto
+    // Observações (3B), rateio (3D), anexos (3E) e itens (0039) — sem FK, limpam junto
     c.env.DB.prepare('DELETE FROM nota_comentarios WHERE nota_id = ?').bind(id),
     c.env.DB.prepare('DELETE FROM nota_rateio WHERE nota_id = ?').bind(id),
     c.env.DB.prepare('DELETE FROM nota_anexos WHERE nota_id = ?').bind(id),
+    c.env.DB.prepare('DELETE FROM nota_itens WHERE nota_id = ?').bind(id),
     // Só sobram vínculos de guia SUBSTITUÍDA (guia ativa bloqueia a exclusão
     // acima) — limpa pra FK não sobrar órfã
     c.env.DB.prepare('DELETE FROM guia_notas WHERE nota_id = ?').bind(id),

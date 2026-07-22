@@ -15,6 +15,12 @@ interface EstadoPreferencias {
   /** Largura do layout: 'padrao' (como sempre), 'larga' ou 'cheia' */
   larguraLayout: LarguraLayout
   setLarguraLayout: (valor: LarguraLayout) => void
+  /** Linhas por página nas listagens (Etapa 3 do batch): 30 padrão, 30–100. */
+  porPagina: number
+  setPorPagina: (valor: number) => void
+  /** Linhas por página na lente "Por veículo" do Custo (10–100). */
+  porPaginaCusto: number
+  setPorPaginaCusto: (valor: number) => void
 }
 
 export const usePreferencias = create<EstadoPreferencias>()(
@@ -24,6 +30,10 @@ export const usePreferencias = create<EstadoPreferencias>()(
       setLembrarHistorico: (valor) => set({ lembrarHistorico: valor }),
       larguraLayout: 'padrao',
       setLarguraLayout: (valor) => set({ larguraLayout: valor }),
+      porPagina: 30,
+      setPorPagina: (valor) => set({ porPagina: Math.min(100, Math.max(10, valor)) }),
+      porPaginaCusto: 30,
+      setPorPaginaCusto: (valor) => set({ porPaginaCusto: Math.min(100, Math.max(10, valor)) }),
     }),
     {
       name: 'autorizanf-preferencias',

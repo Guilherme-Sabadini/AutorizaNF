@@ -76,6 +76,25 @@ export const STATUS_COR: Record<StatusNota, string> = {
   enviada_financeiro: 'bg-purple-100 text-purple-700',
 }
 
+/**
+ * Rótulo + cor do badge de status considerando COMO a nota foi autorizada
+ * (Etapa 2 do batch 22/07): autorizada direto pelo admin = CIANO (pra
+ * distinguir "fui eu"); autorizada com ressalva = AMARELO. Os demais status
+ * seguem STATUS_LABEL/STATUS_COR.
+ */
+export function statusVisual(
+  status: StatusNota,
+  decisaoOrigem?: string | null,
+  comRessalva?: boolean,
+): { label: string; cor: string } {
+  if (status === 'autorizada') {
+    if (comRessalva) return { label: 'Com ressalva', cor: 'bg-amber-100 text-amber-800' }
+    if (decisaoOrigem === 'admin')
+      return { label: 'Autorizada direto', cor: 'bg-cyan-100 text-cyan-700' }
+  }
+  return { label: STATUS_LABEL[status], cor: STATUS_COR[status] }
+}
+
 export const TIPO_LABEL: Record<TipoNota, string> = {
   nfe: 'NF-e',
   cte: 'CT-e',

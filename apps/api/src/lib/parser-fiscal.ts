@@ -40,6 +40,21 @@ export interface ItemNota {
   descricao: string;
   /** Em CENTAVOS; null quando o XML não trouxe (melhor esforço). */
   valor: number | null;
+  /** cProd — código do produto no fornecedor (identidade estável no tempo). */
+  codigo?: string | null;
+  /** NCM — classificação fiscal (8 dígitos). Identidade do TIPO de produto que
+   * vale ENTRE fornecedores (cada um usa um cProd/nome diferente, mas o NCM é
+   * padrão). É a chave certa pra "onde dá pra economizar". */
+  ncm?: string | null;
+  /** xProd puro (nome do produto SEM o infAdProd/lixo de imposto que a
+   * `descricao` concatena) — usado pra casar/exibir no controle de custo. */
+  descricao_base?: string | null;
+  /** uCom — unidade comercial (LT, UN, PC…). */
+  unidade?: string | null;
+  /** qCom × 10.000 (até 4 casas), inteiro. null quando não veio. */
+  quantidade_e4?: number | null;
+  /** vUnCom × 1.000.000, inteiro. null quando não veio. */
+  valor_unitario_e6?: number | null;
 }
 
 // Dados extraídos do XML — nomes idênticos ao contrato da API
@@ -80,6 +95,20 @@ export interface DadosDocumentoFiscal {
    * se o XML não traz duplicata com vencimento, fica null (CT-e é sempre null).
    */
   vencimento: string | null;
+  /**
+   * `ide/tpNF` da NF-e: '0' = ENTRADA (o emitente está RECEBENDO mercadoria —
+   * devolução, retorno, remessa de volta) e '1' = SAÍDA (o emitente está
+   * vendendo/enviando pra gente, que é o caso de conta a pagar). CT-e e NFS-e
+   * não têm esse campo → null. Vem cru do XML, sem interpretação.
+   */
+  tipo_operacao: '0' | '1' | null;
+  /**
+   * CNPJ do DESTINATÁRIO (`dest/CNPJ`) — quem a nota nomeia como quem recebe.
+   * É o que separa "compramos" de "só transportamos": quando somos apenas o
+   * transportador, o destinatário é o cliente, não a gente. null pra CT-e,
+   * NFS-e ou destinatário pessoa física (CPF).
+   */
+  destinatario_cnpj: string | null;
 }
 
 export type ResultadoParse =
@@ -194,6 +223,19 @@ export function valorParaCentavos(v: string | null): number | null {
 }
 
 /**
+ * Escala um decimal em texto pra INTEIRO com N casas preservadas, sem float:
+ * escalarDecimal("2.5", 4) -> 25000 ; escalarDecimal("6.1034", 6) -> 6103400.
+ * Usado pra guardar quantidade (qCom, 4 casas) e preço unitário (vUnCom) como
+ * inteiro (a regra do projeto é nunca guardar dinheiro/medida como float).
+ */
+export function escalarDecimal(v: string | null, casas: number): number | null {
+  if (v === null) return null;
+  const numero = parseFloat(v);
+  if (Number.isNaN(numero)) return null;
+  return Math.round(numero * 10 ** casas);
+}
+
+/**
  * Faz o parse de um XML de NF-e ou CT-e.
  * Aceita as raízes nfeProc>NFe>infNFe, NFe>infNFe, cteProc>CTe>infCte e CTe>infCte.
  */
@@ -258,6 +300,13 @@ export function parseDocumentoFiscal(xmlTexto: string): ResultadoParse {
 
   const ide = objeto(inf['ide']);
   const emit = objeto(inf['emit']);
+  const dest = objeto(inf['dest']);
+
+  // Natureza da operação (entrada/saída) e destinatário — só NF-e tem.
+  const tpNfBruto = infNFe ? texto(ide?.['tpNF']) : null;
+  const tipoOperacao: '0' | '1' | null =
+    tpNfBruto === '0' ? '0' : tpNfBruto === '1' ? '1' : null;
+  const destinatarioCnpj = infNFe ? (texto(dest?.['CNPJ']) ?? '').replace(/\D/g, '') || null : null;
 
   // Emitente — essencial
   const emitenteNome = texto(emit?.['xNome']);
@@ -300,7 +349,21 @@ export function parseDocumentoFiscal(xmlTexto: string): ResultadoParse {
       const descricao = [xProd, infAdProd].filter(Boolean).join(' — ');
       if (descricao) {
         itensDescricoes.push(descricao);
-        itens.push({ descricao, valor: valorParaCentavos(texto(prod?.['vProd'])) });
+        // Além da descrição e do valor total (Etapa B), captura o que faltava pro
+        // controle de custo: código do produto, unidade, quantidade e preço
+        // unitário (antes descartados). São a matéria-prima do "O Olho".
+        itens.push({
+          descricao,
+          valor: valorParaCentavos(texto(prod?.['vProd'])),
+          codigo: texto(prod?.['cProd']),
+          ncm: texto(prod?.['NCM']),
+          // xProd sozinho já vem sem o infAdProd (onde mora o "Trib aprox…") — a
+          // limpeza fina fica no custo.ts (limparNomeProduto) pro Passo 2.
+          descricao_base: xProd,
+          unidade: texto(prod?.['uCom']),
+          quantidade_e4: escalarDecimal(texto(prod?.['qCom']), 4),
+          valor_unitario_e6: escalarDecimal(texto(prod?.['vUnCom']), 6),
+        });
       }
     }
     const infAdic = objeto(inf['infAdic']);
@@ -343,6 +406,8 @@ export function parseDocumentoFiscal(xmlTexto: string): ResultadoParse {
     uf_emitente: ufEmitente,
     valor,
     natureza_operacao: texto(ide?.['natOp']),
+    tipo_operacao: tipoOperacao,
+    destinatario_cnpj: destinatarioCnpj,
     data_emissao: texto(ide?.['dhEmi']),
     itens_descricoes: itensDescricoes,
     itens,

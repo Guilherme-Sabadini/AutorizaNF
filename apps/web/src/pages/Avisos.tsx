@@ -13,7 +13,7 @@ import { useTelas } from '../stores/telas'
 import { useTitulo } from '../lib/titulo'
 import Paginador from '../components/Paginador'
 
-const POR_PAGINA = 50
+import { usePreferencias } from '../stores/preferencias'
 
 const TIPO_INFO: Record<TipoAviso, { label: string; emoji: string }> = {
   duplicata: { label: 'Possível duplicata', emoji: '📄' },
@@ -25,6 +25,7 @@ const TIPO_INFO: Record<TipoAviso, { label: string; emoji: string }> = {
   conta_recorrente: { label: 'Conta recorrente vencendo', emoji: '🔔' },
   lote_concluido: { label: 'Lote conferido', emoji: '📋' },
   estoque_acao: { label: 'Ação do estoque', emoji: '📦' },
+  troca_precipitada: { label: 'Troca antes da hora', emoji: '⏱️' },
 }
 
 // Comparação lado a lado, destacando em âmbar as linhas em que A ≠ B
@@ -192,6 +193,8 @@ export default function Avisos() {
   const setArquivados = useTelas((s) => s.setAvisosArquivados)
   const pagina = useTelas((s) => s.avisosPagina)
   const setPagina = useTelas((s) => s.setAvisosPagina)
+  const POR_PAGINA = usePreferencias((s) => s.porPagina)
+  const setPorPagina = usePreferencias((s) => s.setPorPagina)
   const qc = useQueryClient()
   const { data, isLoading, isError, error } = useAvisos(arquivados, pagina, POR_PAGINA)
   const marcarLidos = useMarcarAvisosLidos()
@@ -212,10 +215,10 @@ export default function Avisos() {
   useEffect(() => {
     if (!paginacao || pagina >= paginacao.total_paginas) return
     void qc.prefetchQuery({
-      queryKey: chaves.avisos(arquivados, pagina + 1),
+      queryKey: chaves.avisos(arquivados, pagina + 1, POR_PAGINA),
       queryFn: () => listarAvisos(arquivados, { pagina: pagina + 1, por_pagina: POR_PAGINA }),
     })
-  }, [qc, arquivados, pagina, paginacao])
+  }, [qc, arquivados, pagina, POR_PAGINA, paginacao])
 
   const avisos = data?.avisos ?? []
 
@@ -274,6 +277,11 @@ export default function Avisos() {
               total={paginacao.total}
               onMudar={setPagina}
               rotulo={{ singular: 'aviso', plural: 'avisos' }}
+              porPagina={POR_PAGINA}
+              onPorPagina={(v) => {
+                setPorPagina(v)
+                setPagina(1)
+              }}
               className="pt-2"
             />
           )}

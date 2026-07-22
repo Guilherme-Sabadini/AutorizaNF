@@ -37,6 +37,7 @@ export const CONFIG_PADRAO: Configuracoes = {
     conta_recorrente: true,
     lote_concluido: true,
     estoque_acao: true,
+    troca_precipitada: true,
   },
 };
 

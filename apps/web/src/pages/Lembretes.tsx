@@ -6,12 +6,12 @@
 // Fatia 3: o lembrete pode apontar pra um FORNECEDOR — aí o card mostra se a
 // nota dele já chegou no mês. É só aviso: quem marca "pago" é você.
 import { useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
 import { dinheiro } from '../lib/formato'
 import { useTitulo } from '../lib/titulo'
-import { listarFornecedores, type Lembrete, type DadosLembrete } from '../lib/api'
+import { listarFornecedores, criarPostit, type Lembrete, type DadosLembrete } from '../lib/api'
 import {
   useLembretes,
   useCriarLembrete,
@@ -51,6 +51,8 @@ type Rascunho = {
   data: string
   dia_mes: string
   dias_antes: string
+  /** Etapa 4: '' = não repete; N = avisa a cada N dias após a data, até o OK */
+  repetir_cada_dias: string
   /** '' = nenhum fornecedor vinculado */
   fornecedor_cnpj: string
 }
@@ -61,6 +63,7 @@ const RASCUNHO_VAZIO: Rascunho = {
   data: '',
   dia_mes: '10',
   dias_antes: '0',
+  repetir_cada_dias: '',
   fornecedor_cnpj: '',
 }
 
@@ -72,6 +75,7 @@ export default function Lembretes() {
     queryKey: ['fornecedores', 'todos'],
     queryFn: listarFornecedores,
   })
+  const qc = useQueryClient()
   const criar = useCriarLembrete()
   const editar = useEditarLembrete()
   const concluir = useConcluirLembrete()
@@ -98,6 +102,7 @@ export default function Lembretes() {
       data: l.data ?? '',
       dia_mes: String(l.dia_mes ?? 10),
       dias_antes: String(l.dias_antes),
+      repetir_cada_dias: l.repetir_cada_dias ? String(l.repetir_cada_dias) : '',
       fornecedor_cnpj: l.fornecedor_cnpj ?? '',
     })
     window.scrollTo({ top: 0, behavior: 'smooth' })
@@ -115,6 +120,10 @@ export default function Lembretes() {
       dias_antes: Number(rascunho.dias_antes) || 0,
       data: rascunho.repete_mensal ? null : rascunho.data || null,
       dia_mes: rascunho.repete_mensal ? Number(rascunho.dia_mes) : null,
+      repetir_cada_dias:
+        !rascunho.repete_mensal && rascunho.data && rascunho.repetir_cada_dias
+          ? Number(rascunho.repetir_cada_dias)
+          : null,
       fornecedor_cnpj: rascunho.fornecedor_cnpj || null,
     }
     try {
@@ -154,12 +163,30 @@ export default function Lembretes() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-gray-900">Lembretes</h1>
-        <p className="mt-1 text-sm text-gray-500">
-          Sua agenda pessoal — só você vê. Anote uma tarefa solta ou uma fatura
-          que se repete todo mês.
-        </p>
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight text-gray-900">Lembretes</h1>
+          <p className="mt-1 text-sm text-gray-500">
+            Sua agenda pessoal — só você vê. Anote uma tarefa solta ou uma fatura
+            que se repete todo mês.
+          </p>
+        </div>
+        {/* Etapa 5: cria um post-it que flutua por cima de TODAS as telas */}
+        <button
+          type="button"
+          onClick={async () => {
+            try {
+              await criarPostit()
+              await qc.invalidateQueries({ queryKey: ['postits'] })
+              toast.success('Post-it criado — arrasta ele pra onde quiser.')
+            } catch (e) {
+              toast.error(e instanceof Error ? e.message : 'Não deu pra criar.')
+            }
+          }}
+          className="btn-secondary"
+        >
+          🟨 Bloco de anotações
+        </button>
       </div>
 
       {/* Formulário de criar/editar */}
@@ -226,6 +253,23 @@ export default function Lembretes() {
               onChange={(e) => setRascunho({ ...rascunho, dias_antes: e.target.value })}
             />
           </label>
+
+          {/* Etapa 4: alerta recorrente — repete o aviso a cada N dias após a
+              data, até você dar o OK (concluir). Só faz sentido com data. */}
+          {!rascunho.repete_mensal && rascunho.data && (
+            <label className="text-sm text-gray-700">
+              <span className="mb-1 block">🔁 Repetir aviso a cada (dias)</span>
+              <input
+                type="number"
+                min={1}
+                max={365}
+                placeholder="não repete"
+                className="campo w-36"
+                value={rascunho.repetir_cada_dias}
+                onChange={(e) => setRascunho({ ...rascunho, repetir_cada_dias: e.target.value })}
+              />
+            </label>
+          )}
         </div>
 
         {/* Fatia 3: vincular a um fornecedor. O sistema não paga nem resolve
@@ -366,6 +410,11 @@ function LinhaLembrete({
           {chegando ? '⏰ ' : lembrete.repete_mensal && !resolvido ? '🔁 ' : ''}
           {prazo}
           {lembrete.dias_antes > 0 && !resolvido ? ` · avisar ${lembrete.dias_antes}d antes` : ''}
+          {lembrete.repetir_cada_dias && !resolvido
+            ? ` · 🔁 repete a cada ${lembrete.repetir_cada_dias}d até o OK${
+                lembrete.proximo_aviso ? ` (próximo: ${dataBr(lembrete.proximo_aviso)})` : ''
+              }`
+            : ''}
         </p>
 
         {/* Fatia 3: a nota do fornecedor vinculado já chegou neste mês. É só

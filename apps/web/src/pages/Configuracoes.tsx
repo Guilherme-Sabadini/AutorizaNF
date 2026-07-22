@@ -19,6 +19,7 @@ import {
   listarGestores,
   obterLinkPaginaAprovador,
   removerPinGestor,
+  reprocessarItens,
   type Categoria,
   type Delegacao,
   type Gestor,
@@ -56,6 +57,7 @@ const AVISOS_INFO: { tipo: TipoAviso; label: string; ajuda: string }[] = [
   { tipo: 'conta_recorrente', label: 'Conta recorrente vencendo', ajuda: 'Lembrete de vencimento das contas recorrentes com alerta configurado' },
   { tipo: 'lote_concluido', label: 'Lote conferido pelo gestor', ajuda: 'Um gestor concluiu a autorização de um lote enviado por link' },
   { tipo: 'estoque_acao', label: 'Ação do estoque', ajuda: 'O pessoal do estoque autorizou, recusou ou conferiu uma nota com código' },
+  { tipo: 'troca_precipitada', label: 'Troca antes da hora', ajuda: 'A mesma peça essencial foi comprada de novo pro mesmo caminhão antes do intervalo esperado' },
 ]
 
 interface Rascunho {
@@ -134,6 +136,7 @@ function AjustesGerais() {
     conta_recorrente: true,
     lote_concluido: true,
     estoque_acao: true,
+    troca_precipitada: true,
   })
 
   useEffect(() => {
@@ -592,6 +595,65 @@ function PreferenciasNavegacao() {
         </span>
       </label>
     </div>
+    </SecaoRecolhivel>
+  )
+}
+
+/**
+ * Controle de custo ("O Olho"): botão pra reconstruir o histórico de preço item
+ * a item a partir dos XMLs antigos (snapshots). Roda em blocos até zerar — é
+ * seguro (só preenche a tabela de itens, não altera nenhuma nota).
+ */
+function SecaoCusto() {
+  const [rodando, setRodando] = useState(false)
+  const [resultado, setResultado] = useState<string | null>(null)
+
+  async function reprocessar() {
+    setRodando(true)
+    setResultado(null)
+    try {
+      let processadasTotal = 0
+      let itensTotal = 0
+      // roda em blocos até `restantes` chegar a 0 (teto de segurança de voltas)
+      for (let volta = 0; volta < 50; volta++) {
+        const r = await reprocessarItens(100)
+        processadasTotal += r.processadas
+        itensTotal += r.itens_gravados
+        if (r.restantes === 0 || r.processadas === 0) break
+      }
+      setResultado(
+        processadasTotal === 0
+          ? 'Já estava tudo reconstruído — nada novo a fazer. ✓'
+          : `Pronto! ${processadasTotal} nota(s) reprocessada(s), ${itensTotal} item(ns) de custo reconstruído(s).`,
+      )
+      toast.success('Histórico de custo reconstruído.')
+    } catch {
+      toast.error('Não consegui reprocessar agora. Tente de novo.')
+    } finally {
+      setRodando(false)
+    }
+  }
+
+  return (
+    <SecaoRecolhivel id="custo" titulo="Controle de custo (O Olho)">
+      <div className="card p-6">
+        <p className="text-sm text-gray-600">
+          O Olho aprende o preço justo de cada item pelo seu histórico. Se você já
+          tinha notas no sistema antes dessa novidade, reconstrua o histórico a
+          partir dos arquivos originais (XML) pra ele já nascer enxergando o
+          passado. É seguro — não altera nenhuma nota, só monta o histórico de
+          preços.
+        </p>
+        <button
+          type="button"
+          onClick={reprocessar}
+          disabled={rodando}
+          className="btn-primary mt-4"
+        >
+          {rodando ? 'Reprocessando…' : '🔄 Reconstruir histórico de custo'}
+        </button>
+        {resultado && <p className="mt-3 text-sm text-green-700">{resultado}</p>}
+      </div>
     </SecaoRecolhivel>
   )
 }
@@ -1158,6 +1220,8 @@ export default function Configuracoes() {
       </div>
 
       {ehPrincipal && <SecaoUsuarios />}
+
+      {ehPrincipal && <SecaoCusto />}
 
       {erroCarga && (
         <div className="rounded-3xl border border-red-100 bg-red-50 p-5 text-sm text-red-700">

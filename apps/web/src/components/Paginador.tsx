@@ -1,7 +1,13 @@
-// Paginador (Fase 1) — rodapé discreto e reutilizável das listas (Notas,
-// Fornecedores, Avisos). Mostra o total de itens sempre; os controles
-// anterior/próxima + "Página X de Y" só aparecem quando há mais de uma página.
-// Botões-pílula no padrão do app, alvo de toque confortável no celular.
+// Paginador (Fase 1 + Etapa 3 do batch) — rodapé discreto e reutilizável das
+// listas. Mostra o total sempre; controles anterior/próxima quando há mais de
+// uma página; e (opcional) o seletor "por página" — o JEITO ÚNICO de escolher
+// o tamanho da página em todas as telas (a preferência persiste por navegador
+// via stores/preferencias).
+
+/** Opções padrão do seletor (30–100). */
+export const OPCOES_POR_PAGINA = [30, 40, 50, 60, 70, 80, 90, 100]
+/** Opções da lente de veículos do Custo (a partir de 10). */
+export const OPCOES_POR_PAGINA_CUSTO = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
 
 interface PaginadorProps {
   pagina: number
@@ -11,6 +17,10 @@ interface PaginadorProps {
   onMudar: (pagina: number) => void
   /** Rótulo do item no singular/plural (ex.: "nota"/"notas") */
   rotulo?: { singular: string; plural: string }
+  /** Seletor "por página" (opcional): valor atual + callback + opções */
+  porPagina?: number
+  onPorPagina?: (valor: number) => void
+  opcoesPorPagina?: number[]
   className?: string
 }
 
@@ -20,6 +30,9 @@ export default function Paginador({
   total,
   onMudar,
   rotulo = { singular: 'item', plural: 'itens' },
+  porPagina,
+  onPorPagina,
+  opcoesPorPagina = OPCOES_POR_PAGINA,
   className = '',
 }: PaginadorProps) {
   if (total <= 0) return null
@@ -36,9 +49,27 @@ export default function Paginador({
 
   return (
     <div className={`flex flex-wrap items-center justify-between gap-3 ${className}`}>
-      <p className="text-xs text-gray-500">
-        {total.toLocaleString('pt-BR')} {total === 1 ? rotulo.singular : rotulo.plural}
-      </p>
+      <div className="flex flex-wrap items-center gap-3">
+        <p className="text-xs text-gray-500">
+          {total.toLocaleString('pt-BR')} {total === 1 ? rotulo.singular : rotulo.plural}
+        </p>
+        {porPagina !== undefined && onPorPagina && (
+          <label className="flex items-center gap-1.5 text-xs text-gray-500">
+            por página:
+            <select
+              value={porPagina}
+              onChange={(e) => onPorPagina(Number(e.target.value))}
+              className="rounded-full border border-gray-200 bg-white px-2 py-1 text-xs font-medium text-gray-700"
+            >
+              {opcoesPorPagina.map((n) => (
+                <option key={n} value={n}>
+                  {n}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+      </div>
 
       {totalPaginas > 1 && (
         <div className="flex items-center gap-2">

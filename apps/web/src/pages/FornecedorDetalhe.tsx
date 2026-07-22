@@ -481,7 +481,17 @@ export default function FornecedorDetalhe() {
       const salvo = await editarFornecedor(fornecedor.id, campos)
       setFornecedor(salvo)
       preencherFormularios(salvo)
-      toast.success(mensagem)
+      // Pedido 1: se trocar o aprovador padrão reatribuiu notas 'recebida', avisa.
+      const reatribuidas = salvo.notas_atualizadas ?? 0
+      if (reatribuidas > 0) {
+        toast.success(
+          `${mensagem} ${reatribuidas} nota${reatribuidas > 1 ? 's' : ''} recebida${
+            reatribuidas > 1 ? 's' : ''
+          } atualizada${reatribuidas > 1 ? 's' : ''} pro novo aprovador.`,
+        )
+      } else {
+        toast.success(mensagem)
+      }
     } catch (e) {
       toast.error((e as Error).message)
     } finally {

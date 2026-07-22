@@ -43,6 +43,28 @@ function ymdMenosDias(ymd: string, dias: number): string {
   return d.toISOString().slice(0, 10);
 }
 
+/** AAAA-MM-DD mais N dias. */
+function ymdMaisDias(ymd: string, dias: number): string {
+  return ymdMenosDias(ymd, -dias);
+}
+
+/** Dias inteiros entre duas datas AAAA-MM-DD (b - a). */
+function diasEntre(a: string, b: string): number {
+  return Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86_400_000);
+}
+
+/** Etapa 4 do batch: próximo AVISO de um lembrete recorrente ("alerta dia X,
+ *  repetir a cada N dias até o OK"). Antes da data, é a própria data; depois,
+ *  o próximo múltiplo de N dias a partir dela (hoje conta como aviso do dia). */
+function proximoAviso(data: string, cadaDias: number, hoje: string): string {
+  if (hoje <= data) return data;
+  const passados = diasEntre(data, hoje);
+  const ciclos = Math.ceil(passados / cadaDias);
+  const candidato = ymdMaisDias(data, ciclos * cadaDias);
+  // Se hoje cai exatamente num ciclo, o aviso é HOJE.
+  return passados % cadaDias === 0 ? hoje : candidato;
+}
+
 /** Data da ocorrência mensal no mês informado (AAAA-MM), com o dia limitado ao
  *  último dia do mês (ex.: dia 31 em fevereiro cai no dia 28/29). */
 function ocorrenciaMensal(mes: string, diaMes: number): string {
@@ -77,6 +99,8 @@ type LinhaLembrete = {
   data: string | null;
   dia_mes: number | null;
   dias_antes: number;
+  /** Etapa 4 (0043): repetir o aviso a cada N dias após a data, até o OK. */
+  repetir_cada_dias: number | null;
   concluido: number;
   concluido_em: string | null;
   pago_referencia: string | null;
@@ -104,6 +128,12 @@ function paraContrato(
   notasPorCnpj?: Map<string, NotaDoMes>
 ) {
   const { resolvido, chegando } = derivar(l, hoje, mes);
+  // Etapa 4: quando o lembrete repete a cada N dias, calcula o próximo aviso
+  // (só informativo — o badge já fica aceso até o OK; isto diz QUANDO renovar).
+  const proximo_aviso =
+    l.repete_mensal === 0 && l.data && l.repetir_cada_dias && !resolvido
+      ? proximoAviso(l.data, l.repetir_cada_dias, hoje)
+      : null;
   return {
     id: l.id,
     texto: l.texto,
@@ -111,6 +141,8 @@ function paraContrato(
     data: l.data,
     dia_mes: l.dia_mes,
     dias_antes: l.dias_antes,
+    repetir_cada_dias: l.repetir_cada_dias,
+    proximo_aviso,
     concluido: l.concluido === 1,
     concluido_em: l.concluido_em,
     pago_referencia: l.pago_referencia,
@@ -181,6 +213,7 @@ type CamposLembrete = {
   data: string | null;
   diaMes: number | null;
   diasAntes: number;
+  repetirCadaDias: number | null;
   fornecedorCnpj: string | null;
 };
 
@@ -191,6 +224,7 @@ function lerCampos(corpo: {
   data?: unknown;
   dia_mes?: unknown;
   dias_antes?: unknown;
+  repetir_cada_dias?: unknown;
   fornecedor_cnpj?: unknown;
 }): { erro: string } | CamposLembrete {
   const texto = typeof corpo.texto === 'string' ? corpo.texto.trim() : '';
@@ -221,7 +255,10 @@ function lerCampos(corpo: {
     if (!Number.isInteger(dia) || dia < 1 || dia > 31) {
       return { erro: 'Escolha o dia do mês (1 a 31) do lembrete que se repete.' };
     }
-    return { texto, repeteMensal: 1, data: null, diaMes: dia, diasAntes, fornecedorCnpj };
+    return {
+      texto, repeteMensal: 1, data: null, diaMes: dia, diasAntes,
+      repetirCadaDias: null, fornecedorCnpj,
+    };
   }
 
   // Data única — a data é opcional (lembrete "solto" sem prazo é permitido)
@@ -230,7 +267,18 @@ function lerCampos(corpo: {
     if (!dataValida(corpo.data)) return { erro: 'Data inválida — use o formato AAAA-MM-DD.' };
     data = corpo.data;
   }
-  return { texto, repeteMensal: 0, data, diaMes: null, diasAntes, fornecedorCnpj };
+
+  // Etapa 4: "avisar a cada N dias após a data" (até dar o OK). Só com data.
+  let repetirCadaDias: number | null = null;
+  if (corpo.repetir_cada_dias !== undefined && corpo.repetir_cada_dias !== null && corpo.repetir_cada_dias !== '') {
+    const n = Number(corpo.repetir_cada_dias);
+    if (!Number.isInteger(n) || n < 1 || n > 365) {
+      return { erro: 'Repetir o aviso: use um número de dias entre 1 e 365.' };
+    }
+    if (!data) return { erro: 'Pra repetir o aviso, o lembrete precisa de uma data.' };
+    repetirCadaDias = n;
+  }
+  return { texto, repeteMensal: 0, data, diaMes: null, diasAntes, repetirCadaDias, fornecedorCnpj };
 }
 
 // GET /api/lembretes — só os do usuário logado; abertos primeiro
@@ -239,7 +287,7 @@ lembretesRouter.get('/', async (c) => {
   const hoje = hojeBr();
   const mes = hoje.slice(0, 7);
   const { results } = await c.env.DB.prepare(
-    `SELECT id, texto, repete_mensal, data, dia_mes, dias_antes,
+    `SELECT id, texto, repete_mensal, data, dia_mes, dias_antes, repetir_cada_dias,
             concluido, concluido_em, pago_referencia, fornecedor_cnpj,
             criado_em, atualizado_em
        FROM lembretes
@@ -267,7 +315,7 @@ lembretesRouter.get('/contador', async (c) => {
   const hoje = hojeBr();
   const mes = hoje.slice(0, 7);
   const { results } = await c.env.DB.prepare(
-    `SELECT id, texto, repete_mensal, data, dia_mes, dias_antes,
+    `SELECT id, texto, repete_mensal, data, dia_mes, dias_antes, repetir_cada_dias,
             concluido, concluido_em, pago_referencia, fornecedor_cnpj,
             criado_em, atualizado_em
        FROM lembretes WHERE usuario_id = ?`
@@ -294,9 +342,9 @@ lembretesRouter.post('/', async (c) => {
   const agora = new Date().toISOString();
   await c.env.DB.prepare(
     `INSERT INTO lembretes
-       (id, usuario_id, texto, repete_mensal, data, dia_mes, dias_antes,
+       (id, usuario_id, texto, repete_mensal, data, dia_mes, dias_antes, repetir_cada_dias,
         concluido, concluido_em, pago_referencia, fornecedor_cnpj, criado_em, atualizado_em)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, ?, ?, ?)`
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, ?, ?, ?)`
   )
     .bind(
       id,
@@ -306,6 +354,7 @@ lembretesRouter.post('/', async (c) => {
       campos.data,
       campos.diaMes,
       campos.diasAntes,
+      campos.repetirCadaDias,
       campos.fornecedorCnpj,
       agora,
       agora
@@ -342,7 +391,7 @@ lembretesRouter.put('/:id', async (c) => {
   await c.env.DB.prepare(
     `UPDATE lembretes
         SET texto = ?, repete_mensal = ?, data = ?, dia_mes = ?, dias_antes = ?,
-            fornecedor_cnpj = ?, atualizado_em = ?
+            repetir_cada_dias = ?, fornecedor_cnpj = ?, atualizado_em = ?
       WHERE id = ? AND usuario_id = ?`
   )
     .bind(
@@ -351,6 +400,7 @@ lembretesRouter.put('/:id', async (c) => {
       campos.data,
       campos.diaMes,
       campos.diasAntes,
+      campos.repetirCadaDias,
       campos.fornecedorCnpj,
       new Date().toISOString(),
       id,

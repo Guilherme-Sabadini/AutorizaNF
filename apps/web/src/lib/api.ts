@@ -221,6 +221,656 @@ export async function salvarAlertaRecorrente(
   })
 }
 
+/** Um item da nota que veio acima do preço justo aprendido (a "tríade"). */
+export interface AchadoCusto {
+  descricao: string
+  /** Preço que o sistema aprendeu como normal (centavos/unidade). */
+  preco_justo: number
+  /** Preço unitário da nota atual (centavos). */
+  preco_atual: number
+  excesso_pct: number
+  /** Quanto acima por unidade (centavos). */
+  excesso_por_unidade: number
+  /** Quanto essa nota paga a mais agora (centavos). */
+  excesso_nesta_nota: number
+  /** Volume estimado do produto por ano (unidades). */
+  volume_anual_estimado: number
+  /** Quanto o aumento custa em 12 meses no seu volume (centavos). */
+  custo_futuro_12m: number
+  classificacao: 'estavel' | 'pico' | 'degrau'
+  /** Mensagem pronta pra pedir revisão ao fornecedor. */
+  contestacao: string
+}
+
+export interface CustoNota {
+  fornecedor: string | null
+  total_itens: number
+  /** Quantos itens têm código (rastreáveis no tempo). */
+  com_codigo: number
+  achados: AchadoCusto[]
+  total_nesta_nota: number
+  total_futuro_12m: number
+}
+
+/** "O Olho" do custo: roda a tríade nos itens da nota contra o histórico. */
+export async function custoDaNota(id: string): Promise<CustoNota> {
+  const dados = await requisitar<{ ok: true } & CustoNota>(`/api/notas/${id}/custo`)
+  return {
+    fornecedor: dados.fornecedor,
+    total_itens: dados.total_itens,
+    com_codigo: dados.com_codigo,
+    achados: dados.achados,
+    total_nesta_nota: dados.total_nesta_nota,
+    total_futuro_12m: dados.total_futuro_12m,
+  }
+}
+
+/** Reprocessa os XMLs antigos (snapshots) pra preencher o histórico de itens. */
+export async function reprocessarItens(
+  limite = 100,
+): Promise<{ processadas: number; com_itens: number; itens_gravados: number; restantes: number }> {
+  return requisitar(`/api/notas/reprocessar-itens?limite=${limite}`, { method: 'POST' })
+}
+
+// ---- Painel de Custo (a área "onde dá pra economizar" + "o que mudou") ----
+
+export interface PrecoDeFornecedor {
+  cnpj: string
+  fornecedor: string
+  /** Nome do produto como ESTE fornecedor chama (pra conferir se é o mesmo). */
+  descricao: string
+  /** Mediana do preço unitário em centavos. */
+  preco: number
+  compras: number
+  volume_anual: number
+}
+
+export interface OportunidadeEconomia {
+  /** Chave do produto (abre o drill-down das compras). */
+  chave: string
+  ncm: string
+  /** Nº de peça compartilhado entre fornecedores (confirma "mesmo item"), se houver. */
+  numero_peca: string | null
+  descricao: string
+  unidade: string | null
+  /** Do mais barato pro mais caro. */
+  fornecedores: PrecoDeFornecedor[]
+  mais_barato: PrecoDeFornecedor
+  economia_pct: number
+  /** Diferença por unidade em centavos (mais caro − mais barato). */
+  economia_por_unidade: number
+  /** Economia anual estimada movendo o volume caro pro mais barato (centavos). */
+  economia_anual: number
+}
+
+export interface MudancaPreco {
+  /** Chave do produto-no-fornecedor (abre o drill-down das compras). */
+  chave: string
+  cnpj: string | null
+  fornecedor: string | null
+  descricao: string
+  unidade: string | null
+  preco_anterior: number
+  preco_atual: number
+  variacao_pct: number
+  classificacao: 'estavel' | 'pico' | 'degrau'
+  impacto_anual: number
+}
+
+export interface PainelCusto {
+  estado: {
+    notas_total: number
+    notas_com_itens: number
+    itens_total: number
+    /** NF-e-XML que ainda precisam do "Reconstruir histórico" pra entrar na comparação. */
+    pendentes_backfill: number
+    fornecedores: number
+    /** Produtos distintos (por NCM) rastreados. */
+    produtos: number
+    /** Produtos que aparecem em 2+ fornecedores (dá pra comparar). */
+    produtos_comparaveis: number
+  }
+  placar: {
+    economia_anual: number
+    impacto_anual: number
+    oportunidades: number
+    produtos_subindo: number
+  }
+  economias: OportunidadeEconomia[]
+  mudancas: MudancaPreco[]
+}
+
+/** A área "Custo": estado + placar + onde economizar + o que mudou de preço. */
+export async function painelCusto(): Promise<PainelCusto> {
+  const d = await requisitar<{ ok: true } & PainelCusto>('/api/notas/custo-painel')
+  return { estado: d.estado, placar: d.placar, economias: d.economias, mudancas: d.mudancas }
+}
+
+export type PeriodoVeiculo = 90 | 365 | 'tudo'
+
+export interface CustoVeiculo {
+  placa: string
+  /** Gasto no período (centavos). */
+  total: number
+  notas: number
+  /** Variação vs período anterior (%); null sem base. */
+  variacao_pct: number | null
+  top_itens: { descricao: string; total: number }[]
+  /** Está no cadastro da frota? */
+  cadastrado: boolean
+  renavam: string | null
+  tipo: string | null
+  marca_modelo: string | null
+  ano_modelo: number | null
+}
+
+export interface CustoVeiculos {
+  dias: number | null
+  veiculos: CustoVeiculo[]
+  /** Gasto total da frota no período (centavos). */
+  total_gasto: number
+  /** Quantos veículos tiveram custo no período. */
+  com_custo: number
+  /** Placas com custo que NÃO estão no cadastro. */
+  nao_cadastrados: number
+  /** Total de veículos no cadastro. */
+  frota_total: number
+  /** Mediana dos gastos (pra marcar "alto"). */
+  mediana: number
+}
+
+/** Custo por veículo (placa) no período, em cima do cadastro da frota. */
+export async function custoVeiculos(dias: PeriodoVeiculo): Promise<CustoVeiculos> {
+  const d = await requisitar<{ ok: true } & CustoVeiculos>(`/api/notas/custo-veiculos?dias=${dias}`)
+  return {
+    dias: d.dias,
+    veiculos: d.veiculos,
+    total_gasto: d.total_gasto,
+    com_custo: d.com_custo,
+    nao_cadastrados: d.nao_cadastrados,
+    frota_total: d.frota_total,
+    mediana: d.mediana,
+  }
+}
+
+// ---- Etapa 8: relatórios de custo (série, ranking, comparador, modelos) ----
+
+export interface PontoMes {
+  /** AAAA-MM. */
+  mes: string
+  total: number
+  notas: number
+}
+
+export interface SerieCusto {
+  inicio: string
+  serie: PontoMes[]
+  total_periodo: number
+  tendencia: 'subindo' | 'caindo' | 'estavel' | null
+  variacao_pct: number | null
+  top_fornecedores: { nome: string; total: number; notas: number }[]
+  por_categoria: { nome: string; total: number; notas: number }[]
+  itens: number
+  canonicos: number
+  fornecedores_com_item: number
+}
+
+/** A curva de gasto mês a mês (gráfico) + os recortes de apoio do período. */
+export async function serieCusto(meses = 12): Promise<SerieCusto> {
+  const d = await requisitar<{ ok: true } & SerieCusto>(`/api/custo/serie?meses=${meses}`)
+  return {
+    inicio: d.inicio,
+    serie: d.serie,
+    total_periodo: d.total_periodo,
+    tendencia: d.tendencia,
+    variacao_pct: d.variacao_pct,
+    top_fornecedores: d.top_fornecedores,
+    por_categoria: d.por_categoria,
+    itens: d.itens,
+    canonicos: d.canonicos,
+    fornecedores_com_item: d.fornecedores_com_item,
+  }
+}
+
+export interface RankingFornecedor {
+  cnpj: string
+  fornecedor: string
+  gasto_total: number
+  produtos: number
+  produtos_comparados: number
+  vezes_mais_barato: number
+  vezes_mais_caro: number
+  /** Quanto ele custa a mais que o mais barato, em 12 meses (centavos). */
+  sobrepreco_anual: number
+  /** 100 = sempre o mais barato; 120 = 20% acima na média. null sem comparação. */
+  indice_preco: number | null
+}
+
+export interface RankingCusto {
+  ranking: RankingFornecedor[]
+  total_sobrepreco_anual: number
+  fornecedores: number
+  comparaveis: number
+}
+
+/** Ranking de fornecedores pelos produtos que repetem entre eles. */
+export async function rankingCusto(): Promise<RankingCusto> {
+  const d = await requisitar<{ ok: true } & RankingCusto>('/api/custo/fornecedores')
+  return {
+    ranking: d.ranking,
+    total_sobrepreco_anual: d.total_sobrepreco_anual,
+    fornecedores: d.fornecedores,
+    comparaveis: d.comparaveis,
+  }
+}
+
+export interface LinhaComparacao {
+  chave: string
+  descricao: string
+  unidade: string | null
+  descricao_a: string
+  descricao_b: string
+  preco_a: number
+  preco_b: number
+  diferenca_pct: number
+  vencedor: 'a' | 'b' | 'empate'
+  volume_anual: number
+  economia_anual: number
+}
+
+export interface ComparacaoFornecedores {
+  disponiveis: { cnpj: string; nome: string; itens: number }[]
+  a?: { cnpj: string; nome: string }
+  b?: { cnpj: string; nome: string }
+  comparacao: {
+    linhas: LinhaComparacao[]
+    itens_em_comum: number
+    economia_anual: number
+    vitorias_a: number
+    vitorias_b: number
+    sem_itens_em_comum: boolean
+  } | null
+}
+
+/** Compara DOIS fornecedores item a item (sem os dois CNPJs, só lista quem dá). */
+export async function compararFornecedoresCusto(
+  a?: string,
+  b?: string,
+): Promise<ComparacaoFornecedores> {
+  const q = a && b ? `?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}` : ''
+  const d = await requisitar<{ ok: true } & ComparacaoFornecedores>(`/api/custo/comparar${q}`)
+  return { disponiveis: d.disponiveis, a: d.a, b: d.b, comparacao: d.comparacao }
+}
+
+export interface ItemDoModelo {
+  descricao: string
+  total: number
+  categoria: string | null
+  /** A tabela editável diz se essa categoria costuma servir entre anos. */
+  compativel_entre_anos: boolean | null
+}
+
+export interface CustoModelo {
+  modelo: string
+  rotulo: string
+  tipo: string | null
+  veiculos: number
+  veiculos_com_gasto: number
+  notas: number
+  total: number
+  media_por_veiculo: number
+  anos: number[]
+  top_itens: ItemDoModelo[]
+  placas: { placa: string; total: number; ano_modelo: number | null }[]
+}
+
+export interface CustoModelos {
+  dias: number | 'tudo'
+  modelos: CustoModelo[]
+  total: number
+  veiculos_na_frota: number
+}
+
+/** Gasto por MODELO de veículo (junta as grafias do cadastro). */
+export async function custoModelos(dias: PeriodoVeiculo): Promise<CustoModelos> {
+  const d = await requisitar<{ ok: true } & CustoModelos>(`/api/custo/modelos?dias=${dias}`)
+  return { dias: d.dias, modelos: d.modelos, total: d.total, veiculos_na_frota: d.veiculos_na_frota }
+}
+
+export interface CompraDoProduto {
+  nota_id: string | null
+  cnpj: string | null
+  fornecedor: string | null
+  descricao: string
+  unidade: string | null
+  quantidade: number
+  preco: number
+  total: number
+  data: string
+  /** Preço descartado da conta por ser artefato de escala (10×/100×). */
+  suspeito: boolean
+  numero: string | null
+  data_emissao: string | null
+}
+
+export interface ProdutoDetalhe {
+  chave: string
+  descricao: string
+  unidade: string | null
+  compras: CompraDoProduto[]
+  serie: { data: string; preco: number }[]
+  analise: {
+    atual: number
+    baseline: number
+    variacao_pct: number
+    tendencia: 'subindo' | 'caindo' | 'estavel'
+    classificacao: 'estavel' | 'pico' | 'degrau'
+  } | null
+}
+
+/** Drill-down: todas as compras de um produto (o "abre a conta"). */
+export async function produtoDoCusto(chave: string): Promise<ProdutoDetalhe> {
+  const d = await requisitar<{ ok: true } & ProdutoDetalhe>(
+    `/api/custo/produto?chave=${encodeURIComponent(chave)}`,
+  )
+  return {
+    chave: d.chave,
+    descricao: d.descricao,
+    unidade: d.unidade,
+    compras: d.compras,
+    serie: d.serie,
+    analise: d.analise,
+  }
+}
+
+// ---- Etapa 9: peça essencial trocada antes da hora ----
+
+export interface TrocaPrecipitada {
+  placa: string
+  produto: string
+  descricao: string
+  categoria: string
+  /** false = a categoria é só sugestão do sistema (ainda não confirmada). */
+  categoria_confirmada: boolean
+  dias_entre: number
+  intervalo_dias: number
+  antecipacao_dias: number
+  anterior: { nota_id: string | null; numero: string | null; data: string; valor: number }
+  atual: { nota_id: string | null; numero: string | null; data: string; valor: number }
+  frase: string
+}
+
+export interface TrocasPrecipitadas {
+  dias: number | 'tudo'
+  trocas: TrocaPrecipitada[]
+  total: number
+  compras_vigiadas: number
+  placas_vigiadas: number
+  pecas_vigiadas: number
+  /** Quanto custaram as compras repetidas apontadas (centavos). */
+  custo_repeticoes: number
+}
+
+/** Peça essencial comprada de novo pra mesma placa antes do intervalo esperado. */
+export async function trocasPrecipitadas(dias: PeriodoVeiculo): Promise<TrocasPrecipitadas> {
+  const d = await requisitar<{ ok: true } & TrocasPrecipitadas>(`/api/custo/trocas?dias=${dias}`)
+  return {
+    dias: d.dias,
+    trocas: d.trocas,
+    total: d.total,
+    compras_vigiadas: d.compras_vigiadas,
+    placas_vigiadas: d.placas_vigiadas,
+    pecas_vigiadas: d.pecas_vigiadas,
+    custo_repeticoes: d.custo_repeticoes,
+  }
+}
+
+export interface CategoriaPeca {
+  id: string
+  categoria: string
+  palavras_chave: string
+  compativel_entre_anos: number
+  essencial: number
+  intervalo_dias: number | null
+  observacao: string | null
+}
+
+/** A tabela EDITÁVEL de categorias de peça (compatibilidade entre anos). */
+export async function listarCategoriasPeca(): Promise<CategoriaPeca[]> {
+  const d = await requisitar<{ ok: true; categorias: CategoriaPeca[] }>('/api/custo/categorias-peca')
+  return d.categorias
+}
+
+export type DadosCategoriaPeca = {
+  categoria: string
+  palavras_chave: string
+  compativel_entre_anos: boolean
+  essencial: boolean
+  intervalo_dias: number | null
+  observacao: string | null
+}
+
+export async function criarCategoriaPeca(dados: DadosCategoriaPeca): Promise<{ id: string }> {
+  return requisitar('/api/custo/categorias-peca', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(dados),
+  })
+}
+
+export async function editarCategoriaPeca(id: string, dados: DadosCategoriaPeca): Promise<void> {
+  await requisitar(`/api/custo/categorias-peca/${id}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(dados),
+  })
+}
+
+export async function excluirCategoriaPeca(id: string): Promise<void> {
+  await requisitar(`/api/custo/categorias-peca/${id}`, { method: 'DELETE' })
+}
+
+export interface ItemComCategoria {
+  id: string
+  nome: string
+  unidade_canonica: string | null
+  ncm: string | null
+  categoria_peca: string | null
+  compras: number
+  /** O que o sistema SUGERE pelas palavras-chave (você confirma). */
+  sugestao: string | null
+}
+
+export async function itensComCategoria(): Promise<{
+  itens: ItemComCategoria[]
+  categorias: string[]
+  sem_confirmacao: number
+}> {
+  const d = await requisitar<{
+    ok: true
+    itens: ItemComCategoria[]
+    categorias: string[]
+    sem_confirmacao: number
+  }>('/api/custo/itens-categoria')
+  return { itens: d.itens, categorias: d.categorias, sem_confirmacao: d.sem_confirmacao }
+}
+
+/** Confirma (ou limpa, com null) a categoria de um item canônico. */
+export async function confirmarCategoriaItem(id: string, categoria: string | null): Promise<void> {
+  await requisitar(`/api/custo/item/${id}/categoria`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ categoria }),
+  })
+}
+
+// ---- Cadastro de veículos (frota) ----
+
+export interface Veiculo {
+  id: string
+  placa: string
+  renavam: string | null
+  ano_modelo: number | null
+  ano_fabricacao: number | null
+  tipo: string | null
+  tipo_carreta: string | null
+  marca_modelo: string | null
+  chassi: string | null
+  cidade: string | null
+  ativo: number
+  criado_em: string
+  atualizado_em: string | null
+}
+
+export interface ContadoresFrota {
+  total: number
+  ativos: number
+  cavalos: number
+  carretas: number
+}
+
+export interface DadosVeiculo {
+  placa?: string
+  renavam?: string | null
+  ano_modelo?: number | null
+  ano_fabricacao?: number | null
+  tipo?: string | null
+  tipo_carreta?: string | null
+  marca_modelo?: string | null
+  chassi?: string | null
+  cidade?: string | null
+}
+
+export async function listarVeiculos(params: {
+  busca?: string
+  ativo?: '1' | '0'
+  pagina?: number
+  por_pagina?: number
+}): Promise<{ veiculos: Veiculo[]; contadores: ContadoresFrota; paginacao: Paginacao }> {
+  const q = new URLSearchParams()
+  if (params.busca) q.set('busca', params.busca)
+  if (params.ativo) q.set('ativo', params.ativo)
+  if (params.pagina) q.set('pagina', String(params.pagina))
+  if (params.por_pagina) q.set('por_pagina', String(params.por_pagina))
+  return requisitar(`/api/veiculos?${q.toString()}`)
+}
+
+export async function criarVeiculo(dados: DadosVeiculo): Promise<{ id: string }> {
+  return requisitar('/api/veiculos', { method: 'POST', body: JSON.stringify(dados) })
+}
+
+export async function editarVeiculo(id: string, dados: DadosVeiculo): Promise<{ ok: true }> {
+  return requisitar(`/api/veiculos/${id}`, { method: 'PUT', body: JSON.stringify(dados) })
+}
+
+export async function ativarVeiculo(id: string, ativo: boolean): Promise<{ ok: true }> {
+  return requisitar(`/api/veiculos/${id}/ativo`, { method: 'POST', body: JSON.stringify({ ativo }) })
+}
+
+export async function excluirVeiculo(id: string): Promise<{ ok: true }> {
+  return requisitar(`/api/veiculos/${id}`, { method: 'DELETE' })
+}
+
+// ---- Itens canônicos (Etapa 7 — "é a mesma peça?") ----
+
+export interface Canonico {
+  id: string
+  nome: string
+  unidade_canonica: string | null
+  ncm: string | null
+  n_itens: number
+  n_fornecedores: number
+}
+
+export interface CanonicoItemFornecedor {
+  emitente_cnpj: string | null
+  codigo: string | null
+  descricao: string | null
+  unidade: string | null
+  compras: number
+  fornecedor_nome: string | null
+  fornecedor_apelido: string | null
+}
+
+export async function listarCanonicos(params: {
+  busca?: string
+  comparavel?: boolean
+  pagina: number
+  por_pagina: number
+}): Promise<{ canonicos: Canonico[]; paginacao: Paginacao }> {
+  const q = new URLSearchParams()
+  if (params.busca) q.set('busca', params.busca)
+  if (params.comparavel) q.set('comparavel', '1')
+  q.set('pagina', String(params.pagina))
+  q.set('por_pagina', String(params.por_pagina))
+  return requisitar(`/api/canonicos?${q.toString()}`)
+}
+
+export async function obterCanonico(
+  id: string,
+): Promise<{ canonico: Canonico; itens: CanonicoItemFornecedor[] }> {
+  return requisitar(`/api/canonicos/${id}`)
+}
+
+export async function renomearCanonico(
+  id: string,
+  dados: { nome?: string; unidade_canonica?: string },
+): Promise<{ ok: true }> {
+  return requisitar(`/api/canonicos/${id}`, { method: 'PUT', body: JSON.stringify(dados) })
+}
+
+export async function juntarCanonicos(para: string, de: string[]): Promise<{ ok: true; juntados: number }> {
+  return requisitar('/api/canonicos/merge', { method: 'POST', body: JSON.stringify({ para, de }) })
+}
+
+export async function separarProdutoCanonico(
+  id: string,
+  cnpj: string,
+  codigo: string,
+): Promise<{ ok: true; id: string }> {
+  return requisitar(`/api/canonicos/${id}/separar`, {
+    method: 'POST',
+    body: JSON.stringify({ cnpj, codigo }),
+  })
+}
+
+export async function reprocessarCanonicos(): Promise<{
+  processados: number
+  canonicos_novos: number
+  restantes: number
+}> {
+  return requisitar('/api/canonicos/reprocessar', { method: 'POST' })
+}
+
+// ---- Ficha do veículo (identidade + custo + notas) ----
+
+export interface NotaDoVeiculo {
+  id: string
+  numero: string | null
+  emitente_nome: string | null
+  /** Valor da nota atribuído a ESTE veículo (líquido ÷ nº de placas). */
+  valor_atribuido: number
+  compartilhada: boolean
+  n_placas: number
+  data: string
+  data_emissao: string | null
+}
+
+export interface FichaVeiculo {
+  veiculo: Veiculo
+  dias: number | null
+  total: number
+  total_anterior: number
+  variacao_pct: number | null
+  notas_no_periodo: number
+  notas: NotaDoVeiculo[]
+  top_itens: { descricao: string; total: number }[]
+}
+
+export async function fichaVeiculo(id: string, dias: PeriodoVeiculo): Promise<FichaVeiculo> {
+  return requisitar<FichaVeiculo>(`/api/veiculos/${id}/ficha?dias=${dias}`)
+}
+
 export interface DadosAnalise {
   tipo: TipoNota
   // NF-e/CT-e sempre tem chave; NFS-e lida de PDF nunca tem
@@ -281,6 +931,8 @@ export interface ResultadoAnalise {
   origem_sugestao: 'fornecedor' | 'filial' | 'uf' | 'regra' | null
   /** Placa achada por regex no documento (Etapa A) — só preview; quem manda é o cadastro */
   placa: string | null
+  /** true = a placa achada NÃO está na frota cadastrada (confira) */
+  placa_fora_frota?: boolean
   /** Recusa anterior parecida do mesmo fornecedor (Etapa C3) — null se não há */
   alerta_recusa: AlertaRecusa | null
   // ---- Política do fornecedor (Fase 1) ----
@@ -325,6 +977,16 @@ export interface NotaResumo {
   fornecedor_placa_dispensada: boolean
   /** true = esta nota pede códigos de estoque na aprovação (Etapa 5) */
   estoque: boolean
+  /** true = esta nota vai pra fila do Estoque (destino = Estoque, sem gestor) */
+  rota_estoque?: boolean
+  /** true = o fornecedor tem o Estoque como aprovador padrão (0036) */
+  fornecedor_rota_estoque?: boolean
+  /** true = a placa da nota NÃO está na frota cadastrada (badge "confira") */
+  placa_fora_frota?: boolean
+  /** Quem decidiu (0042): 'gestor'|'pagina_aprovador'|'admin'|'auto'|'estoque' */
+  decisao_origem?: string | null
+  /** true = autorizada com ressalva (badge amarelo) */
+  com_ressalva?: boolean
 }
 
 export interface EventoAuditoria {
@@ -375,6 +1037,8 @@ export interface NotaDetalhe extends NotaResumo {
   guias: GuiaResumo[]
   /** true = nota arquivada (fornecedor filtrado, 0037) — mostra "recuperar" */
   descartada?: boolean
+  /** true = nota roteada pra fila COMPARTILHADA do estoque (0036), sem gestor */
+  rota_estoque?: boolean
   /** Códigos digitados pelo gestor na aprovação — null se não preencheu */
   codigos_itens: CodigosEstoque | null
   /** Itens do documento (descrição/valor) — [] quando não há */
@@ -454,6 +1118,28 @@ export interface FiltrosNotas {
   data_de?: string
   data_ate?: string
   busca?: string
+  /** ---- Filtros Detalhados (painel avançado) ---- */
+  /** Categoria da nota (nome canônico em minúsculas) */
+  categoria?: string
+  /** Período por data de ENTRADA no sistema (criada_em) — AAAA-MM-DD */
+  criada_de?: string
+  criada_ate?: string
+  /** Faixa de valor líquido, em CENTAVOS (inteiro) */
+  valor_min?: number
+  valor_max?: number
+  /** Só notas de manutenção marcadas "sem placa" (badge ⚠) */
+  sem_placa?: boolean
+  /** Placa (trecho); casa n.placa e a lista JSON n.placas */
+  placa?: string
+  /** Marcadores */
+  com_ressalva?: boolean
+  recorrente?: boolean
+  com_retencao?: boolean
+  rota_estoque?: boolean
+  pede_codigo?: boolean
+  /** Despesas Gerais: sem placa OU placa que não está na frota (não é de um
+   *  caminhão específico) */
+  despesas_gerais?: boolean
   /** Paginação (Fase 1) — ausente = traz tudo (compat) */
   pagina?: number
   por_pagina?: number
@@ -768,16 +1454,18 @@ export async function listarNotasFornecedor(id: string): Promise<NotaDoFornecedo
 export async function editarFornecedor(
   id: string,
   campos: CamposEditaveisFornecedor,
-): Promise<Fornecedor> {
-  const dados = await requisitar<{ ok: true; fornecedor: Fornecedor }>(
-    `/api/fornecedores/${id}`,
-    {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(campos),
-    },
-  )
-  return dados.fornecedor
+): Promise<Fornecedor & { notas_atualizadas?: number }> {
+  const dados = await requisitar<{
+    ok: true
+    fornecedor: Fornecedor
+    /** Quantas notas 'recebida' foram reatribuídas ao novo aprovador padrão */
+    notas_atualizadas?: number
+  }>(`/api/fornecedores/${id}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(campos),
+  })
+  return { ...dados.fornecedor, notas_atualizadas: dados.notas_atualizadas }
 }
 
 /** Funde dois cadastros duplicados: o vencedor herda o que não tem e o
@@ -884,6 +1572,20 @@ function queryFiltrosNotas(filtros: FiltrosNotas): URLSearchParams {
   if (filtros.data_de) params.set('data_de', filtros.data_de)
   if (filtros.data_ate) params.set('data_ate', filtros.data_ate)
   if (filtros.busca) params.set('busca', filtros.busca)
+  // Filtros Detalhados
+  if (filtros.categoria) params.set('categoria', filtros.categoria)
+  if (filtros.criada_de) params.set('criada_de', filtros.criada_de)
+  if (filtros.criada_ate) params.set('criada_ate', filtros.criada_ate)
+  if (filtros.valor_min != null) params.set('valor_min', String(filtros.valor_min))
+  if (filtros.valor_max != null) params.set('valor_max', String(filtros.valor_max))
+  if (filtros.sem_placa) params.set('sem_placa', '1')
+  if (filtros.placa) params.set('placa', filtros.placa)
+  if (filtros.com_ressalva) params.set('com_ressalva', '1')
+  if (filtros.recorrente) params.set('recorrente', '1')
+  if (filtros.com_retencao) params.set('com_retencao', '1')
+  if (filtros.rota_estoque) params.set('rota_estoque', '1')
+  if (filtros.pede_codigo) params.set('pede_codigo', '1')
+  if (filtros.despesas_gerais) params.set('despesas_gerais', '1')
   if (filtros.descartada) params.set('descartada', '1')
   return params
 }
@@ -927,15 +1629,15 @@ export async function atualizarPlacaNota(
   return dados.nota
 }
 
-/** Envia um anexo (OS/comprovante/foto) pra nota (Fase 3E). */
+/** Envia UM ou VÁRIOS anexos (OS/comprovante/foto) pra nota (Fase 3E). */
 export async function enviarAnexoNota(
   id: string,
-  arquivo: File,
+  arquivos: File[],
   tipo: 'os' | 'outro',
   lerIa = false,
 ): Promise<NotaDetalhe> {
   const form = new FormData()
-  form.append('arquivo', arquivo)
+  for (const arquivo of arquivos) form.append('arquivos', arquivo)
   form.append('tipo', tipo)
   // Estágio 5: leitura por IA da OS é opt-in — só manda 'sim' quando pedida.
   if (lerIa) form.append('ler_ia', 'sim')
@@ -1016,6 +1718,9 @@ export interface CamposEditaveisNota {
   natureza_operacao?: string | null
   uf_emitente?: string | null
   gestor_id?: string
+  /** true = roteia a nota pra fila COMPARTILHADA do estoque (0036), sem gestor.
+   *  Exclusivo com gestor_id — mande um OU outro. */
+  rota_estoque?: boolean
   /** Flag "pedir códigos de estoque" desta nota (Etapa 5) */
   estoque?: boolean
 }
@@ -1153,11 +1858,17 @@ export async function baixarArquivoProtegido(
 
 /**
  * Baixa o LOTE em PDF único das notas que batem os filtros (Fatia 3). Junta os
- * DANFE/DANFSe numa ordem só. Em erro (nenhuma nota, ou lote grande demais),
- * lê a mensagem do servidor pra explicar pro usuário.
+ * DANFE/DANFSe numa ordem só. `opcoes.organizado` (não é o padrão) agrupa por
+ * dia > fornecedor > filial e põe uma página separadora por grupo. Em erro
+ * (nenhuma nota, ou lote grande demais), lê a mensagem do servidor.
  */
-export async function baixarLotePdf(filtros: FiltrosNotas = {}): Promise<void> {
-  const query = queryFiltrosNotas(filtros).toString()
+export async function baixarLotePdf(
+  filtros: FiltrosNotas = {},
+  opcoes: { organizado?: boolean } = {},
+): Promise<void> {
+  const params = queryFiltrosNotas(filtros)
+  if (opcoes.organizado) params.set('ordenar', 'organizado')
+  const query = params.toString()
   const chaveSessao = obterChaveSessao()
   const cabecalhos = new Headers()
   if (chaveSessao) cabecalhos.set('Authorization', `Bearer ${chaveSessao}`)
@@ -1189,7 +1900,7 @@ export async function baixarLotePdf(filtros: FiltrosNotas = {}): Promise<void> {
   const url = URL.createObjectURL(blob)
   const ancora = document.createElement('a')
   ancora.href = url
-  ancora.download = `notas-lote-${new Date().toISOString().slice(0, 10)}.pdf`
+  ancora.download = `notas-lote-${opcoes.organizado ? 'organizado' : new Date().toISOString().slice(0, 10)}.pdf`
   document.body.appendChild(ancora)
   ancora.click()
   ancora.remove()
@@ -1266,6 +1977,34 @@ export async function codigoEstoque(
   return dados.codigos
 }
 
+/** Registrar/ajustar a(s) placa(s) da nota pelo estoque (Frente 2). */
+export async function placaEstoque(notaId: string, placas: string[]): Promise<string[]> {
+  const dados = await requisitar<{ ok: true; placas: string[] }>(
+    `/api/estoque/${notaId}/placa`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ placas }),
+    },
+  )
+  return dados.placas
+}
+
+/** Anexar UM ou VÁRIOS arquivos (foto/PDF) pelo estoque — viram anexos da nota
+ *  pro admin. Devolve a lista do que entrou. */
+export async function anexarEstoque(
+  notaId: string,
+  arquivos: File[],
+): Promise<{ id: string; nome: string }[]> {
+  const form = new FormData()
+  for (const arquivo of arquivos) form.append('arquivos', arquivo)
+  const dados = await requisitar<{ ok: true; anexos: { id: string; nome: string }[] }>(
+    `/api/estoque/${notaId}/anexo`,
+    { method: 'POST', body: form },
+  )
+  return dados.anexos
+}
+
 /** Documento da nota de estoque (PDF/XML) — abrir via blob protegido. */
 export function caminhoArquivoEstoque(notaId: string): string {
   return `/api/estoque/${notaId}/arquivo`
@@ -1303,6 +2042,63 @@ export async function listarFilaPagar(): Promise<{
     total_centavos: number
   }>('/api/notas/a-pagar')
   return { notas: dados.notas, total_centavos: dados.total_centavos }
+}
+
+// ---------- Autorizados (histórico de decisões) ----------
+
+export type TipoDecisao = 'autorizada' | 'com_ressalva' | 'recusada'
+
+export interface Autorizacao {
+  nota_id: string
+  numero: string | null
+  emitente_nome: string | null
+  valor: number | null
+  tipo: TipoNota
+  status: StatusNota
+  decisao: TipoDecisao
+  /** Quem decidiu (gestor, admin, estoque ou página do aprovador) */
+  autorizador: string
+  /** 'admin' | 'estoque' | 'pagina_aprovador' | null (gestor via magic link) */
+  origem: string | null
+  /** Data/hora ISO da decisão */
+  quando: string
+  observacao: string | null
+  ressalva: string | null
+  motivo: string | null
+  placas: string[]
+  /** Códigos de estoque conferidos (JSON já parseado) — formato variado */
+  codigos: unknown
+}
+
+export interface FiltrosAutorizacoes {
+  autorizador?: string
+  de?: string
+  ate?: string
+  decisao?: TipoDecisao
+  pagina?: number
+  por_pagina?: number
+}
+
+export async function listarAutorizacoes(filtros: FiltrosAutorizacoes = {}): Promise<{
+  decisoes: Autorizacao[]
+  autorizadores: string[]
+  paginacao: Paginacao
+}> {
+  const params = new URLSearchParams()
+  if (filtros.autorizador) params.set('autorizador', filtros.autorizador)
+  if (filtros.de) params.set('de', filtros.de)
+  if (filtros.ate) params.set('ate', filtros.ate)
+  if (filtros.decisao) params.set('decisao', filtros.decisao)
+  if (filtros.pagina) params.set('pagina', String(filtros.pagina))
+  if (filtros.por_pagina) params.set('por_pagina', String(filtros.por_pagina))
+  const query = params.toString()
+  const dados = await requisitar<{
+    ok: true
+    decisoes: Autorizacao[]
+    autorizadores: string[]
+    paginacao: Paginacao
+  }>(`/api/notas/autorizacoes${query ? `?${query}` : ''}`)
+  return { decisoes: dados.decisoes, autorizadores: dados.autorizadores, paginacao: dados.paginacao }
 }
 
 export interface EnvioLoteGestor {
@@ -1382,6 +2178,52 @@ export async function reabrirNota(id: string): Promise<NotaDetalhe> {
     { method: 'POST' },
   )
   return dados.nota
+}
+
+/** Adiciona a nota à página fixa (/p/) do aprovador — sem gerar link/WhatsApp.
+ *  Sem gestorId, usa o aprovador que a nota já tem. */
+export async function adicionarNotaAoLink(
+  id: string,
+  gestorId?: string,
+): Promise<{ gestor_nome: string; ja_estava: boolean; link_pagina: string | null; nota: NotaDetalhe }> {
+  const dados = await requisitar<{
+    ok: true
+    gestor_nome: string
+    ja_estava: boolean
+    link_pagina: string | null
+    nota: NotaDetalhe
+  }>(`/api/notas/${id}/adicionar-ao-link`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(gestorId ? { gestor_id: gestorId } : {}),
+  })
+  return {
+    gestor_nome: dados.gestor_nome,
+    ja_estava: dados.ja_estava,
+    link_pagina: dados.link_pagina,
+    nota: dados.nota,
+  }
+}
+
+export type ResultadoLinkNota =
+  | { ok: true; nota_id: string; gestor_id: string; gestor_nome: string; ja_estava: boolean }
+  | { ok: false; nota_id: string; erro: string }
+
+/** Adiciona várias notas à página fixa do aprovador de uma vez. */
+export async function adicionarNotasAoLinkLote(
+  notaIds: string[],
+  gestorId?: string,
+): Promise<{ resultados: ResultadoLinkNota[]; total_adicionadas: number }> {
+  const dados = await requisitar<{
+    ok: true
+    resultados: ResultadoLinkNota[]
+    total_adicionadas: number
+  }>('/api/notas/adicionar-ao-link-lote', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ nota_ids: notaIds, ...(gestorId ? { gestor_id: gestorId } : {}) }),
+  })
+  return { resultados: dados.resultados, total_adicionadas: dados.total_adicionadas }
 }
 
 /** Descarta o FORNECEDOR desta nota: marca o CNPJ pra descartar as próximas e
@@ -1580,6 +2422,7 @@ export type TipoAviso =
   | 'conta_recorrente'
   | 'lote_concluido'
   | 'estoque_acao'
+  | 'troca_precipitada'
 export type SeveridadeAviso = 'info' | 'atencao'
 export type StatusAviso = 'aberto' | 'resolvido' | 'ignorado'
 
@@ -1866,6 +2709,23 @@ export async function transcreverAudioPublico(
   )
 }
 
+/** Gestor (magic link) anexa UMA ou VÁRIAS fotos/PDFs à nota da fila dele. */
+export async function anexarGestor(
+  token: string,
+  dados: { nota_id: string; arquivos: File[]; pin?: string },
+): Promise<{ id: string; nome: string }[]> {
+  const form = new FormData()
+  form.append('nota_id', dados.nota_id)
+  if (dados.pin) form.append('pin', dados.pin)
+  for (const arquivo of dados.arquivos) form.append('arquivos', arquivo)
+  const resp = await requisitar<{ ok: true; anexos: { id: string; nome: string }[] }>(
+    `/api/publico/${token}/anexo`,
+    { method: 'POST', body: form },
+    90_000,
+  )
+  return resp.anexos
+}
+
 /** Preenche/corrige a placa de uma nota da fila (Etapa B, gestor sem sessão). */
 export async function editarPlacaPublica(
   token: string,
@@ -1892,6 +2752,8 @@ export interface RegraApi {
   /** Menor roda primeiro (1–999) */
   prioridade: number
   quando_cnpj: string | null
+  /** Etapa 6: palavra-chave que precisa aparecer na descrição da nota */
+  quando_descricao: string | null
   quando_categoria: string | null
   quando_valor_min: number | null
   quando_valor_max: number | null
@@ -2042,6 +2904,23 @@ export async function responderAprovador(
   )
 }
 
+/** Aprovador (página /p/) anexa UMA ou VÁRIAS fotos/PDFs à nota da fila dele. */
+export async function anexarAprovador(
+  token: string,
+  dados: { nota_id: string; arquivos: File[]; pin?: string },
+): Promise<{ id: string; nome: string }[]> {
+  const form = new FormData()
+  form.append('nota_id', dados.nota_id)
+  if (dados.pin) form.append('pin', dados.pin)
+  for (const arquivo of dados.arquivos) form.append('arquivos', arquivo)
+  const resp = await requisitar<{ ok: true; anexos: { id: string; nome: string }[] }>(
+    `/api/aprovador/${token}/anexo`,
+    { method: 'POST', body: form },
+    90_000,
+  )
+  return resp.anexos
+}
+
 /** URL do documento (PDF/DANFE) de uma nota da fila do aprovador. */
 export function urlArquivoAprovador(
   token: string,
@@ -2190,6 +3069,10 @@ export interface Lembrete {
   dia_mes: number | null
   /** avisar N dias antes (0 = no dia). Usado a partir da Fatia 2. */
   dias_antes: number
+  /** Etapa 4: repetir o aviso a cada N dias após a data, até o OK. null = não repete. */
+  repetir_cada_dias: number | null
+  /** derivado (Etapa 4): quando será o próximo aviso do recorrente. */
+  proximo_aviso: string | null
   concluido: boolean
   concluido_em: string | null
   /** mensal: 'AAAA-MM' do último mês marcado como pago */
@@ -2224,8 +3107,43 @@ export interface DadosLembrete {
   data?: string | null
   dia_mes?: number | null
   dias_antes?: number
+  /** Etapa 4: repetir o aviso a cada N dias após a data (1–365); null desliga. */
+  repetir_cada_dias?: number | null
   /** CNPJ do fornecedor a vincular; null/'' desvincula. */
   fornecedor_cnpj?: string | null
+}
+
+// ---- Post-its fixáveis (Etapa 5 do batch) — privados por usuário ----
+
+export interface Postit {
+  id: string
+  texto: string
+  cor: 'amarelo' | 'verde' | 'azul' | 'rosa'
+  /** posição em % da janela (0–100) */
+  x: number
+  y: number
+  criado_em: string
+  atualizado_em: string
+}
+
+export async function listarPostits(): Promise<Postit[]> {
+  const d = await requisitar<{ ok: true; postits: Postit[] }>('/api/postits')
+  return d.postits
+}
+
+export async function criarPostit(dados?: Partial<Pick<Postit, 'texto' | 'cor' | 'x' | 'y'>>): Promise<{ id: string }> {
+  return requisitar('/api/postits', { method: 'POST', body: JSON.stringify(dados ?? {}) })
+}
+
+export async function editarPostit(
+  id: string,
+  dados: Partial<Pick<Postit, 'texto' | 'cor' | 'x' | 'y'>>,
+): Promise<{ ok: true }> {
+  return requisitar(`/api/postits/${id}`, { method: 'PUT', body: JSON.stringify(dados) })
+}
+
+export async function arquivarPostit(id: string): Promise<{ ok: true }> {
+  return requisitar(`/api/postits/${id}/arquivar`, { method: 'POST' })
 }
 
 export async function listarLembretes(): Promise<Lembrete[]> {

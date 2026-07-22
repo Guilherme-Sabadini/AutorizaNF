@@ -709,6 +709,14 @@ export default function NovaNota() {
                 <dd className="mt-0.5 font-mono text-gray-800">
                   {analise.placa}{' '}
                   <span className="text-xs font-sans text-blue-600">(extraída)</span>
+                  {analise.placa_fora_frota && (
+                    <span
+                      className="ml-1 rounded-full bg-amber-100 px-2 py-0.5 align-middle text-[11px] font-sans font-medium text-amber-800"
+                      title="Essa placa não está no cadastro de veículos — confira. Pode ser digitação errada na nota, ou um caminhão novo ainda fora da frota."
+                    >
+                      ⚠ fora da frota
+                    </span>
+                  )}
                 </dd>
               </div>
             )}

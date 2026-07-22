@@ -8,6 +8,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import {
+  anexarAprovador,
   ApiError,
   filaAprovador,
   responderAprovador,
@@ -16,6 +17,7 @@ import {
   type ItemAprovador,
 } from '../lib/api'
 import { cnpj as fmtCnpj, dataBr, dinheiro, TIPO_LABEL } from '../lib/formato'
+import SecaoAnexoPublico from '../components/SecaoAnexoPublico'
 
 type Fase =
   | 'carregando' // validando o link
@@ -423,6 +425,12 @@ function CartaoNota({
             <span className="text-xs text-gray-400">Sem documento em PDF para visualizar.</span>
           )}
         </div>
+
+        <SecaoAnexoPublico
+          enviar={(arquivos) =>
+            anexarAprovador(token, { nota_id: nota.nota_id, arquivos, pin: pin || undefined })
+          }
+        />
       </div>
 
       {/* Ações — autorizar / recusar */}

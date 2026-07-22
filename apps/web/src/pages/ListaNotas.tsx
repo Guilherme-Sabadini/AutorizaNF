@@ -9,16 +9,18 @@ import {
   caminhoDanfe,
   excluirNota,
   gerarDanfeNota,
+  listarCategorias,
   listarNotas,
   obterNota,
   urlBlobProtegido,
+  type Categoria,
   type ModoEnvioLote,
   type NotaResumo,
   type ResultadoEnvioLote,
   type StatusNota,
   type TipoNota,
 } from '../lib/api'
-import { chaves, useEnviarLote, useGestores, useNotas } from '../hooks/queries'
+import { chaves, useAdicionarAoLinkLote, useEnviarLote, useGestores, useNotas } from '../hooks/queries'
 import { useTelas } from '../stores/telas'
 import { useSessao } from '../stores/sessao'
 import { ehSomenteLeitura } from '../lib/permissoes'
@@ -28,19 +30,33 @@ import NomeCompleto from '../components/NomeCompleto'
 import Paginador from '../components/Paginador'
 import SelectBonito from '../components/SelectBonito'
 
-const POR_PAGINA = 50
+import { usePreferencias } from '../stores/preferencias'
 import {
   dataBr,
   dataHoraBr,
   dinheiro,
-  STATUS_COR,
   STATUS_LABEL,
+  statusVisual,
   TIPO_LABEL,
 } from '../lib/formato'
 
 const OPCOES_STATUS: { valor: StatusNota; label: string }[] = (
   Object.keys(STATUS_LABEL) as StatusNota[]
 ).map((s) => ({ valor: s, label: STATUS_LABEL[s] }))
+
+// Converte o que o usuário digita no campo de valor (em REAIS, pt-BR) pra
+// CENTAVOS inteiros. Convenção: vírgula = decimal, ponto = milhar
+// (ex.: "1.500,00" e "1500" → 150000). Vazio/inválido → undefined (não filtra).
+function reaisParaCentavos(txt: string): number | undefined {
+  const limpo = txt.trim().replace(/[^\d.,]/g, '')
+  if (!limpo) return undefined
+  const norm = limpo.includes(',')
+    ? limpo.replace(/\./g, '').replace(',', '.')
+    : limpo
+  const n = Number(norm)
+  if (!isFinite(n) || n < 0) return undefined
+  return Math.round(n * 100)
+}
 
 const OPCOES_TIPO: { valor: TipoNota; label: string }[] = [
   { valor: 'nfe', label: 'NF-e' },
@@ -231,9 +247,18 @@ const LinhaNota = memo(function LinhaNota({
       <td className="px-4 py-3.5 text-gray-600">{nota.uf_emitente ?? '—'}</td>
       <td className="px-4 py-3.5">
         {nota.placa ? (
-          <span className="inline-block rounded-full bg-gray-100 px-2.5 py-0.5 text-xs font-medium tracking-wide text-gray-700">
-            {nota.placa}
-          </span>
+          nota.placa_fora_frota ? (
+            <span
+              className="inline-block rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium tracking-wide text-amber-800"
+              title="Placa fora da frota cadastrada — confira (digitação errada na nota, ou caminhão novo ainda fora do cadastro)"
+            >
+              ⚠ {nota.placa}
+            </span>
+          ) : (
+            <span className="inline-block rounded-full bg-gray-100 px-2.5 py-0.5 text-xs font-medium tracking-wide text-gray-700">
+              {nota.placa}
+            </span>
+          )
         ) : nota.estoque ? (
           <span className="inline-block rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-medium text-blue-700">
             📦 estoque
@@ -243,14 +268,28 @@ const LinhaNota = memo(function LinhaNota({
         )}
       </td>
       <td className="px-4 py-3.5 font-medium text-gray-900">{dinheiro(nota.valor)}</td>
-      <td className="px-4 py-3.5 text-gray-600">{nota.gestor_nome ?? '—'}</td>
-      <td className="px-4 py-3.5">
-        <span
-          className={`inline-block rounded-full px-2.5 py-1 text-xs font-medium ${STATUS_COR[nota.status]}`}
-        >
-          {STATUS_LABEL[nota.status]}
-        </span>
+      <td className="px-4 py-3.5 text-gray-600">
+        {nota.gestor_nome ? (
+          nota.gestor_nome
+        ) : nota.rota_estoque || nota.fornecedor_rota_estoque ? (
+          <span className="inline-block rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-medium text-blue-700">
+            📦 Estoque
+          </span>
+        ) : (
+          '—'
+        )}
       </td>
+      <td className="px-4 py-3.5">
+        {(() => {
+          const v = statusVisual(nota.status, nota.decisao_origem, nota.com_ressalva)
+          return (
+            <span className={`inline-block rounded-full px-2.5 py-1 text-xs font-medium ${v.cor}`}>
+              {v.label}
+            </span>
+          )
+        })()}
+      </td>
+      <td className="px-4 py-3.5 text-gray-600">{dataBr(nota.data_emissao)}</td>
       <td className="px-4 py-3.5 text-gray-600">{dataBr(nota.boleto_vencimento)}</td>
       <td className="px-4 py-3.5 text-gray-500">{dataHoraBr(nota.criada_em)}</td>
     </tr>
@@ -270,6 +309,20 @@ export default function ListaNotas() {
   const dataDe = useTelas((s) => s.notasDataDe)
   const dataAte = useTelas((s) => s.notasDataAte)
   const busca = useTelas((s) => s.notasBusca)
+  // ---- Filtros Detalhados (painel avançado) ----
+  const categoria = useTelas((s) => s.notasCategoria)
+  const criadaDe = useTelas((s) => s.notasCriadaDe)
+  const criadaAte = useTelas((s) => s.notasCriadaAte)
+  const valorMinTxt = useTelas((s) => s.notasValorMin)
+  const valorMaxTxt = useTelas((s) => s.notasValorMax)
+  const placaFiltro = useTelas((s) => s.notasPlaca)
+  const semPlaca = useTelas((s) => s.notasSemPlaca)
+  const comRessalva = useTelas((s) => s.notasComRessalva)
+  const recorrente = useTelas((s) => s.notasRecorrente)
+  const comRetencao = useTelas((s) => s.notasComRetencao)
+  const rotaEstoque = useTelas((s) => s.notasRotaEstoque)
+  const pedeCodigo = useTelas((s) => s.notasPedeCodigo)
+  const despesasGerais = useTelas((s) => s.notasDespesasGerais)
   const setFiltro = useTelas((s) => s.setNotasFiltro)
   const limparFiltros = useTelas((s) => s.limparFiltrosNotas)
   const selecionadasArray = useTelas((s) => s.notasSelecionadas)
@@ -278,11 +331,16 @@ export default function ListaNotas() {
   const setSelecionadas = (nova: Set<string>) => setSelecionadasArray([...nova])
   const pagina = useTelas((s) => s.notasPagina)
   const setPagina = useTelas((s) => s.setNotasPagina)
+  const POR_PAGINA = usePreferencias((s) => s.porPagina)
+  const setPorPagina = usePreferencias((s) => s.setPorPagina)
   const somenteLeitura = ehSomenteLeitura(useSessao((s) => s.usuario?.papel ?? null))
 
   // Área "Descartadas" (0037): view local (não persiste) — mostra só as notas
   // arquivadas por fornecedor filtrado; clicar numa abre o detalhe (recuperar lá).
   const [verDescartadas, setVerDescartadas] = useState(false)
+  // Painel "Filtros Detalhados" recolhido/aberto (view local)
+  const [filtrosAbertos, setFiltrosAbertos] = useState(false)
+  const [categorias, setCategorias] = useState<Categoria[]>([])
   const [buscaDebounced, setBuscaDebounced] = useState(busca.trim())
   const [resultado, setResultado] = useState<ResultadoEnvioLote | null>(null)
   const [notasGuia, setNotasGuia] = useState<NotaResumo[] | null>(null)
@@ -298,11 +356,37 @@ export default function ListaNotas() {
   const [confirmandoExclusao, setConfirmandoExclusao] = useState(false)
   // Fatia 3: baixar o lote em PDF único (usa os filtros atuais)
   const [baixandoLote, setBaixandoLote] = useState(false)
+  // Opção: baixar o lote ORGANIZADO por dia > fornecedor > filial
+  const [baixandoOrganizado, setBaixandoOrganizado] = useState(false)
 
   useEffect(() => {
     const timer = setTimeout(() => setBuscaDebounced(busca.trim()), 400)
     return () => clearTimeout(timer)
   }, [busca])
+
+  // Carrega a lista de categorias uma vez (pro filtro por tipo de nota)
+  useEffect(() => {
+    listarCategorias()
+      .then(setCategorias)
+      .catch(() => setCategorias([]))
+  }, [])
+
+  // Campos de texto livre do painel (placa e valor) também com debounce, pra
+  // não disparar uma busca a cada tecla.
+  const [placaDebounced, setPlacaDebounced] = useState(placaFiltro.trim())
+  const [valorMinDebounced, setValorMinDebounced] = useState(valorMinTxt)
+  const [valorMaxDebounced, setValorMaxDebounced] = useState(valorMaxTxt)
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setPlacaDebounced(placaFiltro.trim())
+      setValorMinDebounced(valorMinTxt)
+      setValorMaxDebounced(valorMaxTxt)
+    }, 400)
+    return () => clearTimeout(t)
+  }, [placaFiltro, valorMinTxt, valorMaxTxt])
+
+  const valorMin = useMemo(() => reaisParaCentavos(valorMinDebounced), [valorMinDebounced])
+  const valorMax = useMemo(() => reaisParaCentavos(valorMaxDebounced), [valorMaxDebounced])
 
   const filtros = useMemo(
     () => ({
@@ -313,11 +397,29 @@ export default function ListaNotas() {
       data_de: dataDe || undefined,
       data_ate: dataAte || undefined,
       busca: buscaDebounced || undefined,
+      categoria: categoria || undefined,
+      criada_de: criadaDe || undefined,
+      criada_ate: criadaAte || undefined,
+      valor_min: valorMin,
+      valor_max: valorMax,
+      placa: placaDebounced || undefined,
+      sem_placa: semPlaca || undefined,
+      com_ressalva: comRessalva || undefined,
+      recorrente: recorrente || undefined,
+      com_retencao: comRetencao || undefined,
+      rota_estoque: rotaEstoque || undefined,
+      pede_codigo: pedeCodigo || undefined,
+      despesas_gerais: despesasGerais || undefined,
       pagina,
       por_pagina: POR_PAGINA,
       descartada: verDescartadas || undefined,
     }),
-    [status, tipo, gestorId, empresa, dataDe, dataAte, buscaDebounced, pagina, verDescartadas],
+    [
+      status, tipo, gestorId, empresa, dataDe, dataAte, buscaDebounced,
+      categoria, criadaDe, criadaAte, valorMin, valorMax, placaDebounced,
+      semPlaca, comRessalva, recorrente, comRetencao, rotaEstoque, pedeCodigo,
+      despesasGerais, pagina, POR_PAGINA, verDescartadas,
+    ],
   )
 
   // A cada mudança REAL de filtro, zera a seleção (as linhas mudam). Compara
@@ -333,7 +435,20 @@ export default function ListaNotas() {
       a.empresa_cnpj !== filtros.empresa_cnpj ||
       a.data_de !== filtros.data_de ||
       a.data_ate !== filtros.data_ate ||
-      a.busca !== filtros.busca
+      a.busca !== filtros.busca ||
+      a.categoria !== filtros.categoria ||
+      a.criada_de !== filtros.criada_de ||
+      a.criada_ate !== filtros.criada_ate ||
+      a.valor_min !== filtros.valor_min ||
+      a.valor_max !== filtros.valor_max ||
+      a.placa !== filtros.placa ||
+      a.sem_placa !== filtros.sem_placa ||
+      a.com_ressalva !== filtros.com_ressalva ||
+      a.recorrente !== filtros.recorrente ||
+      a.com_retencao !== filtros.com_retencao ||
+      a.rota_estoque !== filtros.rota_estoque ||
+      a.pede_codigo !== filtros.pede_codigo ||
+      a.despesas_gerais !== filtros.despesas_gerais
     filtrosAnteriores.current = filtros
     if (mudou) setSelecionadasArray([])
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -345,6 +460,29 @@ export default function ListaNotas() {
   const paginacao = data?.paginacao ?? null
   const { data: gestores = [] } = useGestores()
   const enviarLoteMut = useEnviarLote()
+  const adicionarLinkMut = useAdicionarAoLinkLote()
+  const [linkLoteMsg, setLinkLoteMsg] = useState<string | null>(null)
+
+  function adicionarSelecionadasAoLink() {
+    if (selecionadas.size === 0) return
+    setLinkLoteMsg(null)
+    adicionarLinkMut.mutate(
+      { notaIds: [...selecionadas], gestorId: overrideGestor || undefined },
+      {
+        onSuccess: (r) => {
+          const falhas = r.resultados.filter((x) => !x.ok).length
+          setLinkLoteMsg(
+            falhas === 0
+              ? `✅ ${r.total_adicionadas} nota${r.total_adicionadas === 1 ? '' : 's'} no link do aprovador.`
+              : `✅ ${r.total_adicionadas} adicionada${r.total_adicionadas === 1 ? '' : 's'} · ⚠ ${falhas} não deu (ex.: já decidida ou sem aprovador de página fixa).`,
+          )
+          setSelecionadas(new Set())
+        },
+        onError: (e) =>
+          setLinkLoteMsg(`⚠ ${e instanceof Error ? e.message : 'Não foi possível adicionar ao link.'}`),
+      },
+    )
+  }
 
   // Se a página guardada não existe mais (ex.: filtrou e sobraram menos
   // páginas), volta pra última válida — sem tela vazia.
@@ -365,30 +503,48 @@ export default function ListaNotas() {
   }, [qc, filtros, pagina, paginacao])
 
   const temFiltro = useMemo(
-    () => Boolean(status || tipo || gestorId || empresa || dataDe || dataAte || buscaDebounced),
-    [status, tipo, gestorId, empresa, dataDe, dataAte, buscaDebounced],
+    () =>
+      Boolean(
+        status || tipo || gestorId || empresa || dataDe || dataAte || buscaDebounced ||
+        categoria || criadaDe || criadaAte || valorMin != null || valorMax != null ||
+        placaDebounced || semPlaca || comRessalva || recorrente || comRetencao ||
+        rotaEstoque || pedeCodigo || despesasGerais,
+      ),
+    [
+      status, tipo, gestorId, empresa, dataDe, dataAte, buscaDebounced,
+      categoria, criadaDe, criadaAte, valorMin, valorMax, placaDebounced,
+      semPlaca, comRessalva, recorrente, comRetencao, rotaEstoque, pedeCodigo,
+      despesasGerais,
+    ],
   )
 
-  // Fatia 3: baixa o LOTE em PDF único das notas filtradas (mesma ordem da tela).
-  const handleBaixarLote = useCallback(async () => {
-    setBaixandoLote(true)
-    try {
-      await baixarLotePdf({
-        status: status || undefined,
-        tipo: tipo || undefined,
-        gestor_id: gestorId || undefined,
-        empresa_cnpj: empresa || undefined,
-        data_de: dataDe || undefined,
-        data_ate: dataAte || undefined,
-        busca: buscaDebounced || undefined,
-        descartada: verDescartadas || undefined,
-      })
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : 'Não foi possível baixar o lote.')
-    } finally {
-      setBaixandoLote(false)
-    }
-  }, [status, tipo, gestorId, empresa, dataDe, dataAte, buscaDebounced, verDescartadas])
+  // Quantos filtros do PAINEL estão ativos (pro contador no botão)
+  const qtdFiltrosDetalhados =
+    (categoria ? 1 : 0) + (criadaDe ? 1 : 0) + (criadaAte ? 1 : 0) +
+    (valorMin != null ? 1 : 0) + (valorMax != null ? 1 : 0) + (placaDebounced ? 1 : 0) +
+    (semPlaca ? 1 : 0) + (comRessalva ? 1 : 0) + (recorrente ? 1 : 0) +
+    (comRetencao ? 1 : 0) + (rotaEstoque ? 1 : 0) + (pedeCodigo ? 1 : 0) +
+    (despesasGerais ? 1 : 0)
+
+  // Fatia 3: baixa o LOTE em PDF único das notas filtradas. organizado=false =
+  // ordem da tela (criada_em); organizado=true = por dia > fornecedor > filial,
+  // com página separadora por grupo (opção, não padrão).
+  const handleBaixarLote = useCallback(
+    async (organizado: boolean) => {
+      const setBusy = organizado ? setBaixandoOrganizado : setBaixandoLote
+      setBusy(true)
+      try {
+        // Reusa EXATAMENTE os filtros da tela (inclui os Detalhados); pagina/
+        // por_pagina são ignorados pelo lote.
+        await baixarLotePdf(filtros, { organizado })
+      } catch (e) {
+        toast.error(e instanceof Error ? e.message : 'Não foi possível baixar o lote.')
+      } finally {
+        setBusy(false)
+      }
+    },
+    [filtros],
+  )
 
   const idsEnviaveis = useMemo(
     () => notas.filter((n) => ENVIAVEIS.has(n.status)).map((n) => n.id),
@@ -627,6 +783,27 @@ export default function ListaNotas() {
           />
         </label>
 
+        {/* Abre/fecha o painel de Filtros Detalhados (fica logo abaixo) */}
+        <button
+          type="button"
+          onClick={() => setFiltrosAbertos((v) => !v)}
+          aria-expanded={filtrosAbertos}
+          className={`inline-flex items-center gap-1.5 rounded-full border px-4 py-2 text-sm font-medium transition-colors ${
+            filtrosAbertos || qtdFiltrosDetalhados > 0
+              ? 'border-blue-300 bg-blue-50 text-blue-700 hover:bg-blue-100'
+              : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-100'
+          }`}
+        >
+          <span aria-hidden>⚙️</span>
+          Filtros detalhados
+          {qtdFiltrosDetalhados > 0 && (
+            <span className="ml-0.5 inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-blue-600 px-1.5 text-[11px] font-semibold text-white">
+              {qtdFiltrosDetalhados}
+            </span>
+          )}
+          <span aria-hidden className="text-xs">{filtrosAbertos ? '▲' : '▼'}</span>
+        </button>
+
         <input
           type="search"
           value={busca}
@@ -647,15 +824,26 @@ export default function ListaNotas() {
         )}
 
         {!verDescartadas && (
-          <button
-            type="button"
-            onClick={handleBaixarLote}
-            disabled={baixandoLote}
-            title="Junta os PDF das notas filtradas num arquivo só"
-            className="ml-auto rounded-full bg-gray-900 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-gray-700 disabled:opacity-50"
-          >
-            {baixandoLote ? 'Gerando…' : '📥 Baixar lote (PDF)'}
-          </button>
+          <>
+            <button
+              type="button"
+              onClick={() => handleBaixarLote(false)}
+              disabled={baixandoLote || baixandoOrganizado}
+              title="Junta os PDF das notas filtradas num arquivo só (ordem da tela)"
+              className="ml-auto rounded-full bg-gray-900 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-gray-700 disabled:opacity-50"
+            >
+              {baixandoLote ? 'Gerando…' : '📥 Baixar lote (PDF)'}
+            </button>
+            <button
+              type="button"
+              onClick={() => handleBaixarLote(true)}
+              disabled={baixandoLote || baixandoOrganizado}
+              title="PDF único com página separadora, agrupado por dia > fornecedor > filial"
+              className="rounded-full border border-gray-300 bg-white px-4 py-2 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-100 disabled:opacity-50"
+            >
+              {baixandoOrganizado ? 'Organizando…' : '📑 Baixar organizado (dia/fornecedor/filial)'}
+            </button>
+          </>
         )}
 
         <button
@@ -673,6 +861,155 @@ export default function ListaNotas() {
           {verDescartadas ? '← Voltar às notas' : '🚫 Ver descartadas'}
         </button>
       </div>
+
+      {/* ---- Painel de Filtros Detalhados ---- */}
+      {filtrosAbertos && (
+        <div className="animate-sheet-in card space-y-5 p-5">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {/* Tipo de nota (categoria: aluguel, estoque, manutenção...) */}
+            <div>
+              <p className="mb-1.5 text-xs font-medium text-gray-500">Tipo de nota (categoria)</p>
+              <SelectBonito
+                valor={categoria}
+                aoMudar={(v) => setFiltro('notasCategoria', v)}
+                rotulo="Filtrar por categoria"
+                opcoes={[
+                  { valor: '', label: 'Todas as categorias' },
+                  ...categorias.map((cat) => ({
+                    valor: cat.nome,
+                    label: cat.nome.charAt(0).toUpperCase() + cat.nome.slice(1),
+                  })),
+                ]}
+              />
+            </div>
+
+            {/* Período por data de EMISSÃO — espelha os campos de cima, aqui
+                dentro do painel pra ficar tudo junto */}
+            <div>
+              <p className="mb-1.5 text-xs font-medium text-gray-500">Emissão (data da nota)</p>
+              <div className="flex items-center gap-2">
+                <input
+                  type="date"
+                  value={dataDe}
+                  onChange={(e) => setFiltro('notasDataDe', e.target.value)}
+                  className="campo h-10 flex-1"
+                  aria-label="Emissão de"
+                />
+                <span className="text-xs text-gray-400">até</span>
+                <input
+                  type="date"
+                  value={dataAte}
+                  onChange={(e) => setFiltro('notasDataAte', e.target.value)}
+                  className="campo h-10 flex-1"
+                  aria-label="Emissão até"
+                />
+              </div>
+            </div>
+
+            {/* Data de CRIAÇÃO (entrada no sistema) */}
+            <div>
+              <p className="mb-1.5 text-xs font-medium text-gray-500">Entrou no sistema (criação)</p>
+              <div className="flex items-center gap-2">
+                <input
+                  type="date"
+                  value={criadaDe}
+                  onChange={(e) => setFiltro('notasCriadaDe', e.target.value)}
+                  className="campo h-10 flex-1"
+                  aria-label="Criada de"
+                />
+                <span className="text-xs text-gray-400">até</span>
+                <input
+                  type="date"
+                  value={criadaAte}
+                  onChange={(e) => setFiltro('notasCriadaAte', e.target.value)}
+                  className="campo h-10 flex-1"
+                  aria-label="Criada até"
+                />
+              </div>
+            </div>
+
+            {/* Faixa de valor (líquido) */}
+            <div>
+              <p className="mb-1.5 text-xs font-medium text-gray-500">Valor (R$)</p>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={valorMinTxt}
+                  onChange={(e) => setFiltro('notasValorMin', e.target.value)}
+                  placeholder="mínimo"
+                  className="campo h-10 flex-1"
+                  aria-label="Valor mínimo"
+                />
+                <span className="text-xs text-gray-400">a</span>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={valorMaxTxt}
+                  onChange={(e) => setFiltro('notasValorMax', e.target.value)}
+                  placeholder="máximo"
+                  className="campo h-10 flex-1"
+                  aria-label="Valor máximo"
+                />
+              </div>
+            </div>
+
+            {/* Placa específica */}
+            <div>
+              <p className="mb-1.5 text-xs font-medium text-gray-500">Placa</p>
+              <input
+                type="text"
+                value={placaFiltro}
+                onChange={(e) => setFiltro('notasPlaca', e.target.value)}
+                placeholder="ex.: ABC1D23"
+                className="campo h-10 w-full uppercase"
+                aria-label="Placa"
+              />
+            </div>
+          </div>
+
+          {/* Marcadores (sim/não) */}
+          <div>
+            <p className="mb-2 text-xs font-medium text-gray-500">Marcadores</p>
+            <div className="flex flex-wrap gap-2">
+              {[
+                { on: semPlaca, campo: 'notasSemPlaca' as const, label: '⚠ Sem placa' },
+                { on: comRessalva, campo: 'notasComRessalva' as const, label: '📝 Com ressalva' },
+                { on: recorrente, campo: 'notasRecorrente' as const, label: '🔁 Recorrente' },
+                { on: comRetencao, campo: 'notasComRetencao' as const, label: '💸 Com retenção' },
+                { on: rotaEstoque, campo: 'notasRotaEstoque' as const, label: '📦 Fila do estoque' },
+                { on: pedeCodigo, campo: 'notasPedeCodigo' as const, label: '🔢 Pede código' },
+                { on: despesasGerais, campo: 'notasDespesasGerais' as const, label: '🧾 Despesas gerais' },
+              ].map((m) => (
+                <button
+                  key={m.campo}
+                  type="button"
+                  onClick={() => setFiltro(m.campo, !m.on)}
+                  className={`rounded-full border px-3.5 py-1.5 text-sm font-medium transition-colors ${
+                    m.on
+                      ? 'border-blue-300 bg-blue-50 text-blue-700 hover:bg-blue-100'
+                      : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-100'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {temFiltro && (
+            <div className="flex justify-end border-t border-gray-100 pt-4">
+              <button
+                type="button"
+                onClick={limparFiltros}
+                className="rounded-full px-3 py-2 text-xs font-medium text-gray-500 transition-colors hover:bg-gray-200 hover:text-gray-700"
+              >
+                ✕ Limpar todos os filtros
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Barra de ação em lote: enviar ao gestor (pendentes) ou gerar guia (autorizadas) */}
       {selecionadas.size > 0 && !somenteLeitura && !verDescartadas && (
@@ -732,6 +1069,17 @@ export default function ListaNotas() {
                   ]}
                 />
               )}
+              {selecaoEnviavel && (
+                <button
+                  type="button"
+                  onClick={adicionarSelecionadasAoLink}
+                  disabled={adicionarLinkMut.isPending}
+                  title="Coloca as notas na página fixa do aprovador, sem enviar mensagem"
+                  className="rounded-full border border-blue-200 bg-white px-5 py-2 text-sm font-semibold text-blue-700 transition-colors hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  {adicionarLinkMut.isPending ? 'Adicionando…' : '🔗 Adicionar ao link'}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setConfirmandoEnvio(true)}
@@ -743,6 +1091,9 @@ export default function ListaNotas() {
               </button>
             </div>
           </div>
+          {linkLoteMsg && (
+            <p className="mt-2 text-xs text-blue-800/80">{linkLoteMsg}</p>
+          )}
           {confirmandoExclusao && (
             <div className="mt-3 flex flex-wrap items-center gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3">
               <p className="text-sm font-medium text-red-800">
@@ -822,8 +1173,9 @@ export default function ListaNotas() {
                 <th className="px-4 py-3.5">UF</th>
                 <th className="px-4 py-3.5">Placa</th>
                 <th className="px-4 py-3.5">Valor</th>
-                <th className="px-4 py-3.5">Gestor</th>
+                <th className="px-4 py-3.5">Aprovador</th>
                 <th className="px-4 py-3.5">Status</th>
+                <th className="px-4 py-3.5">Emitida em</th>
                 <th className="px-4 py-3.5">Venc. boleto</th>
                 <th className="px-4 py-3.5">Criada em</th>
               </tr>
@@ -872,6 +1224,11 @@ export default function ListaNotas() {
             total={paginacao.total}
             onMudar={setPagina}
             rotulo={{ singular: 'nota', plural: 'notas' }}
+            porPagina={POR_PAGINA}
+            onPorPagina={(v) => {
+              setPorPagina(v)
+              setPagina(1)
+            }}
             className="border-t border-gray-100 px-4 py-3"
           />
         )}

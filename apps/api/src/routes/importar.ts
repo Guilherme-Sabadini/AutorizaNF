@@ -13,7 +13,9 @@ import { parseNfseNacional } from '../lib/parser-nfse-nacional';
 import { extrairNfseTextoComIa } from '../lib/ia-extracao';
 import type { DadosDocumentoAmplo } from '../lib/parser-pdf';
 import { normalizarCnpj, normalizarCnpjValido } from '../lib/cnpj';
-import { extrairPlacaDeTextos } from '../lib/placa';
+import { escolherPlacaComFrota } from '../lib/placa';
+import { carregarFrota } from '../lib/frota';
+import { filtrarNfeCombustivel } from '../lib/filtro-nfe';
 import {
   buscarDuplicata,
   sugerirGestor,
@@ -23,7 +25,11 @@ import {
   memorizarFornecedor,
   sha256Hex,
   enriquecerNotaEmBackground,
+  gerarEGuardarDanfe,
+  carregarRegrasAtivas,
 } from './notas';
+import { escolherRegra } from '../lib/regras';
+import { atribuirCanonicosDeNotas } from '../lib/canonico';
 
 type Bindings = {
   DB: D1Database;
@@ -172,6 +178,51 @@ importarRouter.post('/', async (c) => {
   const naturezaOperacao = dados.natureza_operacao;
   const dataEmissao = dados.data_emissao;
 
+  // --- filtro "é NOSSA compra?" (só NF-e; CT-e e NFS-e não têm esses campos) ---
+  // Duas coisas que o XML afirma e não dependem de interpretação:
+  //
+  //  1. tpNF = 0 (ENTRADA): o EMITENTE está recebendo mercadoria (devolução,
+  //     retorno, remessa de volta). Não é conta a pagar nossa.
+  //  2. destinatário ≠ nós: a distribuição da SEFAZ entrega no nosso DFe toda
+  //     nota em que o nosso CNPJ aparece — inclusive quando somos só o
+  //     TRANSPORTADOR da carga de outra empresa. Nesse caso o `dest/CNPJ` é o
+  //     do cliente, não o nosso. Comparamos com o CNPJ da CAIXA em que a nota
+  //     caiu (header X-Empresa-Cnpj, que o baixador manda = CNPJ do
+  //     certificado), aceitando qualquer unidade do MESMO grupo (mesma raiz),
+  //     pra nota endereçada a uma filial não ser barrada à toa.
+  //
+  // Sem o header (upload manual antigo) o item 2 não roda — não dá pra saber
+  // quem "somos" naquele envio, e barrar no escuro seria pior que deixar passar.
+  if (tipo === 'nfe') {
+    const tipoOperacao = 'tipo_operacao' in dados ? dados.tipo_operacao : null;
+    if (tipoOperacao === '0') {
+      return c.json({ ok: true, resultado: 'ignorada', motivo: 'nota_de_entrada' });
+    }
+
+    const destinatarioCnpj = 'destinatario_cnpj' in dados ? dados.destinatario_cnpj : null;
+    const nossoCnpj = normalizarCnpj(c.req.header('x-empresa-cnpj') ?? '');
+    if (nossoCnpj && destinatarioCnpj && destinatarioCnpj.slice(0, 8) !== nossoCnpj.slice(0, 8)) {
+      return c.json({
+        ok: true,
+        resultado: 'ignorada',
+        motivo: 'nao_somos_destinatario',
+        detalhe: `destinatário ${destinatarioCnpj} (provavelmente só transportamos)`,
+      });
+    }
+  }
+
+  // --- filtro de combustível (Fatia 2 NF-e): só NF-e. Descarta a comprinha de
+  // POSTO (diesel/arla/gasolina abaixo do limite); mantém o ESTOQUE (diesel
+  // > R$5.500, arla > R$1.000) e qualquer nota não-combustível. Decisão de
+  // dinheiro: roda no servidor (testável), não no baixador. ---
+  if (tipo === 'nfe') {
+    const itensNota = 'itens' in dados ? dados.itens : [];
+    const filtro = filtrarNfeCombustivel(itensNota);
+    if (filtro.descartar) {
+      return c.json({ ok: true, resultado: 'ignorada', motivo: 'combustivel_posto', detalhe: filtro.motivo });
+    }
+  }
+
   // --- duplicidade: por chave quando existe; senão CNPJ + número + série ---
   const duplicata = await buscarDuplicata(c.env.DB, {
     chaveAcesso,
@@ -183,7 +234,11 @@ importarRouter.post('/', async (c) => {
     return c.json({ ok: true, resultado: 'duplicada', nota_id: duplicata.id, status: duplicata.status });
   }
 
-  // --- gestor SUGERIDO: fornecedor (CNPJ) > filial (mesma raiz) > UF ---
+  // --- política do fornecedor (categoria/estoque/placa dispensada/resumo) ---
+  // Lida ANTES do gestor: a avaliação de regra (abaixo) usa a categoria padrão.
+  const politica = await politicaDoFornecedor(c.env.DB, emitenteCnpj);
+
+  // --- gestor SUGERIDO: fornecedor (CNPJ) > filial (mesma raiz) > regra > UF ---
   let gestorId = await sugerirPorFornecedor(c.env.DB, emitenteCnpj);
   if (!gestorId) {
     const filial = await buscarPossivelFilial(c.env.DB, emitenteCnpj);
@@ -192,6 +247,39 @@ importarRouter.post('/', async (c) => {
         .bind(filial.destinatario_id)
         .first();
       if (ativo) gestorId = filial.destinatario_id;
+    }
+  }
+  // Só o que veio de escolha humana registrada (padrão do fornecedor ou do
+  // grupo/filial) pode ser APRENDIDO como padrão lá embaixo. O fallback de UF
+  // NUNCA — era ele que gravava o gestor de manutenção como "padrão do
+  // fornecedor" na 1ª nota via DFe (e o COALESCE do memorizarFornecedor
+  // travava esse erro pra sempre; bug diagnosticado em 22/07/2026 — 152
+  // fornecedores contaminados em produção).
+  const gestorAprendivel = gestorId;
+
+  // Etapa 6: MOTOR DE REGRAS na entrada automática (antes só o cadastro
+  // manual/lote avaliava — achado da Etapa 0). PRECEDÊNCIA no automático,
+  // combinada com o Guilherme: padrão do fornecedor > REGRA (palavra-chave na
+  // descrição, CNPJ, valor…) > UF/manutenção. A regra aqui só SUGERE gestor —
+  // auto-aprovação NÃO roda na importação (freios da Fase 4 ficam no fluxo
+  // com revisão humana).
+  if (!gestorId) {
+    const dReg = dados as { itens_descricoes?: string[]; info_complementar?: string | null };
+    const regraImportacao = escolherRegra(await carregarRegrasAtivas(c.env.DB), {
+      cnpj14: emitenteCnpj,
+      categoria: politica?.categoria_padrao ?? null,
+      valor,
+      descricao: [
+        ...(dReg.itens_descricoes ?? []),
+        dReg.info_complementar ?? '',
+        naturezaOperacao ?? '',
+      ].join(' '),
+    });
+    if (regraImportacao?.entao_gestor_id) {
+      const ativo = await c.env.DB.prepare('SELECT id FROM gestores WHERE id = ? AND ativo = 1')
+        .bind(regraImportacao.entao_gestor_id)
+        .first();
+      if (ativo) gestorId = regraImportacao.entao_gestor_id;
     }
   }
   if (!gestorId) gestorId = await sugerirGestor(c.env.DB, ufEmitente);
@@ -205,8 +293,7 @@ importarRouter.post('/', async (c) => {
     gestorEhManutencao = g?.tipo === 'manutencao';
   }
 
-  // --- política do fornecedor (categoria/estoque/placa dispensada/resumo) ---
-  const politica = await politicaDoFornecedor(c.env.DB, emitenteCnpj);
+  // (política já lida acima, antes do gestor)
   const categoria = politica?.categoria_padrao ?? null;
   const rotaEstoque = politica?.rota_estoque === 1 ? 1 : 0;
   const resumoInicial = politica?.resumo_padrao?.trim() || null;
@@ -214,8 +301,11 @@ importarRouter.post('/', async (c) => {
   // ARQUIVADA (descartada=1), fora da fila principal, mas recuperavel.
   const descartar = politica?.descartar_importacao === 1;
 
-  // --- placa: regex sobre o texto do XML (a IA de reforço roda no background) ---
-  const placa = extrairPlacaDeTextos([xmlTexto]);
+  // --- placa: regex sobre o texto do XML, PREFERINDO a que está na frota
+  // cadastrada (fonte da verdade — resolve "pescou a sequência errada"). A IA de
+  // reforço roda no background. ---
+  const frota = await carregarFrota(c.env.DB);
+  const placa = escolherPlacaComFrota([xmlTexto], frota);
   const placaOrigem: 'regex' | null = placa ? 'regex' : null;
   const placaAusente =
     placa === null && gestorEhManutencao && politica?.placa_dispensada !== 1 ? 1 : 0;
@@ -307,9 +397,51 @@ importarRouter.post('/', async (c) => {
     )
     .run();
 
-  // "Aprende pelo CNPJ" o destinatário sugerido (só na 1ª vez) — não bloqueia.
+  // --- nota_itens (fundação do "O Olho" — controle de custo por item) ---
+  // Esta é a entrada PRINCIPAL do sistema (DFe). Grava item a item da NF-e na
+  // tabela paralela (quantidade/preço unitário/código que o parser agora
+  // captura). Só NF-e tem itemização real. Falha aqui NÃO derruba o cadastro —
+  // a nota já existe e a nota_itens pode ser reconstruída do snapshot depois.
+  const itensParaCusto = 'itens' in dados ? dados.itens : [];
+  if (tipo === 'nfe' && itensParaCusto.length > 0) {
+    try {
+      await c.env.DB.batch(
+        itensParaCusto.map((it, idx) =>
+          c.env.DB.prepare(
+            `INSERT INTO nota_itens
+               (id, nota_id, emitente_cnpj, indice, codigo, ncm, descricao,
+                descricao_base, unidade, quantidade_e4, valor_unitario_e6,
+                valor_total, criada_em)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ).bind(
+            crypto.randomUUID(),
+            id,
+            emitenteCnpj,
+            idx,
+            it.codigo ?? null,
+            it.ncm ?? null,
+            it.descricao,
+            it.descricao_base ?? null,
+            it.unidade ?? null,
+            it.quantidade_e4 ?? null,
+            it.valor_unitario_e6 ?? null,
+            it.valor ?? null,
+            agora
+          )
+        )
+      );
+      // Etapa 7: atribui o item canônico aos itens recém-gravados.
+      await atribuirCanonicosDeNotas(c.env.DB, [id]);
+    } catch (erro) {
+      console.error('nota_itens (importação): falha ao gravar itens (nota já criada):', erro);
+    }
+  }
+
+  // "Aprende pelo CNPJ" o destinatário (só na 1ª vez) — não bloqueia. Fornecedor
+  // novo cuja sugestão veio só da UF fica com padrão VAZIO (gestorAprendivel
+  // null): o cadastro nasce com o nome, e o padrão é decisão do admin.
   try {
-    await memorizarFornecedor(c.env.DB, emitenteCnpj, emitenteNome, gestorId);
+    await memorizarFornecedor(c.env.DB, emitenteCnpj, emitenteNome, gestorAprendivel);
   } catch (erro) {
     console.error('Falha ao memorizar fornecedor na importação (ignorada):', erro);
   }
@@ -333,6 +465,21 @@ importarRouter.post('/', async (c) => {
     c.executionCtx.waitUntil(enriquecer);
   } catch {
     void enriquecer;
+  }
+
+  // DANFE (documento auxiliar) a partir do XML de NF-e — em background. Gera o
+  // PDF que abre bonitinho no celular. montarDanfeNFe devolve null pra CT-e, então
+  // isso só age em NF-e. Não trava a resposta nem quebra o cadastro se falhar.
+  if (tipo === 'nfe') {
+    const gerarDanfe = gerarEGuardarDanfe(c.env, id, xmlTexto).catch((erro) => {
+      console.error('Geração do DANFE na importação falhou (não bloqueia):', erro);
+      return null;
+    });
+    try {
+      c.executionCtx.waitUntil(gerarDanfe);
+    } catch {
+      void gerarDanfe;
+    }
   }
 
   return c.json({

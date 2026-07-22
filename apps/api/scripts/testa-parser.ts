@@ -3,8 +3,15 @@
 //   node --experimental-strip-types scripts/testa-parser.ts
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parseDocumentoFiscal, validarDvChave, ufDaChave, buscarChaveNoTexto } from '../src/lib/parser-fiscal.ts';
-import { normalizarPlaca, extrairPlacaDeTexto, extrairPlacaDeTextos } from '../src/lib/placa.ts';
+import { parseDocumentoFiscal, validarDvChave, ufDaChave, buscarChaveNoTexto, escalarDecimal } from '../src/lib/parser-fiscal.ts';
+import {
+  normalizarPlaca,
+  extrairPlacaDeTexto,
+  extrairPlacaDeTextos,
+  extrairPlacasDeTexto,
+  extrairPlacasDeTextos,
+  escolherPlacaComFrota,
+} from '../src/lib/placa.ts';
 import { ufPorCep } from '../src/lib/cep.ts';
 
 const pastaFixtures = join(import.meta.dirname, '..', 'fixtures');
@@ -193,6 +200,35 @@ verificar(
 );
 verificar("normalizarPlaca('RLP-7i69') = RLP7I69", normalizarPlaca('RLP-7i69') === 'RLP7I69');
 
+// ---------- Placa preferindo a FROTA cadastrada ----------
+verificar(
+  'extrairPlacasDeTexto: acha várias no texto (ordem, sem repetir)',
+  JSON.stringify(extrairPlacasDeTexto('placas ABC1D23 e xyz-4567 e ABC1D23')) ===
+    JSON.stringify(['ABC1D23', 'XYZ4567']),
+  JSON.stringify(extrairPlacasDeTexto('placas ABC1D23 e xyz-4567 e ABC1D23'))
+);
+verificar(
+  'extrairPlacasDeTextos: junta de vários textos sem repetir',
+  JSON.stringify(extrairPlacasDeTextos(['veiculo ABC1234', 'reboque ABC1234 e QWE9R88'])) ===
+    JSON.stringify(['ABC1234', 'QWE9R88'])
+);
+verificar(
+  'escolherPlacaComFrota: prefere a da frota mesmo não sendo a 1ª',
+  escolherPlacaComFrota(['guincho de XYZ9Z99 para ABC1D23'], new Set(['ABC1D23'])) === 'ABC1D23'
+);
+verificar(
+  'escolherPlacaComFrota: sem match na frota → 1ª candidata',
+  escolherPlacaComFrota(['guincho de XYZ9Z99 para QWE1R23'], new Set(['ABC1D23'])) === 'XYZ9Z99'
+);
+verificar(
+  'escolherPlacaComFrota: frota vazia → 1ª candidata (comportamento de antes)',
+  escolherPlacaComFrota(['veiculo BRA2E19 liberado'], new Set()) === 'BRA2E19'
+);
+verificar(
+  'escolherPlacaComFrota: texto sem placa → null',
+  escolherPlacaComFrota(['troca de oleo e filtros'], new Set(['ABC1D23'])) === null
+);
+
 // ---------- Caso extra: CEP -> UF (faixas dos Correios) ----------
 console.log('\n--- CEP -> UF (lib/cep) ---');
 verificar("ufPorCep('89803-604') = SC (Chapecó)", ufPorCep('89803-604') === 'SC', String(ufPorCep('89803-604')));
@@ -268,6 +304,113 @@ if (casamento) {
 
   const r6 = buscarChaveNoTexto(`CHAVE DE ACESSO ${chaveDvErrado}`);
   verificar('DV errado: devolve a chave com dvOk=false (usa e avisa)', r6?.chave === chaveDvErrado && r6?.dvOk === false);
+}
+
+// ---------- escalarDecimal (fundação do controle de custo) ----------
+console.log('\n--- escalarDecimal ---');
+verificar('escalarDecimal 2.5 casas4 = 25000', escalarDecimal('2.5', 4) === 25000, String(escalarDecimal('2.5', 4)));
+verificar('escalarDecimal 6.1034 casas6 = 6103400', escalarDecimal('6.1034', 6) === 6103400, String(escalarDecimal('6.1034', 6)));
+verificar('escalarDecimal 1.0000 casas4 = 10000', escalarDecimal('1.0000', 4) === 10000, String(escalarDecimal('1.0000', 4)));
+verificar('escalarDecimal null = null', escalarDecimal(null, 4) === null);
+verificar('escalarDecimal texto inválido = null', escalarDecimal('abc', 4) === null);
+
+// ---------- NF-e: captura de quantidade/preço unitário/código (0039) ----------
+console.log('\n--- NF-e: itens ricos (qtd, preço unitário, código) ---');
+{
+  const xmlRico = `<?xml version="1.0" encoding="UTF-8"?>
+<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00">
+  <NFe><infNFe Id="NFe42260611222333000181550010000123451123456788" versao="4.00">
+    <ide><natOp>Venda</natOp><mod>55</mod><serie>2</serie><nNF>987</nNF>
+      <tpNF>1</tpNF><dhEmi>2026-06-15T10:00:00-03:00</dhEmi></ide>
+    <emit><CNPJ>11222333000181</CNPJ><xNome>Oficina Diesel Catarinense LTDA</xNome></emit>
+    <dest><CNPJ>07063949000102</CNPJ><xNome>Barbieri Transportes SA</xNome></dest>
+    <det nItem="1"><prod><cProd>P001</cProd><xProd>Pneu 295/80 R22.5</xProd><NCM>40112010</NCM>
+        <uCom>UN</uCom><qCom>2.0000</qCom><vUnCom>450.00</vUnCom><vProd>900.00</vProd></prod></det>
+    <det nItem="2"><prod><cProd>DIESEL</cProd><xProd>Oleo Diesel S10</xProd><NCM>27101921</NCM>
+        <uCom>LT</uCom><qCom>150.5000</qCom><vUnCom>6.1034</vUnCom><vProd>918.56</vProd></prod></det>
+    <det nItem="3"><prod><cProd>F10</cProd><xProd>FILTRO COMB</xProd><NCM>84212300</NCM>
+        <uCom>PC</uCom><qCom>1.0000</qCom><vUnCom>65.00</vUnCom><vProd>65.00</vProd></prod>
+        <infAdProd>Trib aprox R$: 6,50 Fed</infAdProd></det>
+    <total><ICMSTot><vProd>1883.56</vProd><vNF>1883.56</vNF></ICMSTot></total>
+  </infNFe></NFe>
+</nfeProc>`;
+  const r = parseDocumentoFiscal(xmlRico);
+  verificar('NF-e rica: parse ok', r.ok, r.ok ? undefined : r.erro);
+  if (r.ok) {
+    const it = r.dados.itens;
+    verificar('Rica: 3 itens', it.length === 3, String(it.length));
+    // item 1: pneu, 2 UN a 450,00
+    verificar('Rica item1: código P001', it[0].codigo === 'P001', String(it[0].codigo));
+    verificar('Rica item1: unidade UN', it[0].unidade === 'UN', String(it[0].unidade));
+    verificar('Rica item1: quantidade_e4 20000 (2.0)', it[0].quantidade_e4 === 20000, String(it[0].quantidade_e4));
+    verificar('Rica item1: valor_unitario_e6 450000000', it[0].valor_unitario_e6 === 450000000, String(it[0].valor_unitario_e6));
+    verificar('Rica item1: valor total 90000 centavos', it[0].valor === 90000, String(it[0].valor));
+    // NCM + nome-base (fundação da comparação entre fornecedores)
+    verificar('Rica item1: NCM 40112010', it[0].ncm === '40112010', String(it[0].ncm));
+    verificar('Rica item1: descricao_base = xProd', it[0].descricao_base === 'Pneu 295/80 R22.5', String(it[0].descricao_base));
+    // item 2: diesel, 150,5 LT a 6,1034 (casas que o vProd não guarda)
+    verificar('Rica item2: código DIESEL', it[1].codigo === 'DIESEL', String(it[1].codigo));
+    verificar('Rica item2: quantidade_e4 1505000 (150.5)', it[1].quantidade_e4 === 1505000, String(it[1].quantidade_e4));
+    verificar('Rica item2: valor_unitario_e6 6103400 (6.1034)', it[1].valor_unitario_e6 === 6103400, String(it[1].valor_unitario_e6));
+    verificar('Rica item2: valor total 91856 centavos', it[1].valor === 91856, String(it[1].valor));
+    verificar('Rica item2: NCM 27101921', it[1].ncm === '27101921', String(it[1].ncm));
+    // item 3: infAdProd tem "Trib aprox" → descricao CHEIA junta o lixo, mas
+    // descricao_base (xProd puro) fica LIMPO.
+    verificar('Rica item3: descricao cheia junta o infAdProd', it[2].descricao === 'FILTRO COMB — Trib aprox R$: 6,50 Fed', it[2].descricao);
+    verificar('Rica item3: descricao_base limpa = FILTRO COMB', it[2].descricao_base === 'FILTRO COMB', String(it[2].descricao_base));
+    verificar('Rica item3: NCM 84212300', it[2].ncm === '84212300', String(it[2].ncm));
+  }
+}
+
+// ---------- Entrada × saída e destinatário (filtro da porta de entrada) ----------
+console.log('\n--- tpNF (entrada × saída) e destinatário ---');
+{
+  const monta = (tpNF: string, destCnpj: string | null) => `<?xml version="1.0" encoding="UTF-8"?>
+<nfeProc versao="4.00" xmlns="http://www.portalfiscal.inf.br/nfe">
+  <NFe><infNFe Id="NFe42260611222333000181550010000123451123456788" versao="4.00">
+    <ide><natOp>Venda</natOp><mod>55</mod><serie>2</serie><nNF>987</nNF>
+      <tpNF>${tpNF}</tpNF><dhEmi>2026-06-15T10:00:00-03:00</dhEmi></ide>
+    <emit><CNPJ>11222333000181</CNPJ><xNome>Fornecedor Teste LTDA</xNome></emit>
+    ${destCnpj ? `<dest><CNPJ>${destCnpj}</CNPJ><xNome>Destino</xNome></dest>` : '<dest><CPF>12345678909</CPF><xNome>Pessoa Fisica</xNome></dest>'}
+    <det nItem="1"><prod><cProd>P1</cProd><xProd>Peca</xProd><NCM>40112010</NCM>
+        <uCom>UN</uCom><qCom>1.0000</qCom><vUnCom>100.00</vUnCom><vProd>100.00</vProd></prod></det>
+    <total><ICMSTot><vProd>100.00</vProd><vNF>100.00</vNF></ICMSTot></total>
+  </infNFe></NFe>
+</nfeProc>`;
+
+  const saida = parseDocumentoFiscal(monta('1', '07063949000180'));
+  verificar('tpNF: saída lida como "1"', saida.ok && saida.dados.tipo_operacao === '1',
+    saida.ok ? String(saida.dados.tipo_operacao) : saida.erro);
+  verificar('Destinatário: CNPJ lido do dest',
+    saida.ok && saida.dados.destinatario_cnpj === '07063949000180',
+    saida.ok ? String(saida.dados.destinatario_cnpj) : '');
+
+  const entrada = parseDocumentoFiscal(monta('0', '07063949000180'));
+  verificar('tpNF: entrada lida como "0"', entrada.ok && entrada.dados.tipo_operacao === '0',
+    entrada.ok ? String(entrada.dados.tipo_operacao) : entrada.erro);
+
+  const outroDest = parseDocumentoFiscal(monta('1', '99888777000166'));
+  verificar('Destinatário: nota de outra empresa (só transportamos) traz o CNPJ dela',
+    outroDest.ok && outroDest.dados.destinatario_cnpj === '99888777000166',
+    outroDest.ok ? String(outroDest.dados.destinatario_cnpj) : '');
+  verificar('Destinatário: raiz diferente da nossa (07063949) — é o que o filtro barra',
+    outroDest.ok && outroDest.dados.destinatario_cnpj!.slice(0, 8) !== '07063949');
+
+  const pessoaFisica = parseDocumentoFiscal(monta('1', null));
+  verificar('Destinatário: pessoa física (CPF) vira null, não quebra',
+    pessoaFisica.ok && pessoaFisica.dados.destinatario_cnpj === null,
+    pessoaFisica.ok ? String(pessoaFisica.dados.destinatario_cnpj) : '');
+
+  // CT-e não tem tpNF nem dest — os dois campos ficam null (não filtramos CT-e).
+  const cte = parseDocumentoFiscal(xmlCte);
+  verificar('CT-e: tipo_operacao null (não tem tpNF)', cte.ok && cte.dados.tipo_operacao === null,
+    cte.ok ? String(cte.dados.tipo_operacao) : cte.erro);
+  verificar('CT-e: destinatario_cnpj null', cte.ok && cte.dados.destinatario_cnpj === null,
+    cte.ok ? String(cte.dados.destinatario_cnpj) : '');
+
+  // A fixture principal continua íntegra (não quebrei a leitura de sempre).
+  verificar('Fixture NF-e de sempre: segue com tpNF/dest lidos',
+    rNfe.ok && rNfe.dados.tipo_operacao !== undefined && rNfe.dados.destinatario_cnpj !== undefined);
 }
 
 // ---------- Resumo ----------

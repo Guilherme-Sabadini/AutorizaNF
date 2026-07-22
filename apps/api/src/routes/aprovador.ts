@@ -17,6 +17,7 @@ import {
 import { normalizarPlacas } from '../lib/placa';
 import { verificarLotesConcluidos } from '../lib/lote';
 import { emitirPasseArquivo, passeArquivoValido } from './publico';
+import { coletarArquivos, primeiroTexto, salvarAnexos } from '../lib/anexos';
 
 type Bindings = {
   DB: D1Database;
@@ -365,7 +366,7 @@ aprovadorRouter.post('/:token/responder', async (c) => {
   // nenhum (ex.: códigos digitados antes, decisão agora).
   const atualizacao = await c.env.DB.prepare(
     `UPDATE notas SET status = ?, motivo_recusa = ?, ressalva = ?,
-            codigos_itens = COALESCE(?, codigos_itens), respondida_em = ?, atualizada_em = ?
+            codigos_itens = COALESCE(?, codigos_itens), respondida_em = ?, decisao_origem = 'pagina_aprovador', atualizada_em = ?
      WHERE id = ? AND status IN ('recebida', 'enviada_gestor')`
   )
     .bind(novoStatus, motivo, ressalva, codigosJson, agora, agora, notaId)
@@ -403,6 +404,57 @@ aprovadorRouter.post('/:token/responder', async (c) => {
   }
 
   return c.json({ ok: true, resultado: novoStatus, respondida_em: agora, nota_id: notaId });
+});
+
+// POST /api/aprovador/:token/anexo — multipart { pin?, nota_id, arquivos[] } —
+// o aprovador anexa UMA ou VÁRIAS fotos/PDFs à nota da fila dele (ex.: foto do
+// serviço, comprovante). Guardas: token permanente + PIN (igual /responder) + a
+// nota tem que ser DELE e ainda estar pendente (recebida/enviada_gestor). Salva
+// no R2 (anexos/{nota_id}/...) e vira anexo da nota pro admin ver no detalhe.
+aprovadorRouter.post('/:token/anexo', async (c) => {
+  const gestor = await resolverGestor(c.env, c.req.param('token'));
+  if (!gestor) return c.json({ ok: false, erro: 'Este link não é válido.' }, 404);
+
+  let corpo: Record<string, unknown>;
+  try {
+    corpo = (await c.req.parseBody({ all: true })) as Record<string, unknown>;
+  } catch {
+    return c.json({ ok: false, erro: "Envie o(s) arquivo(s) no campo 'arquivos'." }, 400);
+  }
+
+  const erroPin = await validarPin(c, gestor, primeiroTexto(corpo['pin']));
+  if (erroPin) return erroPin;
+
+  const notaId = primeiroTexto(corpo['nota_id']);
+  if (!notaId) return c.json({ ok: false, erro: 'Nota não informada.' }, 400);
+
+  const arquivos = coletarArquivos(corpo);
+  if (arquivos.length === 0) {
+    return c.json({ ok: false, erro: "Envie ao menos um anexo no campo 'arquivos'." }, 400);
+  }
+
+  const nota = await c.env.DB.prepare('SELECT id, gestor_id, status FROM notas WHERE id = ?')
+    .bind(notaId)
+    .first<{ id: string; gestor_id: string | null; status: string }>();
+  if (!nota || nota.gestor_id !== gestor.id) {
+    return c.json({ ok: false, erro: 'Esta nota não faz parte da sua fila.' }, 404);
+  }
+  if (nota.status !== 'recebida' && nota.status !== 'enviada_gestor') {
+    return c.json({ ok: false, erro: 'Esta nota já foi respondida.', situacao: 'respondida' }, 409);
+  }
+
+  const r = await salvarAnexos(c.env, {
+    notaId,
+    arquivos,
+    tipo: 'outro',
+    origem: 'aprovador',
+    por: gestor.nome,
+    ip: c.req.header('cf-connecting-ip') ?? null,
+    userAgent: c.req.header('user-agent') ?? null,
+  });
+  if (!r.ok) return c.json({ ok: false, erro: r.erro }, r.status);
+
+  return c.json({ ok: true, nota_id: notaId, anexos: r.salvos.map((a) => ({ id: a.id, nome: a.nome })) });
 });
 
 // ---- Servir o documento (mesmas guardas: token + passe pós-PIN) ----

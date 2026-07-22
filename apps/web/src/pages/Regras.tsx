@@ -45,6 +45,8 @@ interface FormRegra {
   nome: string
   prioridade: string
   quando_cnpj: string
+  /** Etapa 6: palavra-chave na descrição da nota (sem acento/caixa no match) */
+  quando_descricao: string
   quando_categoria: string
   modo_valor: 'nenhum' | 'faixa' | 'exato'
   valor_min: string
@@ -62,6 +64,7 @@ const FORM_VAZIO: FormRegra = {
   nome: '',
   prioridade: '100',
   quando_cnpj: '',
+  quando_descricao: '',
   quando_categoria: '',
   modo_valor: 'nenhum',
   valor_min: '',
@@ -79,6 +82,7 @@ const FORM_VAZIO: FormRegra = {
 function resumoQuando(r: RegraApi, nomeFornecedor: (cnpj: string) => string): string {
   const partes: string[] = []
   if (r.quando_cnpj) partes.push(`fornecedor ${nomeFornecedor(r.quando_cnpj)}`)
+  if (r.quando_descricao) partes.push(`descrição contém "${r.quando_descricao}"`)
   if (r.quando_categoria) partes.push(`categoria "${r.quando_categoria}"`)
   if (r.quando_valor_exato !== null) partes.push(`valor exato ${dinheiro(r.quando_valor_exato)}`)
   else {
@@ -164,6 +168,7 @@ export default function Regras() {
       nome: r.nome,
       prioridade: String(r.prioridade),
       quando_cnpj: r.quando_cnpj ?? '',
+      quando_descricao: r.quando_descricao ?? '',
       quando_categoria: r.quando_categoria ?? '',
       modo_valor:
         r.quando_valor_exato !== null
@@ -237,6 +242,7 @@ export default function Regras() {
       nome,
       prioridade,
       quando_cnpj: form.quando_cnpj || null,
+      quando_descricao: form.quando_descricao.trim() || null,
       quando_categoria: form.quando_categoria || null,
       quando_valor_min: valorMin,
       quando_valor_max: valorMax,
@@ -441,6 +447,19 @@ export default function Regras() {
                   { valor: '', label: '(qualquer)' },
                   ...categorias.map((c) => ({ valor: c.nome, label: c.nome })),
                 ]}
+              />
+            </div>
+            {/* Etapa 6: regra por palavra-chave na descrição/itens da nota */}
+            <div className="sm:col-span-2">
+              <label className="mb-1.5 block text-sm font-medium text-gray-700">
+                Descrição contém
+              </label>
+              <input
+                className={inputCls}
+                placeholder='Ex.: "rastreador" — casa nos itens/serviços e nas infos da nota (ignora acento e maiúsculas)'
+                value={form.quando_descricao}
+                maxLength={60}
+                onChange={(e) => setForm((f) => ({ ...f, quando_descricao: e.target.value }))}
               />
             </div>
             <div className="sm:col-span-2">

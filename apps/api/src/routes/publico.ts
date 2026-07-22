@@ -18,6 +18,7 @@ import { normalizarPlaca, normalizarPlacas } from '../lib/placa';
 import { buscarRecusaSemelhante } from '../lib/alertas';
 import { verificarLotesConcluidos } from '../lib/lote';
 import { arrayBufferParaBase64 } from '../lib/ia-extracao';
+import { coletarArquivos, primeiroTexto, salvarAnexos } from '../lib/anexos';
 
 type Bindings = {
   DB: D1Database;
@@ -583,7 +584,7 @@ publicoRouter.post('/:token/responder', async (c) => {
   const agora = new Date().toISOString();
   const novoStatus = decisao === 'autorizar' ? 'autorizada' : 'recusada';
   const atualizacao = await c.env.DB.prepare(
-    `UPDATE notas SET status = ?, motivo_recusa = ?, ressalva = ?, codigos_itens = ?, respondida_em = ?, atualizada_em = ?
+    `UPDATE notas SET status = ?, motivo_recusa = ?, ressalva = ?, codigos_itens = ?, respondida_em = ?, decisao_origem = 'gestor', atualizada_em = ?
      WHERE id = ? AND status = 'enviada_gestor'`
   )
     .bind(novoStatus, motivo, ressalva, codigosJson, agora, agora, notaId)
@@ -782,6 +783,62 @@ publicoRouter.post('/:token/audio', async (c) => {
   }
 
   return c.json({ ok: true, transcricao, audio_key: audioKey });
+});
+
+// POST /api/publico/:token/anexo — multipart { pin?, nota_id, arquivos[] } — o
+// gestor anexa UMA ou VÁRIAS fotos/PDFs à nota do link (ex.: foto do serviço,
+// comprovante). Guardas: token ativo + PIN + a nota tem que ser DELE e ainda
+// estar 'enviada_gestor'. Salva no R2 (anexos/{nota_id}/...) e vira anexo da
+// nota pro admin ver no detalhe. Mesmo molde do /audio (multipart + PIN).
+publicoRouter.post('/:token/anexo', async (c) => {
+  const linha = await resolverToken(c.env, c.req.param('token'));
+  if (!linha) return c.json({ ok: false, erro: 'Este link não é válido.' }, 404);
+
+  const situacao = situacaoDoToken(linha.token_status);
+  if (situacao !== 'ativa') {
+    return c.json({ ok: false, erro: 'Este link não está mais ativo.', situacao }, 409);
+  }
+
+  let corpo: Record<string, unknown>;
+  try {
+    corpo = (await c.req.parseBody({ all: true })) as Record<string, unknown>;
+  } catch {
+    return c.json({ ok: false, erro: "Envie o(s) arquivo(s) no campo 'arquivos'." }, 400);
+  }
+
+  const erroPin = await validarPinComBloqueio(c, linha, primeiroTexto(corpo['pin']));
+  if (erroPin) return erroPin;
+
+  const notaId = primeiroTexto(corpo['nota_id']);
+  if (!notaId) return c.json({ ok: false, erro: 'Nota não informada.' }, 400);
+
+  const arquivos = coletarArquivos(corpo);
+  if (arquivos.length === 0) {
+    return c.json({ ok: false, erro: "Envie ao menos um anexo no campo 'arquivos'." }, 400);
+  }
+
+  const nota = await c.env.DB.prepare('SELECT id, gestor_id, status FROM notas WHERE id = ?')
+    .bind(notaId)
+    .first<{ id: string; gestor_id: string | null; status: string }>();
+  if (!nota || nota.gestor_id !== linha.gestor_id) {
+    return c.json({ ok: false, erro: 'Esta nota não faz parte da sua fila.' }, 404);
+  }
+  if (nota.status !== 'enviada_gestor') {
+    return c.json({ ok: false, erro: 'Esta nota já foi respondida.', situacao: 'respondida' }, 409);
+  }
+
+  const r = await salvarAnexos(c.env, {
+    notaId,
+    arquivos,
+    tipo: 'outro',
+    origem: 'gestor',
+    por: linha.gestor_nome,
+    ip: c.req.header('cf-connecting-ip') ?? null,
+    userAgent: c.req.header('user-agent') ?? null,
+  });
+  if (!r.ok) return c.json({ ok: false, erro: r.erro }, r.status);
+
+  return c.json({ ok: true, nota_id: notaId, anexos: r.salvos.map((a) => ({ id: a.id, nome: a.nome })) });
 });
 
 // GET /api/publico/:token/arquivo?nota=<id> — documento (PDF da NFS-e) de uma

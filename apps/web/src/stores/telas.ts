@@ -18,6 +18,20 @@ interface EstadoTelas {
   notasDataDe: string
   notasDataAte: string
   notasBusca: string
+  // ---- Filtros Detalhados (painel avançado) ----
+  notasCategoria: string
+  notasCriadaDe: string
+  notasCriadaAte: string
+  notasValorMin: string // em REAIS, como digitado
+  notasValorMax: string
+  notasPlaca: string
+  notasSemPlaca: boolean
+  notasComRessalva: boolean
+  notasRecorrente: boolean
+  notasComRetencao: boolean
+  notasRotaEstoque: boolean
+  notasPedeCodigo: boolean
+  notasDespesasGerais: boolean
   notasSelecionadas: string[]
   notasPagina: number
   setNotasFiltro: (
@@ -28,8 +42,21 @@ interface EstadoTelas {
       | 'notasEmpresa'
       | 'notasDataDe'
       | 'notasDataAte'
-      | 'notasBusca',
-    valor: string,
+      | 'notasBusca'
+      | 'notasCategoria'
+      | 'notasCriadaDe'
+      | 'notasCriadaAte'
+      | 'notasValorMin'
+      | 'notasValorMax'
+      | 'notasPlaca'
+      | 'notasSemPlaca'
+      | 'notasComRessalva'
+      | 'notasRecorrente'
+      | 'notasComRetencao'
+      | 'notasRotaEstoque'
+      | 'notasPedeCodigo'
+      | 'notasDespesasGerais',
+    valor: string | boolean,
   ) => void
   setNotasSelecionadas: (ids: string[]) => void
   setNotasPagina: (pagina: number) => void
@@ -65,6 +92,19 @@ export const useTelas = create<EstadoTelas>()(
       notasDataDe: '',
       notasDataAte: '',
       notasBusca: '',
+      notasCategoria: '',
+      notasCriadaDe: '',
+      notasCriadaAte: '',
+      notasValorMin: '',
+      notasValorMax: '',
+      notasPlaca: '',
+      notasSemPlaca: false,
+      notasComRessalva: false,
+      notasRecorrente: false,
+      notasComRetencao: false,
+      notasRotaEstoque: false,
+      notasPedeCodigo: false,
+      notasDespesasGerais: false,
       notasSelecionadas: [],
       notasPagina: 1,
       // Mudar filtro/busca volta pra página 1 (o conjunto de resultados muda)
@@ -80,6 +120,19 @@ export const useTelas = create<EstadoTelas>()(
           notasDataDe: '',
           notasDataAte: '',
           notasBusca: '',
+          notasCategoria: '',
+          notasCriadaDe: '',
+          notasCriadaAte: '',
+          notasValorMin: '',
+          notasValorMax: '',
+          notasPlaca: '',
+          notasSemPlaca: false,
+          notasComRessalva: false,
+          notasRecorrente: false,
+          notasComRetencao: false,
+          notasRotaEstoque: false,
+          notasPedeCodigo: false,
+          notasDespesasGerais: false,
           notasPagina: 1,
         }),
 

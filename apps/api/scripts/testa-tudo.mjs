@@ -22,6 +22,10 @@ const suites = [
   'testa-tokens',
   'testa-danfe',
   'testa-nfse-nacional',
+  'testa-filtro-nfe',
+  'testa-olho',
+  'testa-custo',
+  'testa-canonico',
 ];
 
 const falhas = [];

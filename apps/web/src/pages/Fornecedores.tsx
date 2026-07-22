@@ -28,7 +28,7 @@ import { useTitulo } from '../lib/titulo'
 import NomeCompleto from '../components/NomeCompleto'
 import Paginador from '../components/Paginador'
 
-const POR_PAGINA = 50
+import { usePreferencias } from '../stores/preferencias'
 
 // Valor sentinela do seletor de destinatário pra "aprovador padrão = Estoque"
 // (0036): a nota vai pra fila do estoque em vez do gestor regional.
@@ -462,6 +462,8 @@ export default function Fornecedores() {
   const setBusca = useTelas((s) => s.setFornecedoresBusca)
   const pagina = useTelas((s) => s.fornecedoresPagina)
   const setPagina = useTelas((s) => s.setFornecedoresPagina)
+  const POR_PAGINA = usePreferencias((s) => s.porPagina)
+  const setPorPagina = usePreferencias((s) => s.setPorPagina)
   const [buscaDebounced, setBuscaDebounced] = useState(busca.trim())
   useEffect(() => {
     const t = setTimeout(() => setBuscaDebounced(busca.trim()), 400)
@@ -470,7 +472,7 @@ export default function Fornecedores() {
 
   const params = useMemo(
     () => ({ pagina, por_pagina: POR_PAGINA, busca: buscaDebounced || undefined }),
-    [pagina, buscaDebounced],
+    [pagina, POR_PAGINA, buscaDebounced],
   )
   const { data, isLoading, isError, error } = useFornecedoresPagina(params)
   const fornecedores = useMemo(() => data?.fornecedores ?? [], [data])
@@ -835,6 +837,11 @@ export default function Fornecedores() {
             total={paginacao.total}
             onMudar={setPagina}
             rotulo={{ singular: 'fornecedor', plural: 'fornecedores' }}
+            porPagina={POR_PAGINA}
+            onPorPagina={(v) => {
+              setPorPagina(v)
+              setPagina(1)
+            }}
             className="pt-1"
           />
         )}

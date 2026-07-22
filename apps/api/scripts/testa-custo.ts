@@ -1,0 +1,755 @@
+// Testes do motor de movimento de preço (lib/custo.ts) — cálculo puro.
+// Rodar da pasta apps/api com:
+//   node --experimental-strip-types scripts/testa-custo.ts
+import {
+  analisarSeriePreco,
+  compararFornecedores,
+  frasePreco,
+  avaliarItemNaEntrada,
+  precoUnitarioCentavos,
+  limparNomeProduto,
+  unidadeCanonica,
+  filtrarArtefatosDeEscala,
+  normalizarNomeProduto,
+  extrairNumeroPeca,
+  compararProdutosEntreFornecedores,
+  mudancasDePreco,
+  custoPorVeiculo,
+  fichaVeiculo,
+  chaveProduto,
+  rankingFornecedores,
+  compararDoisFornecedores,
+  normalizarModelo,
+  custoPorModelo,
+  serieMensal,
+  comprasDoProduto,
+  classificarPeca,
+  trocasPrecipitadas,
+  type VeiculoFrota,
+  type PontoPreco,
+  type CompraItem,
+  type ItemHistorico,
+  type NotaVeiculo,
+  type ItemVeiculo,
+  type NotaFichaVeiculo,
+} from '../src/lib/custo.ts';
+
+let passaram = 0;
+const falhas: string[] = [];
+
+function verificar(nome: string, condicao: boolean, detalhe?: string): void {
+  if (condicao) {
+    passaram++;
+    console.log(`ok - ${nome}`);
+  } else {
+    falhas.push(detalhe ? `${nome} (obtido: ${detalhe})` : nome);
+    console.error(`FALHOU - ${nome}${detalhe ? ` (obtido: ${detalhe})` : ''}`);
+  }
+}
+
+// Datas crescentes só pra ordenar (dia a dia).
+function serie(precos: number[]): PontoPreco[] {
+  return precos.map((preco, i) => ({
+    data: `2026-01-${String(i + 1).padStart(2, '0')}`,
+    preco,
+  }));
+}
+
+// ---------- Histórico insuficiente ----------
+console.log('\n--- Insuficiente ---');
+verificar('1 ponto: null', analisarSeriePreco(serie([610])) === null);
+verificar('0 pontos: null', analisarSeriePreco([]) === null);
+
+// ---------- Estável ----------
+console.log('\n--- Estável ---');
+{
+  const a = analisarSeriePreco(serie([100, 102, 101, 100]))!;
+  verificar('Estável: classificação estavel', a.classificacao === 'estavel', a.classificacao);
+  verificar('Estável: tendência estavel', a.tendencia === 'estavel', a.tendencia);
+  verificar('Estável: variação pequena', Math.abs(a.variacao_pct) < 8, String(a.variacao_pct));
+  verificar('Estável: frase null', frasePreco(a, 'Pneu', 'UN') === null);
+}
+
+// ---------- Pico (subida isolada) ----------
+console.log('\n--- Pico ---');
+{
+  const a = analisarSeriePreco(serie([100, 100, 100, 140]))!;
+  verificar('Pico: classificação pico', a.classificacao === 'pico', a.classificacao);
+  verificar('Pico: variação +40%', a.variacao_pct === 40, String(a.variacao_pct));
+  verificar('Pico: sem degrau_por_unidade', a.degrau_por_unidade === null, String(a.degrau_por_unidade));
+  const f = frasePreco(a, 'Pneu 295/80', 'UN');
+  verificar('Pico: frase menciona mais caro', !!f && f.includes('mais caro'), String(f));
+}
+
+// ---------- Degrau (subiu e ficou) ----------
+console.log('\n--- Degrau ---');
+{
+  const a = analisarSeriePreco(serie([100, 100, 140, 142]))!;
+  verificar('Degrau: classificação degrau', a.classificacao === 'degrau', a.classificacao);
+  verificar('Degrau: variação +42%', a.variacao_pct === 42, String(a.variacao_pct));
+  verificar('Degrau: degrau_por_unidade 42', a.degrau_por_unidade === 42, String(a.degrau_por_unidade));
+  const f = frasePreco(a, 'Filtro', 'PC');
+  verificar('Degrau: frase menciona FICOU', !!f && f.includes('FICOU'), String(f));
+}
+
+// ---------- Tendência subindo / caindo ----------
+console.log('\n--- Tendência ---');
+{
+  const sobe = analisarSeriePreco(serie([100, 110, 120, 130]))!;
+  verificar('Rampa: tendência subindo', sobe.tendencia === 'subindo', sobe.tendencia);
+
+  const cai = analisarSeriePreco(serie([130, 120, 110, 100]))!;
+  verificar('Queda: tendência caindo', cai.tendencia === 'caindo', cai.tendencia);
+  verificar('Queda: variação negativa', cai.variacao_pct < 0, String(cai.variacao_pct));
+}
+
+// ---------- Só 2 pontos: subida vira pico, não degrau ----------
+console.log('\n--- 2 pontos ---');
+{
+  const a = analisarSeriePreco(serie([100, 130]))!;
+  verificar('2 pontos subindo: pico (não afirma degrau)', a.classificacao === 'pico', a.classificacao);
+}
+
+// ---------- Comparação entre fornecedores ----------
+console.log('\n--- Comparação entre fornecedores ---');
+{
+  const c = compararFornecedores([
+    { fornecedor: 'Posto X', cnpj: '111', preco: 645 },
+    { fornecedor: 'Posto Y', cnpj: '222', preco: 605 },
+    { fornecedor: 'Posto Z', cnpj: '333', preco: 630 },
+  ])!;
+  verificar('Comparação: mais barato é Y', c.mais_barato.fornecedor === 'Posto Y', c.mais_barato.fornecedor);
+  verificar('Comparação: mais caro é X', c.mais_caro.fornecedor === 'Posto X', c.mais_caro.fornecedor);
+  verificar('Comparação: economia 7% (645 vs 605)', c.economia_pct === 7, String(c.economia_pct));
+  verificar('Comparação: economia por unidade 40', c.economia_por_unidade === 40, String(c.economia_por_unidade));
+
+  verificar('Comparação: 1 fornecedor -> null', compararFornecedores([{ fornecedor: 'A', cnpj: '1', preco: 100 }]) === null);
+  verificar(
+    'Comparação: todos iguais -> null',
+    compararFornecedores([
+      { fornecedor: 'A', cnpj: '1', preco: 100 },
+      { fornecedor: 'B', cnpj: '2', preco: 100 },
+    ]) === null
+  );
+}
+
+// ---------- A TRÍADE: preço justo + custo futuro + contestação ----------
+console.log('\n--- Tríade (avaliarItemNaEntrada) ---');
+{
+  // Pneu: sempre ~R$450/un (45000c), 4 por compra, ao longo de ~2 meses.
+  const historico: CompraItem[] = [
+    { data: '2026-01-01', preco: 45000, quantidade: 4 },
+    { data: '2026-02-01', preco: 45000, quantidade: 4 },
+    { data: '2026-03-01', preco: 46000, quantidade: 4 },
+  ];
+  // Nota nova: veio R$495/un — 10% acima do justo.
+  const a = avaliarItemNaEntrada({
+    descricao: 'Pneu 295/80',
+    unidade: 'UN',
+    preco_atual: 49500,
+    quantidade_atual: 4,
+    historico,
+  })!;
+  verificar('Tríade: achado gerado', !!a);
+  verificar('Tríade: preço justo 45000 (R$450)', a.preco_justo === 45000, String(a.preco_justo));
+  verificar('Tríade: excesso 10%', a.excesso_pct === 10, String(a.excesso_pct));
+  verificar('Tríade: excesso por unidade 4500 (R$45)', a.excesso_por_unidade === 4500, String(a.excesso_por_unidade));
+  verificar('Tríade: excesso nesta nota 18000 (R$180)', a.excesso_nesta_nota === 18000, String(a.excesso_nesta_nota));
+  verificar('Tríade: volume anual estimado 74', a.volume_anual_estimado === 74, String(a.volume_anual_estimado));
+  verificar('Tríade: custo futuro 12m 333000 (R$3.330)', a.custo_futuro_12m === 333000, String(a.custo_futuro_12m));
+  verificar('Tríade: classificação pico (1ª subida)', a.classificacao === 'pico', a.classificacao);
+  verificar('Tríade: contestação cita o produto', a.contestacao.includes('Pneu 295/80'), a.contestacao);
+  verificar('Tríade: contestação cita o %', a.contestacao.includes('10%'), a.contestacao);
+
+  // Dentro do preço justo (só +2%) -> não acusa
+  const b = avaliarItemNaEntrada({
+    descricao: 'Pneu 295/80',
+    unidade: 'UN',
+    preco_atual: 46000,
+    quantidade_atual: 4,
+    historico,
+  });
+  verificar('Tríade: dentro do justo -> null', b === null);
+
+  // Histórico raso (< 3 compras) -> não afirma preço justo
+  const c = avaliarItemNaEntrada({
+    descricao: 'Pneu',
+    unidade: 'UN',
+    preco_atual: 99000,
+    quantidade_atual: 4,
+    historico: [{ data: '2026-01-01', preco: 45000, quantidade: 4 }],
+  });
+  verificar('Tríade: histórico raso -> null', c === null);
+}
+
+// ---------- precoUnitarioCentavos ----------
+console.log('\n--- precoUnitarioCentavos ---');
+{
+  // diesel: 918,56 / 150,5 L = 6,1034/L -> ~610 centavos/un (efetivo)
+  const efetivo = precoUnitarioCentavos(91856, 1505000, null)!;
+  verificar('Preço unit. efetivo ~610c (R$6,10/L)', Math.round(efetivo) === 610, String(efetivo));
+  // sem quantidade -> cai no vUnCom declarado (6103400/10000 = 610.34)
+  const declarado = precoUnitarioCentavos(null, null, 6103400)!;
+  verificar('Preço unit. declarado 610.34c', Math.round(declarado * 100) === 61034, String(declarado));
+  // sem nada -> null
+  verificar('Preço unit. sem dado -> null', precoUnitarioCentavos(null, 0, null) === null);
+}
+
+// ---------- Fundação da comparação: limparNomeProduto ----------
+console.log('\n--- limparNomeProduto ---');
+{
+  verificar(
+    'Limpa: tira "— Trib aprox R$…"',
+    limparNomeProduto('FILTRO COMB — Trib aprox R$: 6,50 Fed') === 'FILTRO COMB',
+    limparNomeProduto('FILTRO COMB — Trib aprox R$: 6,50 Fed')
+  );
+  verificar(
+    'Limpa: tira "Valor aprox dos tributos"',
+    limparNomeProduto('OLEO 15W40 Valor aprox dos tributos R$ 12,00') === 'OLEO 15W40',
+    limparNomeProduto('OLEO 15W40 Valor aprox dos tributos R$ 12,00')
+  );
+  verificar(
+    'Limpa: corta ponto/space solto na ponta',
+    limparNomeProduto('ELEMENTO FILTRO OLEO . ') === 'ELEMENTO FILTRO OLEO',
+    limparNomeProduto('ELEMENTO FILTRO OLEO . ')
+  );
+  verificar('Limpa: nome já limpo fica igual', limparNomeProduto('Pneu 295/80 R22.5') === 'Pneu 295/80 R22.5');
+  verificar('Limpa: null -> ""', limparNomeProduto(null) === '');
+  verificar('Limpa: só lixo -> volta o original (nunca vazio)', limparNomeProduto('Trib aprox R$: 1,00') === 'Trib aprox R$: 1,00');
+}
+
+// ---------- Fundação: unidadeCanonica ----------
+console.log('\n--- unidadeCanonica ---');
+{
+  verificar('Unidade: LT -> L', unidadeCanonica('LT') === 'L', String(unidadeCanonica('LT')));
+  verificar('Unidade: Litro -> L', unidadeCanonica('Litro') === 'L', String(unidadeCanonica('Litro')));
+  verificar('Unidade: PC -> UN', unidadeCanonica('PC') === 'UN', String(unidadeCanonica('PC')));
+  verificar('Unidade: PÇ -> UN', unidadeCanonica('PÇ') === 'UN', String(unidadeCanonica('PÇ')));
+  verificar('Unidade: UND. -> UN (tira ponto)', unidadeCanonica('UND.') === 'UN', String(unidadeCanonica('UND.')));
+  verificar('Unidade: desconhecida fica como veio (maiúscula)', unidadeCanonica('rolo') === 'ROLO', String(unidadeCanonica('rolo')));
+  verificar('Unidade: vazia -> null', unidadeCanonica('  ') === null);
+}
+
+// ---------- Fundação: filtrarArtefatosDeEscala ----------
+console.log('\n--- filtrarArtefatosDeEscala ---');
+{
+  // O caso REAL de produção: R$70,44 e R$704,42 (10×) — o de cima é artefato.
+  const limpo = filtrarArtefatosDeEscala([7044, 7044, 70442]);
+  verificar('Escala: descarta o 10× (fica só o normal)', limpo.length === 2 && !limpo.includes(70442), JSON.stringify(limpo));
+  // Variação real de preço entre fornecedores (dentro de ~5×) NÃO é descartada.
+  const ok = filtrarArtefatosDeEscala([100, 120, 145]);
+  verificar('Escala: variação de mercado (~1,45×) preservada', ok.length === 3, JSON.stringify(ok));
+  // Menos de 2 preços: nada a comparar, devolve como veio.
+  verificar('Escala: 1 preço volta igual', filtrarArtefatosDeEscala([500]).length === 1);
+  // Tira zeros/negativos/inválidos.
+  verificar('Escala: descarta 0 e negativo', JSON.stringify(filtrarArtefatosDeEscala([100, 0, -5, 110])) === JSON.stringify([100, 110]));
+}
+
+// ---------- Casamento por nome (o conserto do NCM grosso) ----------
+console.log('\n--- normalizarNomeProduto / extrairNumeroPeca ---');
+{
+  // "2277129 - FILTRO COMB,ELEMENTO ." e "FILTRO COMB,ELEMENTO ." → MESMA chave
+  verificar(
+    'Normaliza: tira nº de peça do começo + pontuação',
+    normalizarNomeProduto('2277129 - FILTRO COMB,ELEMENTO .') === 'FILTRO COMB ELEMENTO',
+    normalizarNomeProduto('2277129 - FILTRO COMB,ELEMENTO .')
+  );
+  verificar(
+    'Normaliza: sem nº bate com o com nº',
+    normalizarNomeProduto('FILTRO COMB,ELEMENTO .') === normalizarNomeProduto('2277129 - FILTRO COMB,ELEMENTO .')
+  );
+  verificar(
+    'Normaliza: dois números de peça no começo',
+    normalizarNomeProduto('1534331 - 1931685 - FILTRO AR MOTOR') === 'FILTRO AR MOTOR',
+    normalizarNomeProduto('1534331 - 1931685 - FILTRO AR MOTOR')
+  );
+  verificar(
+    'Normaliza: copo Racor NÃO vira filtro comb.',
+    normalizarNomeProduto('COPO FILTRO RACOR') !== normalizarNomeProduto('FILTRO COMB,ELEMENTO'),
+  );
+  verificar('Peça: extrai 2277129', extrairNumeroPeca('2277129 - FILTRO COMB,ELEMENTO') === '2277129', String(extrairNumeroPeca('2277129 - FILTRO COMB,ELEMENTO')));
+  verificar('Peça: sem número → null', extrairNumeroPeca('FILTRO COMB,ELEMENTO') === null);
+  verificar('Peça: tamanho 295 (3 díg) NÃO é peça', extrairNumeroPeca('PNEU 295/80 R22.5') === null);
+}
+
+// ---------- Painel: compararProdutosEntreFornecedores ----------
+console.log('\n--- compararProdutosEntreFornecedores ---');
+function item(over: Partial<ItemHistorico>): ItemHistorico {
+  return {
+    cnpj: '1', fornecedor: 'Forn 1', ncm: 'A', codigo: 'P1',
+    descricao: 'Produto', unidade: 'UN', quantidade: 4, preco: 1000, data: '2026-01-01',
+    ...over,
+  };
+}
+{
+  const itens: ItemHistorico[] = [
+    // NCM A: forn 1 mais barato (1000), forn 2 mais caro (1150) — mesma unidade
+    item({ cnpj: '1', fornecedor: 'Barato', ncm: 'A', preco: 1000, data: '2026-01-01' }),
+    item({ cnpj: '1', fornecedor: 'Barato', ncm: 'A', preco: 1000, data: '2026-02-01' }),
+    item({ cnpj: '2', fornecedor: 'Caro', ncm: 'A', preco: 1150, data: '2026-01-15' }),
+    // NCM B: preço igual nos dois → sem oportunidade
+    item({ cnpj: '1', fornecedor: 'X', ncm: 'B', preco: 500 }),
+    item({ cnpj: '2', fornecedor: 'Y', ncm: 'B', preco: 500 }),
+    // NCM C: unidades diferentes → não compara
+    item({ cnpj: '1', fornecedor: 'X', ncm: 'C', unidade: 'L', preco: 400 }),
+    item({ cnpj: '2', fornecedor: 'Y', ncm: 'C', unidade: 'UN', preco: 600 }),
+    // NCM D: um fornecedor só → não compara
+    item({ cnpj: '1', fornecedor: 'X', ncm: 'D', preco: 900 }),
+  ];
+  const ops = compararProdutosEntreFornecedores(itens);
+  const a = ops.find((o) => o.ncm === 'A');
+  verificar('Comparar: acha oportunidade no NCM A', !!a);
+  verificar('Comparar: mais barato é "Barato" a 1000', !!a && a.mais_barato.fornecedor === 'Barato' && a.mais_barato.preco === 1000, a ? String(a.mais_barato.preco) : 'sem A');
+  verificar('Comparar: economia por unidade 150', !!a && a.economia_por_unidade === 150, a ? String(a.economia_por_unidade) : '-');
+  verificar('Comparar: economia_pct 15', !!a && a.economia_pct === 15, a ? String(a.economia_pct) : '-');
+  verificar('Comparar: NCM B (preço igual) NÃO vira oportunidade', !ops.some((o) => o.ncm === 'B'));
+  verificar('Comparar: NCM C (unidades diferentes) NÃO compara', !ops.some((o) => o.ncm === 'C'));
+  verificar('Comparar: NCM D (1 fornecedor) NÃO compara', !ops.some((o) => o.ncm === 'D'));
+}
+{
+  // Artefato de escala (10×) dentro de um fornecedor é descartado da mediana.
+  const itens: ItemHistorico[] = [
+    item({ cnpj: '1', fornecedor: 'A', ncm: 'Z', preco: 1000, data: '2026-01-01' }),
+    item({ cnpj: '1', fornecedor: 'A', ncm: 'Z', preco: 1000, data: '2026-02-01' }),
+    item({ cnpj: '1', fornecedor: 'A', ncm: 'Z', preco: 10000, data: '2026-03-01' }),
+    item({ cnpj: '2', fornecedor: 'B', ncm: 'Z', preco: 1100, data: '2026-01-01' }),
+  ];
+  const z = compararProdutosEntreFornecedores(itens).find((o) => o.ncm === 'Z');
+  const fa = z?.fornecedores.find((f) => f.cnpj === '1');
+  verificar('Comparar: artefato 10× fora da mediana do fornecedor (1000)', !!fa && fa.preco === 1000, fa ? String(fa.preco) : 'sem A');
+}
+
+{
+  // O CONSERTO: mesmo NCM, produtos DIFERENTES (nomes diferentes) → NÃO compara.
+  // (o caso real: copo do Racor R$165 × filtro de combustível R$592 no NCM de filtros)
+  const familia: ItemHistorico[] = [
+    item({ cnpj: '1', fornecedor: 'A', ncm: 'FILT', descricao: 'COPO FILTRO RACOR', preco: 16500 }),
+    item({ cnpj: '2', fornecedor: 'B', ncm: 'FILT', descricao: 'FILTRO COMB,ELEMENTO', preco: 59200 }),
+  ];
+  verificar('Conserto: mesmo NCM, itens DIFERENTES não viram oportunidade',
+    compararProdutosEntreFornecedores(familia).length === 0);
+
+  // Mesmo produto, um com nº de peça e outro sem → CASAM (nº tirado do nome).
+  const mesmo: ItemHistorico[] = [
+    item({ cnpj: '1', fornecedor: 'D Caminho', ncm: 'FILT', descricao: 'FILTRO COMB,ELEMENTO .', preco: 49247 }),
+    item({ cnpj: '2', fornecedor: 'Avanty', ncm: 'FILT', descricao: '2277129 - FILTRO COMB,ELEMENTO .', preco: 59263 }),
+  ];
+  const ops = compararProdutosEntreFornecedores(mesmo);
+  verificar('Conserto: mesmo item (com/sem nº de peça) casa', ops.length === 1);
+  verificar('Conserto: nº de peça 2277129 exposto', ops[0]?.numero_peca === '2277129', String(ops[0]?.numero_peca));
+  verificar('Conserto: mais barato é D Caminho (49247)', ops[0]?.mais_barato.preco === 49247, String(ops[0]?.mais_barato.preco));
+}
+
+// ---------- Painel: mudancasDePreco ----------
+console.log('\n--- mudancasDePreco ---');
+{
+  const itens: ItemHistorico[] = [
+    item({ codigo: 'DEG', descricao: 'Degrau', preco: 1000, data: '2026-01-01' }),
+    item({ codigo: 'DEG', descricao: 'Degrau', preco: 1000, data: '2026-02-01' }),
+    item({ codigo: 'DEG', descricao: 'Degrau', preco: 1400, data: '2026-03-01' }),
+    item({ codigo: 'DEG', descricao: 'Degrau', preco: 1420, data: '2026-04-01' }),
+    item({ codigo: 'EST', descricao: 'Estavel', preco: 500, data: '2026-01-01' }),
+    item({ codigo: 'EST', descricao: 'Estavel', preco: 505, data: '2026-02-01' }),
+    item({ codigo: 'EST', descricao: 'Estavel', preco: 500, data: '2026-03-01' }),
+    item({ codigo: 'CAI', descricao: 'Caindo', preco: 1000, data: '2026-01-01' }),
+    item({ codigo: 'CAI', descricao: 'Caindo', preco: 1000, data: '2026-02-01' }),
+    item({ codigo: 'CAI', descricao: 'Caindo', preco: 700, data: '2026-03-01' }),
+  ];
+  const m = mudancasDePreco(itens);
+  verificar('Mudança: degrau aparece', m.some((x) => x.descricao === 'Degrau' && x.classificacao === 'degrau'));
+  verificar('Mudança: estável NÃO aparece', !m.some((x) => x.descricao === 'Estavel'));
+  verificar('Mudança: queda NÃO aparece (foco em subida)', !m.some((x) => x.descricao === 'Caindo'));
+  const d = m.find((x) => x.descricao === 'Degrau')!;
+  verificar('Mudança: variação 42%', d.variacao_pct === 42, String(d.variacao_pct));
+  verificar('Mudança: impacto anual > 0', d.impacto_anual > 0, String(d.impacto_anual));
+}
+
+// ---------- Painel: custoPorVeiculo ----------
+console.log('\n--- custoPorVeiculo ---');
+{
+  const agora = Date.parse('2026-07-01T12:00:00Z');
+  const notas: NotaVeiculo[] = [
+    { id: 'n1', placas: ['ABC1D23'], valor: 100000, data: '2026-06-15T10:00:00Z' }, // período
+    { id: 'n2', placas: ['ABC1D23'], valor: 50000, data: '2026-05-20T10:00:00Z' }, // período
+    { id: 'n3', placas: ['ABC1D23'], valor: 60000, data: '2026-03-01T10:00:00Z' }, // anterior (90–180d)
+    { id: 'n4', placas: ['ABC1D23', 'XYZ4E56'], valor: 200000, data: '2026-06-10T10:00:00Z' }, // divide
+    { id: 'n5', placas: ['ABC1D23'], valor: 999999, data: '2025-01-01T10:00:00Z' }, // fora
+  ];
+  const itensV: ItemVeiculo[] = [
+    { nota_id: 'n1', descricao: 'Pneu', valor: 70000 },
+    { nota_id: 'n1', descricao: 'Filtro', valor: 30000 },
+  ];
+  const v = custoPorVeiculo(notas, itensV, { agora, dias: 90 });
+  const abc = v.find((x) => x.placa === 'ABC1D23')!;
+  verificar('Veículo: total do período (100000+50000+100000=250000)', abc.total === 250000, String(abc.total));
+  verificar('Veículo: 3 notas no período', abc.notas === 3, String(abc.notas));
+  verificar('Veículo: variação vs anterior 317%', abc.variacao_pct === 317, String(abc.variacao_pct));
+  verificar('Veículo: top item Pneu 70000', abc.top_itens[0]?.descricao === 'Pneu' && abc.top_itens[0]?.total === 70000);
+  const xyz = v.find((x) => x.placa === 'XYZ4E56')!;
+  verificar('Veículo: multi-placa divide igual (100000)', xyz.total === 100000, String(xyz.total));
+  verificar('Veículo: ordenado por total (ABC 1º)', v[0].placa === 'ABC1D23');
+
+  const vt = custoPorVeiculo(notas, itensV, { agora, dias: null });
+  const abcT = vt.find((x) => x.placa === 'ABC1D23')!;
+  verificar('Veículo (tudo): soma tudo (1309999) e variação null',
+    abcT.total === 1309999 && abcT.variacao_pct === null, `${abcT.total}/${abcT.variacao_pct}`);
+}
+
+// ---------- fichaVeiculo (ficha de UM veículo) ----------
+console.log('\n--- fichaVeiculo ---');
+{
+  const agora = Date.parse('2026-07-01T12:00:00Z');
+  const notas: NotaFichaVeiculo[] = [
+    { id: 'n1', numero: '101', emitente_nome: 'Posto A', placas: ['ABC1D23'], valor: 100000, data: '2026-06-15T10:00:00Z', data_emissao: '2026-06-14T00:00:00Z' },
+    { id: 'n2', numero: '102', emitente_nome: 'Posto B', placas: ['ABC1D23'], valor: 50000, data: '2026-05-20T10:00:00Z', data_emissao: null },
+    { id: 'n3', numero: '103', emitente_nome: 'Posto C', placas: ['ABC1D23'], valor: 60000, data: '2026-03-01T10:00:00Z', data_emissao: null }, // anterior (90–180d)
+    { id: 'n4', numero: '104', emitente_nome: 'Oficina', placas: ['ABC1D23', 'XYZ4E56'], valor: 200000, data: '2026-06-10T10:00:00Z', data_emissao: null }, // divide → 100000
+    { id: 'n5', numero: '105', emitente_nome: 'Velha', placas: ['ABC1D23'], valor: 999999, data: '2025-01-01T10:00:00Z', data_emissao: null }, // fora
+    { id: 'n6', numero: '106', emitente_nome: 'Outro', placas: ['ZZZ9Z99'], valor: 500000, data: '2026-06-01T10:00:00Z', data_emissao: null }, // outra placa
+  ];
+  const itensV: ItemVeiculo[] = [
+    { nota_id: 'n1', descricao: 'Pneu', valor: 70000 },
+    { nota_id: 'n1', descricao: 'Filtro', valor: 30000 },
+    { nota_id: 'n4', descricao: 'Pneu', valor: 40000 }, // multi-placa → 20000 pro ABC
+  ];
+
+  const f = fichaVeiculo('ABC1D23', notas, itensV, { agora, dias: 90 });
+  verificar('Ficha: total do período (100000+50000+100000=250000)', f.total === 250000, String(f.total));
+  verificar('Ficha: total anterior (60000)', f.total_anterior === 60000, String(f.total_anterior));
+  verificar('Ficha: 3 notas no período', f.notas_no_periodo === 3 && f.notas.length === 3, String(f.notas_no_periodo));
+  verificar('Ficha: variação vs anterior 317%', f.variacao_pct === 317, String(f.variacao_pct));
+  verificar('Ficha: notas da mais recente pra antiga (n1 primeiro)', f.notas[0]?.id === 'n1', f.notas.map((n) => n.id).join(','));
+  const compart = f.notas.find((n) => n.id === 'n4')!;
+  verificar('Ficha: multi-placa marcada compartilhada + valor rateado (100000)',
+    compart.compartilhada === true && compart.n_placas === 2 && compart.valor_atribuido === 100000,
+    `${compart.compartilhada}/${compart.valor_atribuido}`);
+  verificar('Ficha: item multi-placa rateado no top (Pneu 70000+20000=90000)',
+    f.top_itens[0]?.descricao === 'Pneu' && f.top_itens[0]?.total === 90000,
+    `${f.top_itens[0]?.descricao}/${f.top_itens[0]?.total}`);
+  verificar('Ficha: nota de outra placa (n6) NÃO entra', !f.notas.some((n) => n.id === 'n6'));
+
+  const ft = fichaVeiculo('ABC1D23', notas, itensV, { agora, dias: null });
+  verificar('Ficha (tudo): soma tudo (1309999), variação null e sem anterior',
+    ft.total === 1309999 && ft.variacao_pct === null && ft.total_anterior === 0,
+    `${ft.total}/${ft.variacao_pct}/${ft.total_anterior}`);
+
+  const vazio = fichaVeiculo('SEMNOTA0', notas, itensV, { agora, dias: 90 });
+  verificar('Ficha: placa sem notas → zerada',
+    vazio.total === 0 && vazio.notas.length === 0 && vazio.variacao_pct === null);
+}
+
+// ===========================================================================
+// ETAPA 8 — relatórios de custo
+// ===========================================================================
+
+// Helper: uma linha de nota_itens já derivada.
+function ih(p: Partial<ItemHistorico> & { cnpj: string; preco: number }): ItemHistorico {
+  return {
+    cnpj: p.cnpj,
+    fornecedor: p.fornecedor ?? `Forn ${p.cnpj}`,
+    canonico_id: p.canonico_id ?? null,
+    nota_id: p.nota_id ?? null,
+    ncm: 'ncm' in p ? (p.ncm ?? null) : '87089990',
+    codigo: p.codigo ?? 'C1',
+    descricao: p.descricao ?? 'PNEU 295',
+    unidade: p.unidade ?? 'UN',
+    quantidade: p.quantidade ?? 10,
+    preco: p.preco,
+    data: p.data ?? '2026-05-01',
+  };
+}
+
+console.log('\n--- Etapa 8: chave de produto (canônico > NCM+nome) ---');
+{
+  const comCanonico = ih({ cnpj: '1', preco: 100, canonico_id: 'k1', descricao: 'PNEU 295 LISO' });
+  const outroNome = ih({ cnpj: '2', preco: 200, canonico_id: 'k1', descricao: 'PNEU RADIAL 295' });
+  verificar('Chave: canônico manda (nomes diferentes, mesma chave)',
+    chaveProduto(comCanonico) === chaveProduto(outroNome), String(chaveProduto(outroNome)));
+  verificar('Chave: canônico usa prefixo c:', chaveProduto(comCanonico) === 'c:k1');
+
+  const semCanonico = ih({ cnpj: '1', preco: 100 });
+  verificar('Chave: sem canônico cai em n:NCM|nome',
+    chaveProduto(semCanonico)?.startsWith('n:87089990|') === true, String(chaveProduto(semCanonico)));
+  verificar('Chave: sem canônico e sem NCM → null',
+    chaveProduto(ih({ cnpj: '1', preco: 1, ncm: null })) === null);
+
+  // Canônicos DIFERENTES não juntam, mesmo com nome idêntico (separar manual vale).
+  const separados = [
+    ih({ cnpj: '1', preco: 100, canonico_id: 'a' }),
+    ih({ cnpj: '2', preco: 300, canonico_id: 'b' }),
+  ];
+  verificar('Comparação: canônicos diferentes NÃO viram oportunidade',
+    compararProdutosEntreFornecedores(separados).length === 0);
+
+  // Mesmo canônico com nomes diferentes JUNTA (o merge manual vale).
+  const juntos = [
+    ih({ cnpj: '1', preco: 100, canonico_id: 'k1', descricao: 'FILTRO COMB' }),
+    ih({ cnpj: '2', preco: 150, canonico_id: 'k1', descricao: 'ELEMENTO FILTRANTE COMBUSTIVEL' }),
+  ];
+  const op = compararProdutosEntreFornecedores(juntos);
+  verificar('Comparação: mesmo canônico junta nomes diferentes',
+    op.length === 1 && op[0].chave === 'c:k1' && op[0].economia_pct === 50,
+    `${op.length}/${op[0]?.chave}/${op[0]?.economia_pct}`);
+}
+
+console.log('\n--- Etapa 8: ranking de fornecedores ---');
+{
+  const itens = [
+    // Produto X: forn 1 a R$1,00 e forn 2 a R$1,50 (50% mais caro)
+    ih({ cnpj: '1', preco: 100, canonico_id: 'x', quantidade: 100, data: '2026-01-10' }),
+    ih({ cnpj: '1', preco: 100, canonico_id: 'x', quantidade: 100, data: '2026-06-10' }),
+    ih({ cnpj: '2', preco: 150, canonico_id: 'x', quantidade: 100, data: '2026-01-10' }),
+    ih({ cnpj: '2', preco: 150, canonico_id: 'x', quantidade: 100, data: '2026-06-10' }),
+    // Produto Y: só o forn 3 tem (não entra na comparação, mas conta no gasto)
+    ih({ cnpj: '3', preco: 500, canonico_id: 'y', quantidade: 2 }),
+  ];
+  const r = rankingFornecedores(itens);
+  const f1 = r.find((x) => x.cnpj === '1')!;
+  const f2 = r.find((x) => x.cnpj === '2')!;
+  const f3 = r.find((x) => x.cnpj === '3')!;
+  verificar('Ranking: quem cobra mais caro vem primeiro', r[0].cnpj === '2', r[0].cnpj);
+  verificar('Ranking: mais barato tem sobrepreço zero', f1.sobrepreco_anual === 0, String(f1.sobrepreco_anual));
+  verificar('Ranking: mais caro tem sobrepreço > 0', f2.sobrepreco_anual > 0, String(f2.sobrepreco_anual));
+  verificar('Ranking: índice do mais barato = 100', f1.indice_preco === 100, String(f1.indice_preco));
+  verificar('Ranking: índice do mais caro = 150', f2.indice_preco === 150, String(f2.indice_preco));
+  verificar('Ranking: conta vezes mais barato/caro',
+    f1.vezes_mais_barato === 1 && f2.vezes_mais_caro === 1,
+    `${f1.vezes_mais_barato}/${f2.vezes_mais_caro}`);
+  verificar('Ranking: gasto conta item sem comparação (500×2)', f3.gasto_total === 1000, String(f3.gasto_total));
+  verificar('Ranking: sem produto comparável → índice null', f3.indice_preco === null, String(f3.indice_preco));
+}
+
+console.log('\n--- Etapa 8: comparador de dois fornecedores ---');
+{
+  const itens = [
+    ih({ cnpj: '1', preco: 100, canonico_id: 'x', quantidade: 50, data: '2026-01-10' }),
+    ih({ cnpj: '1', preco: 100, canonico_id: 'x', quantidade: 50, data: '2026-06-10' }),
+    ih({ cnpj: '2', preco: 125, canonico_id: 'x', quantidade: 50, data: '2026-01-10' }),
+    ih({ cnpj: '2', preco: 125, canonico_id: 'x', quantidade: 50, data: '2026-06-10' }),
+    ih({ cnpj: '2', preco: 900, canonico_id: 'so-do-2' }),
+  ];
+  const c = compararDoisFornecedores(itens, '1', '2');
+  verificar('Comparador: só o item em comum entra', c.itens_em_comum === 1, String(c.itens_em_comum));
+  verificar('Comparador: diferença 25%', c.linhas[0].diferenca_pct === 25, String(c.linhas[0].diferenca_pct));
+  verificar('Comparador: vencedor é o A', c.linhas[0].vencedor === 'a' && c.vitorias_a === 1);
+  verificar('Comparador: economia anual > 0', c.economia_anual > 0, String(c.economia_anual));
+
+  const semNada = compararDoisFornecedores(itens, '1', '9');
+  verificar('Comparador: sem item em comum avisa', semNada.sem_itens_em_comum === true && semNada.linhas.length === 0);
+  verificar('Comparador: mesmo fornecedor dos dois lados avisa',
+    compararDoisFornecedores(itens, '1', '1').sem_itens_em_comum === true);
+
+  // Unidade diferente não compara (litro × unidade).
+  const unidades = [
+    ih({ cnpj: '1', preco: 100, canonico_id: 'u', unidade: 'L' }),
+    ih({ cnpj: '2', preco: 900, canonico_id: 'u', unidade: 'UN' }),
+  ];
+  verificar('Comparador: unidade diferente não vira linha',
+    compararDoisFornecedores(unidades, '1', '2').itens_em_comum === 0);
+}
+
+console.log('\n--- Etapa 8: modelo de veículo ---');
+{
+  verificar('Modelo: as 4 grafias do NIJU viram a mesma chave',
+    normalizarModelo('NIJU / NJSRFR 3E') === normalizarModelo('SR/NIJU NJSRFR 3E') &&
+      normalizarModelo('SR / NIJU NJSRFR 3E') === normalizarModelo('SR/NIJU / NJSRFR 3E') &&
+      normalizarModelo('NIJU / NJSRFR 3E') === 'NIJU NJSRFR 3E',
+    normalizarModelo('SR/NIJU / NJSRFR 3E'));
+  verificar('Modelo: DAF com sufixo SSC continua separado',
+    normalizarModelo('DAF/XF FTS 480') !== normalizarModelo('DAF/XF FTS 480 SSC'));
+  verificar('Modelo: vazio vira vazio', normalizarModelo(null) === '');
+
+  const agora = Date.parse('2026-07-15T12:00:00Z');
+  const dia = (d: number) => new Date(agora - d * 24 * 60 * 60 * 1000).toISOString();
+  const notasM: NotaVeiculo[] = [
+    { id: 'n1', placas: ['AAA1A11'], valor: 100000, data: dia(5) },
+    { id: 'n2', placas: ['BBB2B22'], valor: 300000, data: dia(10) },
+    { id: 'n3', placas: ['CCC3C33'], valor: 60000, data: dia(10) },
+  ];
+  const itensM: ItemVeiculo[] = [
+    { nota_id: 'n1', descricao: 'Pneu', valor: 100000 },
+    { nota_id: 'n2', descricao: 'Pneu', valor: 300000 },
+  ];
+  const frota: VeiculoFrota[] = [
+    { placa: 'AAA1A11', marca_modelo: 'SR/NIJU NJSRFR 3E', ano_modelo: 2020, tipo: 'Carreta' },
+    { placa: 'BBB2B22', marca_modelo: 'NIJU / NJSRFR 3E', ano_modelo: 2022, tipo: 'Carreta' },
+    { placa: 'DDD4D44', marca_modelo: 'NIJU / NJSRFR 3E', ano_modelo: 2019, tipo: 'Carreta' },
+    { placa: 'CCC3C33', marca_modelo: 'DAF/XF FTS 480', ano_modelo: 2021, tipo: 'Cavalo' },
+  ];
+  const modelos = custoPorModelo(notasM, itensM, frota, { agora, dias: 90 });
+  const niju = modelos.find((m) => m.modelo === 'NIJU NJSRFR 3E')!;
+  verificar('Modelo: junta as grafias num grupo só (400000)', niju.total === 400000, String(niju.total));
+  verificar('Modelo: conta 3 na frota mas 2 com gasto',
+    niju.veiculos === 3 && niju.veiculos_com_gasto === 2, `${niju.veiculos}/${niju.veiculos_com_gasto}`);
+  verificar('Modelo: média por veículo QUE gastou (200000)',
+    niju.media_por_veiculo === 200000, String(niju.media_por_veiculo));
+  verificar('Modelo: anos ordenados', niju.anos.join(',') === '2019,2020,2022', niju.anos.join(','));
+  verificar('Modelo: top item somado (400000)', niju.top_itens[0]?.total === 400000, String(niju.top_itens[0]?.total));
+  verificar('Modelo: placas ordenadas pelo gasto', niju.placas[0]?.placa === 'BBB2B22', niju.placas[0]?.placa);
+  verificar('Modelo: maior gasto total primeiro', modelos[0].modelo === 'NIJU NJSRFR 3E', modelos[0].modelo);
+  verificar('Modelo: veículo sem modelo no cadastro não quebra',
+    custoPorModelo(notasM, itensM, [{ placa: 'AAA1A11', marca_modelo: null, ano_modelo: null, tipo: null }],
+      { agora, dias: 90 }).length === 0);
+}
+
+console.log('\n--- Etapa 8: série mensal (gráfico) ---');
+{
+  const agora = Date.parse('2026-07-15T12:00:00Z');
+  const s = serieMensal(
+    [
+      { data: '2026-07-10T12:00:00Z', valor: 1000 },
+      { data: '2026-07-11T12:00:00Z', valor: 500 },
+      { data: '2026-05-02T12:00:00Z', valor: 300 },
+      { data: '2020-01-01T12:00:00Z', valor: 999999 }, // fora da janela
+    ],
+    { agora, meses: 6 }
+  );
+  verificar('Série: 6 meses sem buraco', s.length === 6, String(s.length));
+  verificar('Série: último mês é o atual', s[5].mes === '2026-07', s[5].mes);
+  verificar('Série: soma do mês (1500) e contagem (2)', s[5].total === 1500 && s[5].notas === 2,
+    `${s[5].total}/${s[5].notas}`);
+  verificar('Série: mês sem nota vira 0', s[4].mes === '2026-06' && s[4].total === 0, `${s[4].mes}/${s[4].total}`);
+  verificar('Série: ponto fora da janela é ignorado',
+    s.reduce((t, p) => t + p.total, 0) === 1800, String(s.reduce((t, p) => t + p.total, 0)));
+  // Fuso BR: 01/07 00h30 UTC = 30/06 21h30 no Brasil → conta em JUNHO.
+  const fuso = serieMensal([{ data: '2026-07-01T00:30:00Z', valor: 700 }], { agora, meses: 3 });
+  verificar('Série: usa o fuso do Brasil (vira mês anterior)',
+    fuso.find((p) => p.mes === '2026-06')?.total === 700,
+    JSON.stringify(fuso));
+}
+
+console.log('\n--- Etapa 8: drill-down das compras ---');
+{
+  const itens = [
+    ih({ cnpj: '1', preco: 100, canonico_id: 'x', nota_id: 'n1', data: '2026-01-05', quantidade: 3 }),
+    ih({ cnpj: '1', preco: 110, canonico_id: 'x', nota_id: 'n2', data: '2026-03-05', quantidade: 2 }),
+    ih({ cnpj: '1', preco: 10000, canonico_id: 'x', nota_id: 'n3', data: '2026-04-05' }), // artefato 100×
+    ih({ cnpj: '2', preco: 150, canonico_id: 'x', nota_id: 'n4', data: '2026-02-05' }),
+  ];
+  const compras = comprasDoProduto(itens, 'c:x');
+  verificar('Drill-down: traz as 4 compras', compras.length === 4, String(compras.length));
+  verificar('Drill-down: mais recente primeiro', compras[0].nota_id === 'n3', String(compras[0].nota_id));
+  verificar('Drill-down: marca o artefato de escala como suspeito',
+    compras.find((c) => c.nota_id === 'n3')?.suspeito === true &&
+      compras.find((c) => c.nota_id === 'n1')?.suspeito === false);
+  verificar('Drill-down: total da linha = preço × qtd (300)',
+    compras.find((c) => c.nota_id === 'n1')?.total === 300,
+    String(compras.find((c) => c.nota_id === 'n1')?.total));
+
+  const porFornecedor = comprasDoProduto(itens, 'f:1::C1');
+  verificar('Drill-down: chave f: filtra pelo fornecedor+código',
+    porFornecedor.length === 3 && porFornecedor.every((c) => c.cnpj === '1'), String(porFornecedor.length));
+  verificar('Drill-down: chave inexistente → vazio', comprasDoProduto(itens, 'c:zzz').length === 0);
+}
+
+console.log('\n--- Etapa 8: classificar peça por categoria ---');
+{
+  const regras = [
+    { categoria: 'filtros', palavras: ['FILTRO'], compativel_entre_anos: true },
+    { categoria: 'ar-condicionado', palavras: ['FILTRO DE AR CONDICIONADO'], compativel_entre_anos: false },
+    { categoria: 'baterias', palavras: ['BATERIA'], compativel_entre_anos: true },
+  ];
+  verificar('Categoria: casa a palavra simples',
+    classificarPeca('FILTRO DE OLEO', regras) === 'filtros', String(classificarPeca('FILTRO DE OLEO', regras)));
+  verificar('Categoria: a palavra mais específica ganha',
+    classificarPeca('Filtro de ar condicionado cabine', regras) === 'ar-condicionado',
+    String(classificarPeca('Filtro de ar condicionado cabine', regras)));
+  verificar('Categoria: ignora acento e caixa',
+    classificarPeca('bateria 150ah', regras) === 'baterias');
+  verificar('Categoria: nada casa → null', classificarPeca('PARAFUSO M8', regras) === null);
+  verificar('Categoria: nome vazio → null', classificarPeca('', regras) === null);
+}
+
+console.log('\n--- Etapa 9: troca precipitada de peça essencial ---');
+{
+  const agora = Date.parse('2026-07-22T12:00:00Z');
+  const dia = (d: number) => new Date(agora - d * 24 * 60 * 60 * 1000).toISOString();
+  const base = {
+    placa: 'ABC1D23',
+    produto: 'c:filtro',
+    descricao: 'FILTRO RACOR',
+    categoria: 'filtros',
+    intervalo_dias: 120,
+    categoria_confirmada: true,
+    valor: 15000,
+  };
+  const compras = [
+    { ...base, nota_id: 'n1', numero: '100', data: dia(150) },
+    { ...base, nota_id: 'n2', numero: '200', data: dia(120) }, // 30 dias depois: PRECIPITADA
+    { ...base, nota_id: 'n3', numero: '300', data: dia(5) }, // 115 dias: quase no prazo, ainda precipitada
+    // Outra placa, dentro do prazo — não acusa
+    { ...base, placa: 'XYZ9Z99', nota_id: 'n4', numero: '400', data: dia(300) },
+    { ...base, placa: 'XYZ9Z99', nota_id: 'n5', numero: '500', data: dia(10) },
+  ];
+  const t = trocasPrecipitadas(compras, { agora, dentroDeDias: null });
+  verificar('Troca: acusa as 2 repetições da placa ABC (e nenhuma da XYZ)',
+    t.length === 2 && t.every((x) => x.placa === 'ABC1D23'), `${t.length}/${t.map((x) => x.placa).join(',')}`);
+  verificar('Troca: a mais gritante (30 dias) vem primeiro',
+    t[0].dias_entre === 30 && t[0].antecipacao_dias === 90, `${t[0].dias_entre}/${t[0].antecipacao_dias}`);
+  verificar('Troca: aponta as duas notas do par', t[0].anterior.numero === '100' && t[0].atual.numero === '200',
+    `${t[0].anterior.numero}/${t[0].atual.numero}`);
+  verificar('Troca: frase explica em português com placa, dias e esperado',
+    t[0].frase.includes('ABC1D23') && t[0].frase.includes('30 dias') && t[0].frase.includes('120 dias'),
+    t[0].frase);
+
+  // Mesma manutenção lançada em 2 notas no mesmo dia: NÃO é troca precipitada.
+  const mesmoDia = trocasPrecipitadas(
+    [
+      { ...base, nota_id: 'a', numero: '1', data: dia(10) },
+      { ...base, nota_id: 'b', numero: '2', data: dia(10) },
+    ],
+    { agora, dentroDeDias: null }
+  );
+  verificar('Troca: duas notas do mesmo dia não acusam', mesmoDia.length === 0, String(mesmoDia.length));
+
+  // Sem intervalo configurado (peça não essencial) → nunca acusa.
+  const semIntervalo = trocasPrecipitadas(
+    [
+      { ...base, intervalo_dias: 0, nota_id: 'a', numero: '1', data: dia(60) },
+      { ...base, intervalo_dias: 0, nota_id: 'b', numero: '2', data: dia(50) },
+    ],
+    { agora, dentroDeDias: null }
+  );
+  verificar('Troca: peça sem intervalo esperado não acusa', semIntervalo.length === 0);
+
+  // Janela: repetição antiga fica de fora do recorte de 1 ano.
+  const antiga = trocasPrecipitadas(
+    [
+      { ...base, nota_id: 'a', numero: '1', data: dia(800) },
+      { ...base, nota_id: 'b', numero: '2', data: dia(780) },
+    ],
+    { agora, dentroDeDias: 365 }
+  );
+  verificar('Troca: repetição fora da janela de 1 ano é ignorada', antiga.length === 0);
+
+  // Produtos diferentes na mesma placa não se misturam.
+  const outros = trocasPrecipitadas(
+    [
+      { ...base, produto: 'c:filtro', nota_id: 'a', numero: '1', data: dia(40) },
+      { ...base, produto: 'c:bateria', descricao: 'BATERIA', nota_id: 'b', numero: '2', data: dia(20) },
+    ],
+    { agora, dentroDeDias: null }
+  );
+  verificar('Troca: peças diferentes na mesma placa não viram par', outros.length === 0);
+
+  // Categoria só SUGERIDA marca o achado como não confirmado (a tela avisa).
+  const sugerida = trocasPrecipitadas(
+    [
+      { ...base, categoria_confirmada: false, nota_id: 'a', numero: '1', data: dia(60) },
+      { ...base, categoria_confirmada: false, nota_id: 'b', numero: '2', data: dia(30) },
+    ],
+    { agora, dentroDeDias: null }
+  );
+  verificar('Troca: marca quando a categoria é só sugestão',
+    sugerida.length === 1 && sugerida[0].categoria_confirmada === false);
+}
+
+// ---------- Resumo ----------
+console.log('');
+console.log(`Resumo: ${passaram} verificações passaram, ${falhas.length} falharam.`);
+if (falhas.length > 0) {
+  console.error('Falhas:');
+  for (const falha of falhas) console.error(` - ${falha}`);
+  process.exit(1);
+}
+process.exit(0);

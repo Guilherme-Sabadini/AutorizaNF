@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import SelectBonito from '../components/SelectBonito'
 import Colapsavel from '../components/Colapsavel'
+import CardCustoNota from '../components/CardCustoNota'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import {
@@ -19,6 +20,7 @@ import {
 } from '../lib/api'
 import {
   useAdicionarComentario,
+  useAdicionarAoLink,
   useAutorizarAdmin,
   useDesfazerFinanceiro,
   useEditarNota,
@@ -44,8 +46,7 @@ import {
   dataBr,
   dataHoraBr,
   dinheiro,
-  STATUS_COR,
-  STATUS_LABEL,
+  statusVisual,
   TIPO_LABEL,
 } from '../lib/formato'
 
@@ -200,8 +201,13 @@ interface FormEdicao {
   data_emissao: string
   natureza_operacao: string
   uf_emitente: string
+  /** id do gestor OU o sentinela ROTA_ESTOQUE (fila compartilhada do estoque) */
   gestor_id: string
 }
+
+// Valor sentinela no seletor de Destinatário = "📦 Estoque (fila compartilhada)".
+// Igual ao usado na Nova nota / Fornecedores. No salvar vira rota_estoque=true.
+const ROTA_ESTOQUE = '__estoque__'
 
 // Placa no formato canônico (antigo ABC1234 ou Mercosul ABC1D23) — espelha a
 // validação do servidor (lib/placa.ts) pra barrar chip inválido no editor.
@@ -357,7 +363,10 @@ function EditorDadosNota({
             opcoes={
               gestores.length === 0
                 ? [{ valor: form.gestor_id, label: '(carregando…)' }]
-                : gestores.map((g) => ({ valor: g.id, label: g.nome }))
+                : [
+                    { valor: ROTA_ESTOQUE, label: '📦 Estoque (fila compartilhada)' },
+                    ...gestores.map((g) => ({ valor: g.id, label: g.nome })),
+                  ]
             }
           />
         </label>
@@ -490,6 +499,7 @@ export default function DetalheNota() {
   const editar = useEditarNota()
   const excluir = useExcluirNota()
   const autorizarAdmin = useAutorizarAdmin()
+  const adicionarLink = useAdicionarAoLink()
   const reabrir = useReabrirNota()
   const descartar = useDescartarFornecedor()
   const recuperar = useRecuperarNota()
@@ -506,6 +516,39 @@ export default function DetalheNota() {
   const [magicUrl, setMagicUrl] = useState<string | null>(null)
   const [linkCopiado, setLinkCopiado] = useState(false)
   const [confirmandoFinanceiro, setConfirmandoFinanceiro] = useState(false)
+
+  // "Adicionar ao link" (página fixa do aprovador, sem WhatsApp)
+  const [linkFeedback, setLinkFeedback] = useState<
+    { tipo: 'ok' | 'erro'; texto: string; link?: string | null } | null
+  >(null)
+  const [escolhendoAprovador, setEscolhendoAprovador] = useState(false)
+  const [aprovadorAlvo, setAprovadorAlvo] = useState('')
+
+  function aoAdicionarAoLink(gestorId?: string) {
+    if (!nota) return
+    setLinkFeedback(null)
+    adicionarLink.mutate(
+      { id: nota.id, gestorId },
+      {
+        onSuccess: (r) => {
+          setEscolhendoAprovador(false)
+          setAprovadorAlvo('')
+          setLinkFeedback({
+            tipo: 'ok',
+            texto: r.ja_estava
+              ? `Já estava no link de ${r.gestor_nome}.`
+              : `Adicionada ao link de ${r.gestor_nome}.`,
+            link: r.link_pagina,
+          })
+        },
+        onError: (e) =>
+          setLinkFeedback({
+            tipo: 'erro',
+            texto: e instanceof Error ? e.message : 'Não foi possível adicionar ao link.',
+          }),
+      },
+    )
+  }
 
   // Fase 3: autorização direta do admin ("já ciente") + reabrir/estornar
   const [autorizandoAdmin, setAutorizandoAdmin] = useState(false)
@@ -590,23 +633,29 @@ export default function DetalheNota() {
   }
 
   function aoEscolherAnexo(e: React.ChangeEvent<HTMLInputElement>) {
-    const arquivo = e.target.files?.[0]
-    e.target.value = '' // permite escolher o mesmo arquivo de novo depois
-    if (!arquivo || !nota) return
-    if (arquivo.size > 10 * 1024 * 1024) {
-      toast.error('O anexo é grande demais — o limite é 10 MB.')
+    const arquivos = Array.from(e.target.files ?? [])
+    e.target.value = '' // permite escolher os mesmos arquivos de novo depois
+    if (arquivos.length === 0 || !nota) return
+    const grande = arquivos.find((a) => a.size > 10 * 1024 * 1024)
+    if (grande) {
+      toast.error(`"${grande.name}" passa de 10 MB.`)
       return
     }
     // IA só quando é OS E o admin escolheu "ler com IA"
     const lerIa = tipoAnexo === 'os' && lerIaRef.current
+    const varios = arquivos.length > 1
     enviarAnexo.mutate(
-      { id: nota.id, arquivo, tipo: tipoAnexo, lerIa },
+      { id: nota.id, arquivos, tipo: tipoAnexo, lerIa },
       {
         onSuccess: () =>
           toast.success(
             lerIa
-              ? 'Ordem de Serviço anexada — o resumo da IA aparece em instantes.'
-              : 'Anexo adicionado.',
+              ? varios
+                ? `${arquivos.length} Ordens de Serviço anexadas — os resumos da IA aparecem em instantes.`
+                : 'Ordem de Serviço anexada — o resumo da IA aparece em instantes.'
+              : varios
+                ? `${arquivos.length} anexos adicionados.`
+                : 'Anexo adicionado.',
           ),
       },
     )
@@ -683,7 +732,7 @@ export default function DetalheNota() {
       data_emissao: nota.data_emissao ? nota.data_emissao.slice(0, 10) : '',
       natureza_operacao: nota.natureza_operacao ?? '',
       uf_emitente: nota.uf_emitente ?? '',
-      gestor_id: nota.gestor_id ?? '',
+      gestor_id: nota.rota_estoque ? ROTA_ESTOQUE : (nota.gestor_id ?? ''),
     })
   }
 
@@ -724,7 +773,9 @@ export default function DetalheNota() {
       natureza_operacao: form.natureza_operacao.trim() || null,
       uf_emitente: form.uf_emitente || null,
     }
-    if (form.gestor_id) campos.gestor_id = form.gestor_id
+    // Destinatário: estoque (fila compartilhada) OU um gestor — exclusivos.
+    if (form.gestor_id === ROTA_ESTOQUE) campos.rota_estoque = true
+    else if (form.gestor_id) campos.gestor_id = form.gestor_id
     // data_emissao só vai se o admin mexeu no campo (evita truncar a hora do dhEmi)
     const dataInicial = nota.data_emissao ? nota.data_emissao.slice(0, 10) : ''
     if (form.data_emissao !== dataInicial) campos.data_emissao = form.data_emissao || null
@@ -914,15 +965,18 @@ export default function DetalheNota() {
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <span
-                className={`rounded-full px-2.5 py-1 text-xs font-medium ${STATUS_COR[nota.status]}`}
-              >
-                {STATUS_LABEL[nota.status]}
-              </span>
+              {(() => {
+                const v = statusVisual(nota.status, nota.decisao_origem, !!nota.ressalva)
+                return (
+                  <span className={`rounded-full px-2.5 py-1 text-xs font-medium ${v.cor}`}>
+                    {v.label}
+                  </span>
+                )
+              })()}
               <span className="rounded-full bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-600">
                 {TIPO_LABEL[nota.tipo]}
               </span>
-              {nota.ressalva && (
+              {nota.ressalva && nota.status !== 'autorizada' && (
                 <span className="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-medium text-amber-800">
                   com ressalva
                 </span>
@@ -1001,6 +1055,9 @@ export default function DetalheNota() {
         )}
       </div>
 
+      {/* O Olho — custo: itens acima do preço justo aprendido (só NF-e tem itens) */}
+      {nota.tipo === 'nfe' && <CardCustoNota notaId={nota.id} />}
+
       {/* Autorização via WhatsApp */}
       {(nota.status === 'recebida' ||
         nota.status === 'enviada_gestor' ||
@@ -1054,6 +1111,89 @@ export default function DetalheNota() {
               pronta.
             </span>
           </div>
+
+          {/* Adicionar ao link permanente do aprovador — sem gerar WhatsApp */}
+          {(nota.status === 'recebida' || nota.status === 'enviada_gestor') && (
+            <div className="mt-4 border-t border-gray-100 pt-4">
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => aoAdicionarAoLink()}
+                  disabled={adicionarLink.isPending}
+                  className="rounded-full border border-blue-200 bg-blue-50 px-5 py-2.5 text-sm font-semibold text-blue-700 transition-colors hover:bg-blue-100 disabled:opacity-60"
+                >
+                  {adicionarLink.isPending ? 'Adicionando…' : '🔗 Adicionar ao link'}
+                </button>
+                <span className="text-xs text-gray-500">
+                  Coloca a nota na página fixa do aprovador, sem enviar mensagem.
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setEscolhendoAprovador((v) => !v)}
+                className="mt-2 text-xs font-medium text-blue-600 hover:underline"
+              >
+                Adicionar ao link de outro aprovador
+              </button>
+
+              {escolhendoAprovador && (
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <select
+                    value={aprovadorAlvo}
+                    onChange={(e) => setAprovadorAlvo(e.target.value)}
+                    className="campo max-w-xs"
+                  >
+                    <option value="">Escolha o aprovador…</option>
+                    {(gestores ?? [])
+                      .filter((g) => g.tipo === 'avulso' && g.ativo)
+                      .map((g) => (
+                        <option key={g.id} value={g.id}>
+                          {g.nome}
+                        </option>
+                      ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={!aprovadorAlvo || adicionarLink.isPending}
+                    onClick={() => aoAdicionarAoLink(aprovadorAlvo)}
+                    className="rounded-full bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
+                  >
+                    Adicionar
+                  </button>
+                </div>
+              )}
+
+              {linkFeedback && (
+                <div
+                  className={`mt-3 rounded-2xl p-3 text-sm ${
+                    linkFeedback.tipo === 'ok'
+                      ? 'bg-green-50 text-green-700'
+                      : 'bg-red-50 text-red-700'
+                  }`}
+                >
+                  {linkFeedback.tipo === 'ok' ? '✅ ' : '⚠ '}
+                  {linkFeedback.texto}
+                  {linkFeedback.link && (
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      <code className="min-w-0 flex-1 break-all text-xs text-gray-700">
+                        {linkFeedback.link}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (linkFeedback.link) void navigator.clipboard?.writeText(linkFeedback.link)
+                        }}
+                        className="shrink-0 rounded-full border border-gray-200 bg-white px-3 py-1 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-100"
+                      >
+                        Copiar link
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           {magicUrl && (
             <div className="mt-4 rounded-2xl bg-gray-50 p-4">
@@ -1132,9 +1272,9 @@ export default function DetalheNota() {
 
           {nota.status === 'autorizada' ? (
             <p className="mt-2 text-sm text-gray-500">
-              Nota autorizada pelo gestor — está na{' '}
-              <Link to="/a-pagar" className="font-medium text-blue-600 hover:underline">
-                fila a pagar
+              Nota autorizada — aparece em{' '}
+              <Link to="/autorizados" className="font-medium text-blue-600 hover:underline">
+                Autorizados
               </Link>
               {nota.boleto_vencimento
                 ? ` com boleto vencendo em ${dataBr(nota.boleto_vencimento)}.`
@@ -1481,6 +1621,14 @@ export default function DetalheNota() {
                         extraída automaticamente
                       </span>
                     )}
+                  {nota.placa_fora_frota && (
+                    <span
+                      className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800"
+                      title="Essa placa não está no cadastro de veículos. Pode ser digitação errada na nota, ou um caminhão novo ainda fora da frota — confira."
+                    >
+                      ⚠ fora da frota
+                    </span>
+                  )}
                   <button
                     type="button"
                     onClick={abrirEdicaoPlacas}
@@ -1675,6 +1823,7 @@ export default function DetalheNota() {
           <input
             ref={anexoInputRef}
             type="file"
+            multiple
             accept=".pdf,image/jpeg,image/png,image/webp"
             onChange={aoEscolherAnexo}
             className="hidden"
@@ -1709,7 +1858,7 @@ export default function DetalheNota() {
               {enviarAnexo.isPending ? 'Enviando…' : '＋ Anexar arquivo'}
             </button>
           )}
-          <span className="text-xs text-gray-500">PDF ou foto, até 10 MB.</span>
+          <span className="text-xs text-gray-500">PDF ou foto, até 10 MB cada — pode escolher vários.</span>
         </div>
         {tipoAnexo === 'os' && (
           <p className="mt-2 text-xs text-gray-500">

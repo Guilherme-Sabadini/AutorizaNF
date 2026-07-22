@@ -5,6 +5,7 @@ import {
   regraTemCondicao,
   escolherRegra,
   podeAutoAprovar,
+  normalizarTextoBusca,
   type Regra,
   type NotaParaRegra,
 } from '../src/lib/regras.ts';
@@ -29,6 +30,7 @@ function regra(parcial: Partial<Regra>): Regra {
     ativa: parcial.ativa ?? 1,
     prioridade: parcial.prioridade ?? 100,
     quando_cnpj: parcial.quando_cnpj ?? null,
+    quando_descricao: parcial.quando_descricao ?? null,
     quando_categoria: parcial.quando_categoria ?? null,
     quando_valor_min: parcial.quando_valor_min ?? null,
     quando_valor_max: parcial.quando_valor_max ?? null,
@@ -43,7 +45,12 @@ function regra(parcial: Partial<Regra>): Regra {
 }
 
 function nota(parcial: Partial<NotaParaRegra>): NotaParaRegra {
-  return { cnpj14: parcial.cnpj14 ?? null, categoria: parcial.categoria ?? null, valor: parcial.valor ?? null };
+  return {
+    cnpj14: parcial.cnpj14 ?? null,
+    categoria: parcial.categoria ?? null,
+    valor: parcial.valor ?? null,
+    descricao: parcial.descricao ?? null,
+  };
 }
 
 // ---- regraTemCondicao ----
@@ -78,6 +85,21 @@ const combinada = regra({ quando_cnpj: '11222333000181', quando_categoria: 'ener
 teste('AND: tudo casa', regraCasa(combinada, nota({ cnpj14: '11222333000181', categoria: 'energia', valor: 150000 })), true);
 teste('AND: falha um (valor) e não casa', regraCasa(combinada, nota({ cnpj14: '11222333000181', categoria: 'energia', valor: 250000 })), false);
 teste('AND: falha um (categoria) e não casa', regraCasa(combinada, nota({ cnpj14: '11222333000181', categoria: 'aluguel', valor: 150000 })), false);
+
+// ---- Etapa 6: regra por palavra-chave na descrição ----
+teste('normaliza sem acento e caixa', normalizarTextoBusca('Rastreadór'), 'RASTREADOR');
+teste('normaliza colapsa espaços', normalizarTextoBusca('  ar   condicionado '), 'AR CONDICIONADO');
+const rDesc = regra({ quando_descricao: 'rastreador' });
+teste('descrição contém a palavra casa', regraCasa(rDesc, nota({ descricao: 'Instalação de RASTREADOR veicular' })), true);
+teste('descrição sem a palavra não casa', regraCasa(rDesc, nota({ descricao: 'Troca de óleo e filtros' })), false);
+teste('descrição ausente não casa', regraCasa(rDesc, nota({})), false);
+teste('descrição ignora acento (rastreadór)', regraCasa(regra({ quando_descricao: 'rastreadór' }), nota({ descricao: 'kit RASTREADOR' })), true);
+teste('descrição casa no meio da palavra também (substring)', regraCasa(regra({ quando_descricao: 'pneu' }), nota({ descricao: 'pneus 295' })), true);
+teste('descrição conta como condição', regraTemCondicao(regra({ quando_descricao: 'x' })), true);
+// AND: CNPJ + descrição juntos
+const rComb2 = regra({ quando_cnpj: '11222333000181', quando_descricao: 'rastreador' });
+teste('AND CNPJ+descrição: os dois batem', regraCasa(rComb2, nota({ cnpj14: '11222333000181', descricao: 'RASTREADOR' })), true);
+teste('AND CNPJ+descrição: descrição falha', regraCasa(rComb2, nota({ cnpj14: '11222333000181', descricao: 'bateria' })), false);
 
 // ---- escolherRegra: prioridade e ativa ----
 const r1 = regra({ id: 'a', nome: 'B geral', prioridade: 50, quando_valor_max: 999999 });

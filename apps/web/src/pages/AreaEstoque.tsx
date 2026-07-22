@@ -3,16 +3,18 @@
 // notas de estoque pendentes; em cada uma dá pra ver o documento, conferir o
 // código de estoque (quando pedido) e AUTORIZAR (aprovador final → vai pro
 // financeiro) ou RECUSAR (com motivo). Operador+ também acessa pra conferir.
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ChangeEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
 import {
   abrirArquivoProtegido,
+  anexarEstoque,
   autorizarEstoque,
   buscarFilaEstoque,
   caminhoArquivoEstoque,
   codigoEstoque,
   logout,
+  placaEstoque,
   recusarEstoque,
   type ItemEstoque,
 } from '../lib/api'
@@ -165,6 +167,10 @@ function CartaoNota({
   const [observacao, setObservacao] = useState('')
   const [motivo, setMotivo] = useState('')
   const [ocupado, setOcupado] = useState(false)
+  // Placas mostradas/editadas localmente (atualiza sem recarregar a fila)
+  const [placas, setPlacas] = useState<string[]>(nota.placas)
+  // Nota que NÃO pede código: o estoque ainda pode adicionar se quiser (toggle)
+  const [codigoAberto, setCodigoAberto] = useState(false)
 
   // Já tem código conferido? (usado no resumo compacto e para o selo)
   const codigoOk =
@@ -294,12 +300,6 @@ function CartaoNota({
           <p className="mt-2 text-xs text-gray-500">{nota.natureza_operacao}</p>
         )}
 
-        {nota.placas.length > 0 && (
-          <p className="mt-2 text-xs text-gray-600">
-            <span className="font-medium">Placas:</span> {nota.placas.join(' · ')}
-          </p>
-        )}
-
         {nota.itens.length > 0 && <ListaItens itens={nota.itens} />}
 
         <div className="mt-3">
@@ -316,9 +316,27 @@ function CartaoNota({
           )}
         </div>
 
-        {nota.pede_estoque && (
+        {/* Placa(s) do veículo — o estoque pode registrar/ajustar (Frente 2) */}
+        <SecaoPlaca notaId={nota.nota_id} placas={placas} onPlacas={setPlacas} />
+
+        {/* Código de estoque: se a nota PEDE, aparece direto; senão, um botão
+            deixa o estoque adicionar mesmo assim (Frente 2). */}
+        {nota.pede_estoque ? (
           <SecaoCodigo nota={nota} onCodigos={onCodigos} />
+        ) : codigoAberto ? (
+          <SecaoCodigo nota={nota} onCodigos={onCodigos} />
+        ) : (
+          <button
+            type="button"
+            onClick={() => setCodigoAberto(true)}
+            className="mt-4 inline-flex items-center gap-1.5 rounded-full border border-purple-200 bg-white px-4 py-2 text-sm font-medium text-purple-700 transition-transform active:scale-95"
+          >
+            📦 Adicionar código de estoque
+          </button>
         )}
+
+        {/* Anexar foto/PDF pro admin (Frente 2) */}
+        <SecaoAnexo notaId={nota.nota_id} />
       </div>
 
       {/* Ações — autorizar / recusar */}
@@ -430,6 +448,180 @@ function ListaItens({ itens }: { itens: ItemEstoque['itens'] }) {
         >
           Ver mais (+{restantes})
         </button>
+      )}
+    </div>
+  )
+}
+
+// -------------------------------------------------------------------------
+
+/** Placa(s) do veículo — o estoque adiciona/remove e salva (Frente 2). */
+function SecaoPlaca({
+  notaId,
+  placas,
+  onPlacas,
+}: {
+  notaId: string
+  placas: string[]
+  onPlacas: (placas: string[]) => void
+}) {
+  const [editando, setEditando] = useState(false)
+  const [linhas, setLinhas] = useState<string[]>(placas.length > 0 ? placas : [''])
+  const [ocupado, setOcupado] = useState(false)
+
+  function alterar(i: number, v: string) {
+    setLinhas((atual) => atual.map((p, idx) => (idx === i ? v.toUpperCase() : p)))
+  }
+  function adicionar() {
+    setLinhas((atual) => [...atual, ''])
+  }
+  function remover(i: number) {
+    setLinhas((atual) => (atual.length <= 1 ? [''] : atual.filter((_, idx) => idx !== i)))
+  }
+
+  async function salvar() {
+    const lista = linhas.map((p) => p.trim()).filter((p) => p !== '')
+    setOcupado(true)
+    try {
+      const salvas = await placaEstoque(notaId, lista)
+      onPlacas(salvas)
+      setEditando(false)
+      toast.success(salvas.length > 0 ? 'Placa(s) salva(s).' : 'Placas limpas.')
+    } catch {
+      // toast global
+    } finally {
+      setOcupado(false)
+    }
+  }
+
+  if (!editando) {
+    return (
+      <div className="mt-4 flex flex-wrap items-center gap-2 rounded-2xl border border-gray-100 bg-gray-50 p-3">
+        <span className="text-xs font-medium text-gray-600">🚚 Placas:</span>
+        {placas.length > 0 ? (
+          <span className="text-xs text-gray-700">{placas.join(' · ')}</span>
+        ) : (
+          <span className="text-xs text-gray-400">nenhuma</span>
+        )}
+        <button
+          type="button"
+          onClick={() => {
+            setLinhas(placas.length > 0 ? placas : [''])
+            setEditando(true)
+          }}
+          className="ml-auto rounded-full px-3 py-1 text-xs font-medium text-blue-600 transition-transform active:scale-95"
+        >
+          {placas.length > 0 ? 'Editar' : '+ Adicionar placa'}
+        </button>
+      </div>
+    )
+  }
+
+  return (
+    <div className="mt-4 rounded-2xl border border-gray-200 bg-gray-50 p-3">
+      <p className="text-xs font-semibold text-gray-700">🚚 Placas do veículo</p>
+      <div className="mt-2 space-y-2">
+        {linhas.map((placa, i) => (
+          <div key={i} className="flex items-center gap-2">
+            <input
+              value={placa}
+              onChange={(e) => alterar(i, e.target.value)}
+              placeholder="ABC1D23"
+              maxLength={8}
+              className="campo min-w-0 flex-1 text-sm uppercase"
+            />
+            <button
+              type="button"
+              onClick={() => remover(i)}
+              aria-label="Remover placa"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-gray-200 bg-white text-lg font-semibold text-gray-500 transition-transform active:scale-90"
+            >
+              −
+            </button>
+          </div>
+        ))}
+      </div>
+      <button
+        type="button"
+        onClick={adicionar}
+        className="mt-2 inline-flex items-center gap-1 rounded-full px-2 py-1 text-xs font-medium text-blue-700"
+      >
+        + Adicionar placa
+      </button>
+      <div className="mt-2 flex gap-2">
+        <button
+          type="button"
+          disabled={ocupado}
+          onClick={() => setEditando(false)}
+          className="rounded-full border border-gray-200 bg-white px-4 py-2 text-sm font-medium text-gray-600 transition-transform active:scale-95 disabled:opacity-50"
+        >
+          Cancelar
+        </button>
+        <button
+          type="button"
+          disabled={ocupado}
+          onClick={salvar}
+          className="rounded-full bg-blue-600 px-4 py-2 text-sm font-medium text-white transition-transform active:scale-95 disabled:opacity-50"
+        >
+          {ocupado ? 'Salvando…' : 'Salvar placas'}
+        </button>
+      </div>
+    </div>
+  )
+}
+
+// -------------------------------------------------------------------------
+
+/** Anexar foto(s)/PDF(s) pro admin (Frente 2). Lista simples de confirmação
+ *  local. Aceita VÁRIOS arquivos de uma vez. */
+function SecaoAnexo({ notaId }: { notaId: string }) {
+  const [enviando, setEnviando] = useState(false)
+  const [enviados, setEnviados] = useState<string[]>([])
+
+  async function aoEscolher(e: ChangeEvent<HTMLInputElement>) {
+    const arquivos = Array.from(e.target.files ?? [])
+    e.target.value = '' // permite reenviar os mesmos arquivos
+    if (arquivos.length === 0) return
+    setEnviando(true)
+    try {
+      const anexos = await anexarEstoque(notaId, arquivos)
+      setEnviados((atual) => [...atual, ...anexos.map((a) => a.nome)])
+      toast.success(anexos.length === 1 ? 'Anexo enviado.' : `${anexos.length} anexos enviados.`)
+    } catch {
+      // toast global
+    } finally {
+      setEnviando(false)
+    }
+  }
+
+  return (
+    <div className="mt-4 rounded-2xl border border-gray-100 bg-gray-50 p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-xs font-medium text-gray-600">📎 Anexos:</span>
+        <label
+          className={`cursor-pointer rounded-full border border-gray-200 bg-white px-4 py-2 text-sm font-medium text-gray-700 transition-transform active:scale-95 ${
+            enviando ? 'opacity-50' : ''
+          }`}
+        >
+          {enviando ? 'Enviando…' : '+ Anexar fotos/PDFs'}
+          <input
+            type="file"
+            multiple
+            accept="image/*,application/pdf"
+            onChange={aoEscolher}
+            disabled={enviando}
+            className="hidden"
+          />
+        </label>
+      </div>
+      {enviados.length > 0 && (
+        <ul className="mt-2 space-y-1">
+          {enviados.map((nome, i) => (
+            <li key={i} className="text-xs text-green-700">
+              ✅ {nome}
+            </li>
+          ))}
+        </ul>
       )}
     </div>
   )

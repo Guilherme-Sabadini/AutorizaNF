@@ -16,6 +16,7 @@ import { Hono } from 'hono';
 import { normalizarPlacas } from '../lib/placa';
 import { criarAviso, type SeveridadeAviso } from '../lib/avisos';
 import { avisoTipoAtivo } from '../lib/configuracoes';
+import { coletarArquivos, salvarAnexos } from '../lib/anexos';
 import type { Variables } from '../middleware/autenticacao';
 
 type Bindings = {
@@ -255,7 +256,7 @@ estoqueRouter.post('/:notaId/autorizar', async (c) => {
   const agora = new Date().toISOString();
   // Transição atômica: só autoriza se ainda está pendente na fila.
   const resultado = await c.env.DB.prepare(
-    `UPDATE notas SET status = 'autorizada', motivo_recusa = NULL, atualizada_em = ?
+    `UPDATE notas SET status = 'autorizada', motivo_recusa = NULL, decisao_origem = 'estoque', atualizada_em = ?
       WHERE id = ? AND status = 'recebida'`
   )
     .bind(agora, id)
@@ -300,7 +301,7 @@ estoqueRouter.post('/:notaId/recusar', async (c) => {
 
   const agora = new Date().toISOString();
   const resultado = await c.env.DB.prepare(
-    `UPDATE notas SET status = 'recusada', motivo_recusa = ?, atualizada_em = ?
+    `UPDATE notas SET status = 'recusada', motivo_recusa = ?, decisao_origem = 'estoque', atualizada_em = ?
       WHERE id = ? AND status = 'recebida'`
   )
     .bind(motivo, agora, id)
@@ -477,6 +478,120 @@ estoqueRouter.post('/:notaId/codigo', async (c) => {
   });
 
   return c.json({ ok: true, nota_id: id, codigos: JSON.parse(codigosJson) });
+});
+
+// POST /api/estoque/:notaId/placa — { placas?: string[], placa?: string } — o
+// estoque pode registrar/ajustar a(s) placa(s) do veículo (Frente 2). Escrita
+// dupla: notas.placa (a 1ª) + notas.placas (JSON canônico). Só enquanto pendente.
+estoqueRouter.post('/:notaId/placa', async (c) => {
+  const id = c.req.param('notaId');
+  const usuario = c.get('usuario');
+  let corpo: { placas?: unknown; placa?: unknown } = {};
+  try {
+    corpo = await c.req.json();
+  } catch {
+    return c.json({ ok: false, erro: 'Envie os dados em JSON.' }, 400);
+  }
+
+  const nota = await carregarNotaEstoque(c.env.DB, id);
+  if (!nota) return c.json({ ok: false, erro: 'Nota não encontrada na fila de estoque.' }, 404);
+  if (nota.status !== 'recebida') {
+    return c.json({ ok: false, erro: 'Esta nota já foi respondida.', situacao: 'respondida' }, 409);
+  }
+
+  const brutas = Array.isArray(corpo.placas)
+    ? (corpo.placas as unknown[] as string[])
+    : typeof corpo.placa === 'string'
+      ? [corpo.placa]
+      : [];
+  const placas = normalizarPlacas(brutas);
+  if (placas.length > 10) {
+    return c.json({ ok: false, erro: 'No máximo 10 placas por nota.' }, 400);
+  }
+
+  const placa = placas[0] ?? null;
+  const placasJson = placas.length > 0 ? JSON.stringify(placas) : null;
+  const agora = new Date().toISOString();
+  const resultado = await c.env.DB.prepare(
+    `UPDATE notas SET placa = ?, placas = ?, placa_ausente = 0, atualizada_em = ?
+      WHERE id = ? AND status = 'recebida'`
+  )
+    .bind(placa, placasJson, agora, id)
+    .run();
+  if (resultado.meta.changes !== 1) {
+    return c.json({ ok: false, erro: 'Esta nota já foi respondida.', situacao: 'respondida' }, 409);
+  }
+
+  await c.env.DB.batch([
+    registrarEvento(c, id, 'placa_editada', { origem: 'estoque', por: usuario.nome, placas }, agora),
+  ]);
+
+  await avisarEstoque(c, {
+    nota,
+    titulo: `Estoque registrou placa em ${rotuloNota(nota)}`,
+    descricao: placas.length
+      ? `${usuario.nome} informou ${placas.length === 1 ? 'a placa' : 'as placas'}: ${placas.join(', ')}.`
+      : `${usuario.nome} limpou as placas.`,
+    severidade: 'info',
+    sufixoChave: 'placa',
+  });
+
+  return c.json({ ok: true, nota_id: id, placas });
+});
+
+// --- Anexos do estoque (foto/PDF pro admin) -------------------------------
+
+// POST /api/estoque/:notaId/anexo — multipart { arquivos[] (ou arquivo) } — o
+// estoque anexa uma OU VÁRIAS fotos/PDFs (ex.: foto da peça, comprovante) pra o
+// admin ver depois no detalhe da nota. Mesma tabela `nota_anexos` e prefixo R2
+// (`anexos/{nota_id}/...`) do admin, sempre tipo 'outro' e SEM leitura por IA
+// (validação/gravação no lib/anexos.ts). Só enquanto a nota está pendente.
+estoqueRouter.post('/:notaId/anexo', async (c) => {
+  const id = c.req.param('notaId');
+  const usuario = c.get('usuario');
+
+  const nota = await carregarNotaEstoque(c.env.DB, id);
+  if (!nota) return c.json({ ok: false, erro: 'Nota não encontrada na fila de estoque.' }, 404);
+  if (nota.status !== 'recebida') {
+    return c.json({ ok: false, erro: 'Esta nota já foi respondida.', situacao: 'respondida' }, 409);
+  }
+
+  let corpo: Record<string, unknown>;
+  try {
+    corpo = (await c.req.parseBody({ all: true })) as Record<string, unknown>;
+  } catch {
+    return c.json({ ok: false, erro: "Envie o(s) arquivo(s) no campo 'arquivos'." }, 400);
+  }
+  const arquivos = coletarArquivos(corpo);
+  if (arquivos.length === 0) {
+    return c.json({ ok: false, erro: "Envie ao menos um anexo no campo 'arquivos'." }, 400);
+  }
+
+  const r = await salvarAnexos(c.env, {
+    notaId: id,
+    arquivos,
+    tipo: 'outro',
+    origem: 'estoque',
+    por: usuario.nome,
+    ip: c.req.header('cf-connecting-ip') ?? null,
+    userAgent: c.req.header('user-agent') ?? null,
+  });
+  if (!r.ok) return c.json({ ok: false, erro: r.erro }, r.status);
+
+  const quantos = r.salvos.length;
+  const nomes = r.salvos.map((a) => a.nome);
+  await avisarEstoque(c, {
+    nota,
+    titulo: `Estoque anexou ${quantos === 1 ? 'arquivo' : `${quantos} arquivos`} em ${rotuloNota(nota)}`,
+    descricao:
+      quantos === 1
+        ? `${usuario.nome} anexou "${nomes[0]}".`
+        : `${usuario.nome} anexou ${quantos} arquivos: ${nomes.join(', ')}.`,
+    severidade: 'info',
+    sufixoChave: `anexo:${r.salvos[0].id}`,
+  });
+
+  return c.json({ ok: true, nota_id: id, anexos: r.salvos.map((a) => ({ id: a.id, nome: a.nome })) });
 });
 
 // --- Servir o documento pro estoque (só leitura, só notas de estoque) -----

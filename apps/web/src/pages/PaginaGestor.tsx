@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import {
+  anexarGestor,
   ApiError,
   editarPlacaPublica,
   entrarFila,
@@ -17,6 +18,7 @@ import {
   type NotaFila,
 } from '../lib/api'
 import { cnpj, dataBr, dinheiro, TIPO_LABEL } from '../lib/formato'
+import SecaoAnexoPublico from '../components/SecaoAnexoPublico'
 
 type Fase =
   | 'carregando'
@@ -608,6 +610,13 @@ function CartaoNota({
           </ul>
         </div>
       )}
+
+      {/* Anexar foto(s)/PDF(s) — o gestor pode juntar comprovante à nota */}
+      <SecaoAnexoPublico
+        enviar={(arquivos) =>
+          anexarGestor(token, { nota_id: nota.nota_id, arquivos, pin: pin || undefined })
+        }
+      />
 
       {/* Ações */}
       {etapa === 'resumo' && (

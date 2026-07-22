@@ -42,6 +42,8 @@ interface ItemImport {
   mensagem: string | null
   /** Placa achada por regex na análise (Etapa A) — null = não achou */
   placa: string | null
+  /** true = a placa achada NÃO está na frota cadastrada (confira) */
+  placaForaFrota?: boolean
   /** Recusa anterior parecida do mesmo fornecedor (Etapa C3) — null se não há */
   alertaRecusa: AlertaRecusa | null
   /** Nota já cadastrada quando duplicada (Etapa 1) — habilita o link "Abrir" */
@@ -134,6 +136,7 @@ export default function ImportarLote() {
           : resultado.gestor_sugerido_id ?? '',
         status: resultado.duplicada ? 'duplicada' : 'pronta',
         placa: resultado.placa,
+        placaForaFrota: resultado.placa_fora_frota,
         alertaRecusa: resultado.alerta_recusa,
         notaExistente: existente,
         possivelFilial: resultado.possivel_filial,
@@ -379,6 +382,14 @@ export default function ImportarLote() {
                       {item.placa && (
                         <span className="shrink-0 rounded-full bg-gray-100 px-2 py-0.5 font-mono text-xs font-medium text-gray-700">
                           🚚 {item.placa}
+                        </span>
+                      )}
+                      {item.placaForaFrota && (
+                        <span
+                          className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800"
+                          title="Essa placa não está no cadastro de veículos — confira."
+                        >
+                          ⚠ fora da frota
                         </span>
                       )}
                       {semPlaca && (

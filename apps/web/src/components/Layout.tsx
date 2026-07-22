@@ -3,12 +3,13 @@ import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-do
 import { useQueryClient, type QueryClient } from '@tanstack/react-query'
 import {
   API_URL,
+  listarAutorizacoes,
   listarAvisos,
-  listarFilaPagar,
   listarFornecedoresPagina,
   listarGestores,
   listarSla,
   logout,
+  painelCusto,
   type Papel,
 } from '../lib/api'
 import { chaves, useContadorAvisos, useContadorLembretes } from '../hooks/queries'
@@ -18,6 +19,7 @@ import { useSessao } from '../stores/sessao'
 import { podeEscreverConfig, podeEscreverOperacional, PAPEL_LABEL } from '../lib/permissoes'
 import ModalTrocarSenha from './ModalTrocarSenha'
 import BuscaGlobal from './BuscaGlobal'
+import PostIts from './PostIts'
 
 type StatusApi = 'carregando' | 'ok' | 'erro'
 
@@ -25,10 +27,13 @@ type StatusApi = 'carregando' | 'ok' | 'erro'
 // menu mobile. O sino (avisos) e "Nova nota"/"Sair" são tratados à parte.
 const LINKS: { to: string; label: string; end?: boolean; mostrar?: (p: Papel) => boolean }[] = [
   { to: '/', label: 'Notas', end: true },
-  { to: '/a-pagar', label: 'A pagar' },
+  { to: '/autorizados', label: 'Autorizados' },
   { to: '/contas', label: 'Contas' },
   { to: '/lembretes', label: 'Lembretes' },
   { to: '/fornecedores', label: 'Fornecedores' },
+  { to: '/veiculos', label: 'Veículos' },
+  { to: '/custo', label: 'Custo' },
+  { to: '/itens-canonicos', label: 'Itens' },
   { to: '/desempenho', label: 'Desempenho' },
   { to: '/regras', label: 'Regras', mostrar: podeEscreverConfig },
   { to: '/configuracoes', label: 'Configurações', mostrar: podeEscreverConfig },
@@ -48,11 +53,18 @@ function precarregarChunks() {
     void Promise.allSettled([
       import('../pages/ListaNotas'),
       import('../pages/DetalheNota'),
-      import('../pages/FilaPagar'),
+      import('../pages/Autorizados'),
       import('../pages/ContasRecorrentes'),
       import('../pages/Fornecedores'),
       import('../pages/FornecedorDetalhe'),
       import('../pages/DesempenhoGestores'),
+      // A tela Custo NÃO entra no pré-carregamento: ela puxa a biblioteca de
+      // gráficos (~113 kB comprimidos, chunk "graficos"). Baixar isso no ocioso
+      // de todo mundo — inclusive de quem nunca abre Custo, e no celular do
+      // aprovador — não compensa. Ela continua com prefetch no hover do menu.
+      import('../pages/Veiculos'),
+      import('../pages/VeiculoDetalhe'),
+      import('../pages/ItensCanonicos'),
       import('../pages/NovaNota'),
       import('../pages/ImportarLote'),
       import('../pages/Avisos'),
@@ -73,9 +85,15 @@ function precarregarChunks() {
 function prefetchDadosRota(qc: QueryClient, to: string) {
   const t = useTelas.getState()
   switch (to) {
-    case '/a-pagar':
-      void qc.prefetchQuery({ queryKey: chaves.filaPagar, queryFn: listarFilaPagar, staleTime: 30_000 })
+    case '/autorizados': {
+      const f = { pagina: 1, por_pagina: 50 }
+      void qc.prefetchQuery({
+        queryKey: chaves.autorizacoes(f),
+        queryFn: () => listarAutorizacoes(f),
+        staleTime: 30_000,
+      })
       break
+    }
     case '/fornecedores': {
       const params = {
         pagina: t.fornecedoresPagina,
@@ -91,6 +109,9 @@ function prefetchDadosRota(qc: QueryClient, to: string) {
     }
     case '/desempenho':
       void qc.prefetchQuery({ queryKey: chaves.sla(30), queryFn: () => listarSla(30), staleTime: 30_000 })
+      break
+    case '/custo':
+      void qc.prefetchQuery({ queryKey: chaves.custoPainel, queryFn: painelCusto, staleTime: 30_000 })
       break
     case '/avisos':
       void qc.prefetchQuery({
@@ -492,6 +513,10 @@ export default function Layout() {
       {buscaAberta && (
         <BuscaGlobal areas={areasBusca} onFechar={() => setBuscaAberta(false)} />
       )}
+
+      {/* Etapa 5 do batch: post-its fixáveis — overlay GLOBAL, persistem ao
+          trocar de aba (por isso ficam aqui no Layout raiz, não numa página) */}
+      <PostIts />
 
       <main className="mx-auto w-full max-w-[var(--largura-app)] flex-1 px-4 py-8">
         {/* key por rota => o conteúdo entra com um fade suave a cada navegação */}

@@ -5,6 +5,8 @@
 
 import { avisoTipoAtivo } from './configuracoes.ts';
 import { proximoVencimento, somarDias } from './recorrencia.ts';
+import { trocasPrecipitadas } from './custo.ts';
+import { carregarComprasDePeca } from './custo-consulta.ts';
 
 export type TipoAviso =
   | 'duplicata'
@@ -15,7 +17,8 @@ export type TipoAviso =
   | 'sla_parada'
   | 'conta_recorrente'
   | 'lote_concluido'
-  | 'estoque_acao';
+  | 'estoque_acao'
+  | 'troca_precipitada';
 export type SeveridadeAviso = 'info' | 'atencao';
 
 /** Uma linha da comparação lado a lado da tela de avisos */
@@ -140,6 +143,49 @@ export async function gerarAvisosSlaParado(db: D1Database, agora: Date): Promise
     return criados;
   } catch (erro) {
     console.error('Falha ao gerar avisos de SLA (ignorada):', erro);
+    return 0;
+  }
+}
+
+// ---- Peça essencial trocada antes da hora (Etapa 9 do batch) ----
+
+/**
+ * Avisa no sino quando a MESMA peça essencial foi comprada de novo pra a MESMA
+ * placa antes do intervalo esperado (ex.: filtro Racor de novo 30 dias depois,
+ * quando o esperado é 120). Pode ser peça ruim, serviço refeito, placa errada
+ * na nota ou nota duplicada — o aviso só APONTA, quem decide é a pessoa.
+ *
+ * Roda no cron diário. Dedupe pela dupla de notas (`troca_precipitada:<antes>:
+ * <depois>`), então cada repetição vira UM aviso e não volta todo dia. Só olha
+ * os últimos 90 dias — repetição antiga não é novidade pra ninguém. Nunca lança
+ * (regra de ouro dos avisos).
+ */
+export async function gerarAvisosTrocaPrecipitada(db: D1Database, agora: Date): Promise<number> {
+  try {
+    const compras = await carregarComprasDePeca(db);
+    const achados = trocasPrecipitadas(compras, {
+      agora: agora.getTime(),
+      dentroDeDias: 90,
+    });
+
+    let criados = 0;
+    for (const t of achados.slice(0, 20)) {
+      const sugestao = t.categoria_confirmada ? '' : ' (categoria sugerida pelo sistema — confirme)';
+      await criarAviso(db, {
+        tipo: 'troca_precipitada',
+        severidade: 'atencao',
+        titulo: `${t.descricao} de novo na ${t.placa} em ${t.dias_entre} dias`,
+        descricao:
+          `O esperado pra ${t.categoria} é ${t.intervalo_dias} dias — veio ${t.antecipacao_dias} dias antes.` +
+          ` Vale conferir se a peça falhou, se o serviço foi refeito ou se a placa/nota está trocada.${sugestao}`,
+        chave: `troca_precipitada:${t.anterior.nota_id ?? '?'}:${t.atual.nota_id ?? '?'}`,
+        payload: { nota_id: t.atual.nota_id ?? undefined },
+      });
+      criados += 1;
+    }
+    return criados;
+  } catch (erro) {
+    console.error('Falha ao gerar avisos de troca precipitada (ignorada):', erro);
     return 0;
   }
 }

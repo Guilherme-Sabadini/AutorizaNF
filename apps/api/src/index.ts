@@ -11,8 +11,12 @@ import configuracoesRouter from './routes/configuracoes';
 import delegacoesRouter from './routes/delegacoes';
 import regrasRouter from './routes/regras';
 import notasRouter from './routes/notas';
+import veiculosRouter from './routes/veiculos';
+import canonicosRouter from './routes/canonicos';
+import custoRouter from './routes/custo';
 import estoqueRouter from './routes/estoque';
 import lembretesRouter from './routes/lembretes';
+import postitsRouter from './routes/postits';
 import publicoRouter from './routes/publico';
 import aprovadorRouter from './routes/aprovador';
 import importarRouter from './routes/importar';
@@ -27,7 +31,11 @@ import {
   type Variables,
 } from './middleware/autenticacao';
 import { limparRegistrosAntigos } from './lib/limpeza';
-import { gerarAvisosSlaParado, gerarAvisosContasRecorrentes } from './lib/avisos';
+import {
+  gerarAvisosSlaParado,
+  gerarAvisosContasRecorrentes,
+  gerarAvisosTrocaPrecipitada,
+} from './lib/avisos';
 
 // Bindings do ambiente Cloudflare (definidos no wrangler.toml + secrets)
 type Bindings = {
@@ -106,6 +114,9 @@ app.route('/api/admin', adminRouter);
 //    qualquer autenticado; escrita bloqueada pro visualizador.
 const GRUPOS_OPERACIONAIS = [
   '/api/notas',
+  '/api/veiculos',
+  '/api/canonicos',
+  '/api/custo',
   '/api/fornecedores',
   '/api/categorias',
   '/api/guias',
@@ -140,6 +151,10 @@ app.use('/api/usuarios/*', exigirAutenticacao, exigirPapel('admin_principal'));
 app.use('/api/lembretes', exigirAutenticacao, bloquearEstoque);
 app.use('/api/lembretes/*', exigirAutenticacao, bloquearEstoque);
 
+//  - Post-its (Etapa 5 do batch): pessoais/privados, mesma regra dos lembretes.
+app.use('/api/postits', exigirAutenticacao, bloquearEstoque);
+app.use('/api/postits/*', exigirAutenticacao, bloquearEstoque);
+
 //  - Estoque (a fila do estoque): o dono da área (papel 'estoque') e operador+
 //    (pra você conferir/gerenciar). NÃO leva bloquearEstoque — é a área DELE.
 app.use('/api/estoque', exigirAutenticacao, exigirPapel('estoque', 'operador', 'administrador', 'admin_principal'));
@@ -154,8 +169,12 @@ app.route('/api/configuracoes', configuracoesRouter);
 app.route('/api/delegacoes', delegacoesRouter);
 app.route('/api/regras', regrasRouter);
 app.route('/api/notas', notasRouter);
+app.route('/api/veiculos', veiculosRouter);
+app.route('/api/canonicos', canonicosRouter);
+app.route('/api/custo', custoRouter);
 app.route('/api/estoque', estoqueRouter);
 app.route('/api/lembretes', lembretesRouter);
+app.route('/api/postits', postitsRouter);
 app.route('/api/lotes', lotesRouter);
 app.route('/api/usuarios', usuariosRouter);
 
@@ -200,6 +219,12 @@ export default {
     ctx.waitUntil(
       gerarAvisosContasRecorrentes(env.DB, new Date()).catch((erro) => {
         console.error('Avisos de contas recorrentes falharam:', erro);
+      })
+    );
+    // Etapa 9: peça essencial comprada de novo pra a mesma placa antes da hora.
+    ctx.waitUntil(
+      gerarAvisosTrocaPrecipitada(env.DB, new Date()).catch((erro) => {
+        console.error('Avisos de troca precipitada falharam:', erro);
       })
     );
   },

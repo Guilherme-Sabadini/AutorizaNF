@@ -12,7 +12,7 @@ const regrasRouter = new Hono<{ Bindings: Bindings }>();
 
 const COLUNAS =
   `id, nome, ativa, prioridade,
-   quando_cnpj, quando_categoria, quando_valor_min, quando_valor_max, quando_valor_exato,
+   quando_cnpj, quando_descricao, quando_categoria, quando_valor_min, quando_valor_max, quando_valor_exato,
    entao_gestor_id, entao_categoria, entao_vencimento_dias, entao_estoque,
    entao_auto_aprovar, entao_auto_teto, criado_em, atualizado_em`;
 
@@ -53,6 +53,19 @@ async function validarRegra(
     quandoCnpj = normalizarCnpj(corpo.quando_cnpj as string);
     if (!quandoCnpj) return { ok: false, erro: 'CNPJ do fornecedor inválido na condição.' };
   }
+  // Etapa 6 (0045): palavra-chave na descrição da nota. Guarda como digitado;
+  // a comparação sem acento/caixa é do motor (normalizarTextoBusca).
+  let quandoDescricao: string | null = null;
+  if (corpo.quando_descricao !== undefined && corpo.quando_descricao !== null && corpo.quando_descricao !== '') {
+    if (typeof corpo.quando_descricao !== 'string') {
+      return { ok: false, erro: 'Palavra-chave da descrição inválida.' };
+    }
+    const kw = corpo.quando_descricao.trim().replace(/\s+/g, ' ');
+    if (kw.length < 3 || kw.length > 60) {
+      return { ok: false, erro: 'Palavra-chave da descrição: use de 3 a 60 caracteres.' };
+    }
+    quandoDescricao = kw;
+  }
   let quandoCategoria: string | null = null;
   if (corpo.quando_categoria !== undefined && corpo.quando_categoria !== null && corpo.quando_categoria !== '') {
     if (typeof corpo.quando_categoria !== 'string') {
@@ -73,10 +86,10 @@ async function validarRegra(
     return { ok: false, erro: 'O valor mínimo não pode ser maior que o máximo.' };
   }
   const temCondicao =
-    quandoCnpj !== null || quandoCategoria !== null ||
+    quandoCnpj !== null || quandoDescricao !== null || quandoCategoria !== null ||
     vMin.valor !== null || vMax.valor !== null || vExato.valor !== null;
   if (!temCondicao) {
-    return { ok: false, erro: 'A regra precisa de ao menos UMA condição (fornecedor, categoria ou valor).' };
+    return { ok: false, erro: 'A regra precisa de ao menos UMA condição (fornecedor, descrição, categoria ou valor).' };
   }
 
   // ---- ENTÃO ----
@@ -142,6 +155,7 @@ async function validarRegra(
       ativa: corpo.ativa === false || corpo.ativa === 0 ? 0 : 1,
       prioridade,
       quando_cnpj: quandoCnpj,
+      quando_descricao: quandoDescricao,
       quando_categoria: quandoCategoria,
       quando_valor_min: vMin.valor,
       quando_valor_max: vMax.valor,
@@ -200,13 +214,13 @@ regrasRouter.post('/', async (c) => {
   await c.env.DB.batch([
     c.env.DB.prepare(
       `INSERT INTO regras (id, nome, ativa, prioridade,
-         quando_cnpj, quando_categoria, quando_valor_min, quando_valor_max, quando_valor_exato,
+         quando_cnpj, quando_descricao, quando_categoria, quando_valor_min, quando_valor_max, quando_valor_exato,
          entao_gestor_id, entao_categoria, entao_vencimento_dias, entao_estoque,
          entao_auto_aprovar, entao_auto_teto, criado_em, atualizado_em)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).bind(
       id, r.nome, r.ativa, r.prioridade,
-      r.quando_cnpj, r.quando_categoria, r.quando_valor_min, r.quando_valor_max, r.quando_valor_exato,
+      r.quando_cnpj, r.quando_descricao, r.quando_categoria, r.quando_valor_min, r.quando_valor_max, r.quando_valor_exato,
       r.entao_gestor_id, r.entao_categoria, r.entao_vencimento_dias, r.entao_estoque,
       r.entao_auto_aprovar, r.entao_auto_teto, agora, agora
     ),
@@ -237,13 +251,13 @@ regrasRouter.put('/:id', async (c) => {
   await c.env.DB.batch([
     c.env.DB.prepare(
       `UPDATE regras SET nome = ?, ativa = ?, prioridade = ?,
-         quando_cnpj = ?, quando_categoria = ?, quando_valor_min = ?, quando_valor_max = ?, quando_valor_exato = ?,
+         quando_cnpj = ?, quando_descricao = ?, quando_categoria = ?, quando_valor_min = ?, quando_valor_max = ?, quando_valor_exato = ?,
          entao_gestor_id = ?, entao_categoria = ?, entao_vencimento_dias = ?, entao_estoque = ?,
          entao_auto_aprovar = ?, entao_auto_teto = ?, atualizado_em = ?
        WHERE id = ?`
     ).bind(
       r.nome, r.ativa, r.prioridade,
-      r.quando_cnpj, r.quando_categoria, r.quando_valor_min, r.quando_valor_max, r.quando_valor_exato,
+      r.quando_cnpj, r.quando_descricao, r.quando_categoria, r.quando_valor_min, r.quando_valor_max, r.quando_valor_exato,
       r.entao_gestor_id, r.entao_categoria, r.entao_vencimento_dias, r.entao_estoque,
       r.entao_auto_aprovar, r.entao_auto_teto, agora, id
     ),

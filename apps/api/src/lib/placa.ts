@@ -49,6 +49,57 @@ export function extrairPlacaDeTextos(textos: Array<string | null | undefined>): 
   return null;
 }
 
+/** TODAS as placas de um texto (canônicas, na ordem, sem repetir). */
+export function extrairPlacasDeTexto(texto: string | null | undefined): string[] {
+  if (!texto) return [];
+  const vistas = new Set<string>();
+  const achadas: string[] = [];
+  for (const m of texto.matchAll(REGEX_NO_TEXTO)) {
+    const candidata = m[1] !== undefined ? `${m[1]}${m[2]}` : `${m[3]}${m[4]}${m[5]}${m[6]}`;
+    const canonica = normalizarPlaca(candidata);
+    if (canonica && !vistas.has(canonica)) {
+      vistas.add(canonica);
+      achadas.push(canonica);
+    }
+  }
+  return achadas;
+}
+
+/** Todas as placas achadas em vários textos (na ordem, sem repetir). */
+export function extrairPlacasDeTextos(textos: Array<string | null | undefined>): string[] {
+  const vistas = new Set<string>();
+  const todas: string[] = [];
+  for (const texto of textos) {
+    for (const p of extrairPlacasDeTexto(texto)) {
+      if (!vistas.has(p)) {
+        vistas.add(p);
+        todas.push(p);
+      }
+    }
+  }
+  return todas;
+}
+
+/**
+ * Escolhe a placa de um texto PREFERINDO a que está na frota cadastrada. A frota
+ * é a fonte da verdade: se alguma candidata do texto está na frota, ela vence
+ * (mesmo que não seja a primeira) — resolve o "pesquei a sequência errada".
+ * Sem nenhuma da frota (ou frota vazia), cai na primeira candidata (comportamento
+ * de antes). Devolve null quando o texto não tem placa nenhuma.
+ */
+export function escolherPlacaComFrota(
+  textos: Array<string | null | undefined>,
+  frota: Set<string>,
+): string | null {
+  const candidatos = extrairPlacasDeTextos(textos);
+  if (candidatos.length === 0) return null;
+  if (frota.size > 0) {
+    const daFrota = candidatos.find((c) => frota.has(c));
+    if (daFrota) return daFrota;
+  }
+  return candidatos[0];
+}
+
 /**
  * Normaliza uma LISTA de placas (Fase 3C — uma nota pode cobrir vários
  * veículos): cada uma pro formato canônico, descartando inválidas e
