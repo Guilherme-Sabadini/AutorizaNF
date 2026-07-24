@@ -1,4 +1,27 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  ArrowLeft,
+  ArrowsClockwise,
+  Bell,
+  CaretDown,
+  CaretUp,
+  CurrencyDollar,
+  DownloadSimple,
+  FilePdf,
+  Files,
+  Faders,
+  LinkSimple,
+  ListNumbers,
+  NotePencil,
+  Package,
+  PaperPlaneTilt,
+  Prohibit,
+  Receipt,
+  Trash,
+  Warning,
+  WhatsappLogo,
+  X,
+} from '@phosphor-icons/react'
 import Colapsavel from '../components/Colapsavel'
 import { Link, useNavigate } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
@@ -99,9 +122,9 @@ function CardContador({
 }) {
   return (
     <div className="card p-5">
-      <p className="text-sm text-gray-500">{titulo}</p>
+      <p className="text-sm text-[var(--texto-2)]">{titulo}</p>
       {carregando ? (
-        <div className="mt-2 h-8 w-14 animate-pulse rounded-lg bg-gray-100" />
+        <div className="mt-2 h-8 w-14 animate-pulse rounded-lg bg-[var(--fundo-sutil-2)]" />
       ) : (
         <p className={`mt-1 text-3xl font-semibold tracking-tight ${cor}`}>
           {valor ?? '—'}
@@ -115,10 +138,10 @@ function LinhasSkeleton() {
   return (
     <>
       {[0, 1, 2, 3, 4].map((i) => (
-        <tr key={i} className="border-t border-gray-100">
+        <tr key={i} className="border-t border-[var(--separador)]">
           {Array.from({ length: NUM_COLUNAS }).map((_, j) => (
             <td key={j} className="px-4 py-3.5">
-              <div className="h-4 w-full max-w-24 animate-pulse rounded bg-gray-100" />
+              <div className="h-4 w-full max-w-24 animate-pulse rounded bg-[var(--fundo-sutil-2)]" />
             </td>
           ))}
         </tr>
@@ -139,10 +162,10 @@ function ModalResultado({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4">
       <div className="w-full max-w-md animate-sheet-in card p-6 shadow-2xl">
-        <h2 className="text-lg font-semibold tracking-tight text-gray-900">
+        <h2 className="text-lg font-semibold tracking-tight text-[var(--texto)]">
           {total} nota{total !== 1 ? 's' : ''} na fila
         </h2>
-        <p className="mt-1 text-sm text-gray-500">
+        <p className="mt-1 text-sm text-[var(--texto-2)]">
           Agora abra o WhatsApp de cada gestor pra mandar o link. Ele digita o PIN e vê
           todas na fila pra autorizar.
         </p>
@@ -151,22 +174,29 @@ function ModalResultado({
           {resultado.enviados.map((e) => (
             <div
               key={e.gestor_id}
-              className="flex items-center justify-between gap-3 rounded-2xl bg-gray-50 p-4"
+              className="flex items-center justify-between gap-3 rounded-2xl bg-[var(--fundo-sutil)] p-4"
             >
               <div className="min-w-0">
-                <p className="truncate text-sm font-medium text-gray-900">{e.gestor_nome}</p>
-                <p className="text-xs text-gray-500">
+                <p className="truncate text-sm font-medium text-[var(--texto)]">{e.gestor_nome}</p>
+                <p className="text-xs text-[var(--texto-2)]">
                   {e.quantidade} nota{e.quantidade !== 1 ? 's' : ''}
-                  {e.modo_aviso ? ' · 🔔 aviso (página do aprovador)' : ''}
+                  {e.modo_aviso ? (
+                    <>
+                      {' · '}
+                      <Bell size={13} className="inline align-[-0.15em]" /> aviso (página do
+                      aprovador)
+                    </>
+                  ) : null}
                 </p>
               </div>
               <a
                 href={e.wa_url}
                 target="_blank"
                 rel="noreferrer"
-                className="shrink-0 rounded-full bg-green-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-green-700"
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-green-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-green-700"
               >
-                📲 WhatsApp
+                <WhatsappLogo size={18} />
+                WhatsApp
               </a>
             </div>
           ))}
@@ -213,7 +243,7 @@ const LinhaNota = memo(function LinhaNota({
     <tr
       onClick={() => onAbrir(nota.id)}
       onMouseEnter={() => onPrefetch(nota.id)}
-      className={`cursor-pointer border-t border-gray-100 transition-colors hover:bg-gray-50 ${
+      className={`cursor-pointer border-t border-[var(--separador)] transition-colors hover:bg-[var(--fundo-sutil)] ${
         marcada ? 'bg-blue-50/60' : ''
       }`}
     >
@@ -230,50 +260,54 @@ const LinhaNota = memo(function LinhaNota({
       </td>
       <td className="max-w-72 px-4 py-3.5">
         <div className="flex items-center gap-2">
-          <NomeCompleto texto={nota.emitente_nome} className="font-medium text-gray-900" />
+          <NomeCompleto texto={nota.emitente_nome} className="font-medium text-[var(--texto)]" />
           {nota.placa_ausente ? (
-            <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800">
-              ⚠ sem placa
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800">
+              <Warning size={12} weight="fill" />
+              sem placa
             </span>
           ) : nota.fornecedor_placa_dispensada && !nota.placa ? (
-            <span className="shrink-0 rounded-full bg-gray-100 px-2 py-0.5 text-[11px] font-medium text-gray-500">
+            <span className="shrink-0 rounded-full bg-[var(--fundo-sutil-2)] px-2 py-0.5 text-[11px] font-medium text-[var(--texto-2)]">
               placa não obrigatória
             </span>
           ) : null}
         </div>
       </td>
-      <td className="px-4 py-3.5 text-gray-600">{nota.numero ?? '—'}</td>
-      <td className="px-4 py-3.5 text-gray-600">{TIPO_LABEL[nota.tipo]}</td>
-      <td className="px-4 py-3.5 text-gray-600">{nota.uf_emitente ?? '—'}</td>
+      <td className="px-4 py-3.5 text-[var(--texto-medio)]">{nota.numero ?? '—'}</td>
+      <td className="px-4 py-3.5 text-[var(--texto-medio)]">{TIPO_LABEL[nota.tipo]}</td>
+      <td className="px-4 py-3.5 text-[var(--texto-medio)]">{nota.uf_emitente ?? '—'}</td>
       <td className="px-4 py-3.5">
         {nota.placa ? (
           nota.placa_fora_frota ? (
             <span
-              className="inline-block rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium tracking-wide text-amber-800"
+              className="mono inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium tracking-wide text-amber-800"
               title="Placa fora da frota cadastrada — confira (digitação errada na nota, ou caminhão novo ainda fora do cadastro)"
             >
-              ⚠ {nota.placa}
+              <Warning size={12} weight="fill" />
+              {nota.placa}
             </span>
           ) : (
-            <span className="inline-block rounded-full bg-gray-100 px-2.5 py-0.5 text-xs font-medium tracking-wide text-gray-700">
+            <span className="mono inline-block rounded-full bg-[var(--fundo-sutil-2)] px-2.5 py-0.5 text-xs font-medium tracking-wide text-[var(--texto-medio)]">
               {nota.placa}
             </span>
           )
         ) : nota.estoque ? (
-          <span className="inline-block rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-medium text-blue-700">
-            📦 estoque
+          <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-medium text-blue-700">
+            <Package size={12} />
+            estoque
           </span>
         ) : (
-          <span className="text-xs text-gray-400">sem placa</span>
+          <span className="text-xs text-[var(--texto-3)]">sem placa</span>
         )}
       </td>
-      <td className="px-4 py-3.5 font-medium text-gray-900">{dinheiro(nota.valor)}</td>
-      <td className="px-4 py-3.5 text-gray-600">
+      <td className="px-4 py-3.5 font-medium text-[var(--texto)]">{dinheiro(nota.valor)}</td>
+      <td className="px-4 py-3.5 text-[var(--texto-medio)]">
         {nota.gestor_nome ? (
           nota.gestor_nome
         ) : nota.rota_estoque || nota.fornecedor_rota_estoque ? (
-          <span className="inline-block rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-medium text-blue-700">
-            📦 Estoque
+          <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-medium text-blue-700">
+            <Package size={12} />
+            Estoque
           </span>
         ) : (
           '—'
@@ -289,9 +323,9 @@ const LinhaNota = memo(function LinhaNota({
           )
         })()}
       </td>
-      <td className="px-4 py-3.5 text-gray-600">{dataBr(nota.data_emissao)}</td>
-      <td className="px-4 py-3.5 text-gray-600">{dataBr(nota.boleto_vencimento)}</td>
-      <td className="px-4 py-3.5 text-gray-500">{dataHoraBr(nota.criada_em)}</td>
+      <td className="px-4 py-3.5 text-[var(--texto-medio)]">{dataBr(nota.data_emissao)}</td>
+      <td className="px-4 py-3.5 text-[var(--texto-medio)]">{dataBr(nota.boleto_vencimento)}</td>
+      <td className="px-4 py-3.5 text-[var(--texto-2)]">{dataHoraBr(nota.criada_em)}</td>
     </tr>
   )
 })
@@ -694,8 +728,8 @@ export default function ListaNotas() {
   return (
     <div className="animate-fade-in space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-gray-900">Notas</h1>
-        <p className="mt-1 text-sm text-gray-500">
+        <h1 className="text-2xl font-semibold tracking-tight text-[var(--texto)]">Notas</h1>
+        <p className="mt-1 text-sm text-[var(--texto-2)]">
           Acompanhe as notas fiscais enviadas para autorização.
         </p>
       </div>
@@ -717,7 +751,7 @@ export default function ListaNotas() {
           titulo="Fila a pagar"
           valor={contadores?.a_pagar ?? null}
           carregando={isLoading && contadores === null}
-          cor="text-gray-900"
+          cor="text-[var(--texto)]"
         />
       </div>
 
@@ -762,23 +796,23 @@ export default function ListaNotas() {
         />
 
         {/* Período por data de emissão */}
-        <label className="flex items-center gap-1 text-xs text-gray-500">
+        <label className="flex items-center gap-1 text-xs text-[var(--texto-2)]">
           De
           <input
             type="date"
             value={dataDe}
             onChange={(e) => setFiltro('notasDataDe', e.target.value)}
-            className="h-10 rounded-full border border-gray-200 bg-white px-3 text-sm text-gray-700 shadow-sm outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
+            className="h-10 rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] px-3 text-sm text-[var(--texto-medio)] shadow-sm outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
             aria-label="Data de emissão inicial"
           />
         </label>
-        <label className="flex items-center gap-1 text-xs text-gray-500">
+        <label className="flex items-center gap-1 text-xs text-[var(--texto-2)]">
           até
           <input
             type="date"
             value={dataAte}
             onChange={(e) => setFiltro('notasDataAte', e.target.value)}
-            className="h-10 rounded-full border border-gray-200 bg-white px-3 text-sm text-gray-700 shadow-sm outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
+            className="h-10 rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] px-3 text-sm text-[var(--texto-medio)] shadow-sm outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
             aria-label="Data de emissão final"
           />
         </label>
@@ -791,17 +825,17 @@ export default function ListaNotas() {
           className={`inline-flex items-center gap-1.5 rounded-full border px-4 py-2 text-sm font-medium transition-colors ${
             filtrosAbertos || qtdFiltrosDetalhados > 0
               ? 'border-blue-300 bg-blue-50 text-blue-700 hover:bg-blue-100'
-              : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-100'
+              : 'border-[var(--separador)] bg-[var(--fundo-elevado)] text-[var(--texto-medio)] hover:bg-[var(--fundo-sutil-2)]'
           }`}
         >
-          <span aria-hidden>⚙️</span>
+          <Faders size={16} />
           Filtros detalhados
           {qtdFiltrosDetalhados > 0 && (
             <span className="ml-0.5 inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-blue-600 px-1.5 text-[11px] font-semibold text-white">
               {qtdFiltrosDetalhados}
             </span>
           )}
-          <span aria-hidden className="text-xs">{filtrosAbertos ? '▲' : '▼'}</span>
+          {filtrosAbertos ? <CaretUp size={14} /> : <CaretDown size={14} />}
         </button>
 
         <input
@@ -809,7 +843,7 @@ export default function ListaNotas() {
           value={busca}
           onChange={(e) => setFiltro('notasBusca', e.target.value)}
           placeholder="Buscar por emitente, número ou chave…"
-          className="h-10 min-w-56 flex-1 rounded-full border border-gray-200 bg-white px-4 text-sm text-gray-700 shadow-sm outline-none placeholder:text-gray-400 focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
+          className="h-10 min-w-56 flex-1 rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] px-4 text-sm text-[var(--texto-medio)] shadow-sm outline-none placeholder:text-[var(--texto-3)] focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
           aria-label="Buscar notas"
         />
 
@@ -817,9 +851,10 @@ export default function ListaNotas() {
           <button
             type="button"
             onClick={limparFiltros}
-            className="rounded-full px-3 py-2 text-xs font-medium text-gray-500 transition-colors hover:bg-gray-200 hover:text-gray-700"
+            className="inline-flex items-center gap-1 rounded-full px-3 py-2 text-xs font-medium text-[var(--texto-2)] transition-colors hover:bg-[var(--fundo-sutil-3)] hover:text-[var(--texto-medio)]"
           >
-            ✕ Limpar filtros
+            <X size={13} />
+            Limpar filtros
           </button>
         )}
 
@@ -830,18 +865,32 @@ export default function ListaNotas() {
               onClick={() => handleBaixarLote(false)}
               disabled={baixandoLote || baixandoOrganizado}
               title="Junta os PDF das notas filtradas num arquivo só (ordem da tela)"
-              className="ml-auto rounded-full bg-gray-900 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-gray-700 disabled:opacity-50"
+              className="ml-auto inline-flex items-center gap-1.5 rounded-full bg-[var(--acao-forte)] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[var(--acao-forte-hover)] disabled:opacity-50"
             >
-              {baixandoLote ? 'Gerando…' : '📥 Baixar lote (PDF)'}
+              {baixandoLote ? (
+                'Gerando…'
+              ) : (
+                <>
+                  <DownloadSimple size={14} />
+                  Baixar lote (PDF)
+                </>
+              )}
             </button>
             <button
               type="button"
               onClick={() => handleBaixarLote(true)}
               disabled={baixandoLote || baixandoOrganizado}
               title="PDF único com página separadora, agrupado por dia > fornecedor > filial"
-              className="rounded-full border border-gray-300 bg-white px-4 py-2 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-100 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--separador-forte)] bg-[var(--fundo-elevado)] px-4 py-2 text-xs font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil-2)] disabled:opacity-50"
             >
-              {baixandoOrganizado ? 'Organizando…' : '📑 Baixar organizado (dia/fornecedor/filial)'}
+              {baixandoOrganizado ? (
+                'Organizando…'
+              ) : (
+                <>
+                  <Files size={14} />
+                  Baixar organizado (dia/fornecedor/filial)
+                </>
+              )}
             </button>
           </>
         )}
@@ -852,13 +901,23 @@ export default function ListaNotas() {
             setVerDescartadas((v) => !v)
             setPagina(1)
           }}
-          className={`${verDescartadas ? 'ml-auto ' : ''}rounded-full px-3 py-2 text-xs font-medium transition-colors ${
+          className={`${verDescartadas ? 'ml-auto ' : ''}inline-flex items-center gap-1.5 rounded-full px-3 py-2 text-xs font-medium transition-colors ${
             verDescartadas
               ? 'bg-amber-100 text-amber-800 hover:bg-amber-200'
-              : 'text-gray-500 hover:bg-gray-200 hover:text-gray-700'
+              : 'text-[var(--texto-2)] hover:bg-[var(--fundo-sutil-3)] hover:text-[var(--texto-medio)]'
           }`}
         >
-          {verDescartadas ? '← Voltar às notas' : '🚫 Ver descartadas'}
+          {verDescartadas ? (
+            <>
+              <ArrowLeft size={14} />
+              Voltar às notas
+            </>
+          ) : (
+            <>
+              <Prohibit size={14} />
+              Ver descartadas
+            </>
+          )}
         </button>
       </div>
 
@@ -868,7 +927,7 @@ export default function ListaNotas() {
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {/* Tipo de nota (categoria: aluguel, estoque, manutenção...) */}
             <div>
-              <p className="mb-1.5 text-xs font-medium text-gray-500">Tipo de nota (categoria)</p>
+              <p className="mb-1.5 text-xs font-medium text-[var(--texto-2)]">Tipo de nota (categoria)</p>
               <SelectBonito
                 valor={categoria}
                 aoMudar={(v) => setFiltro('notasCategoria', v)}
@@ -886,7 +945,7 @@ export default function ListaNotas() {
             {/* Período por data de EMISSÃO — espelha os campos de cima, aqui
                 dentro do painel pra ficar tudo junto */}
             <div>
-              <p className="mb-1.5 text-xs font-medium text-gray-500">Emissão (data da nota)</p>
+              <p className="mb-1.5 text-xs font-medium text-[var(--texto-2)]">Emissão (data da nota)</p>
               <div className="flex items-center gap-2">
                 <input
                   type="date"
@@ -895,7 +954,7 @@ export default function ListaNotas() {
                   className="campo h-10 flex-1"
                   aria-label="Emissão de"
                 />
-                <span className="text-xs text-gray-400">até</span>
+                <span className="text-xs text-[var(--texto-3)]">até</span>
                 <input
                   type="date"
                   value={dataAte}
@@ -908,7 +967,7 @@ export default function ListaNotas() {
 
             {/* Data de CRIAÇÃO (entrada no sistema) */}
             <div>
-              <p className="mb-1.5 text-xs font-medium text-gray-500">Entrou no sistema (criação)</p>
+              <p className="mb-1.5 text-xs font-medium text-[var(--texto-2)]">Entrou no sistema (criação)</p>
               <div className="flex items-center gap-2">
                 <input
                   type="date"
@@ -917,7 +976,7 @@ export default function ListaNotas() {
                   className="campo h-10 flex-1"
                   aria-label="Criada de"
                 />
-                <span className="text-xs text-gray-400">até</span>
+                <span className="text-xs text-[var(--texto-3)]">até</span>
                 <input
                   type="date"
                   value={criadaAte}
@@ -930,7 +989,7 @@ export default function ListaNotas() {
 
             {/* Faixa de valor (líquido) */}
             <div>
-              <p className="mb-1.5 text-xs font-medium text-gray-500">Valor (R$)</p>
+              <p className="mb-1.5 text-xs font-medium text-[var(--texto-2)]">Valor (R$)</p>
               <div className="flex items-center gap-2">
                 <input
                   type="text"
@@ -941,7 +1000,7 @@ export default function ListaNotas() {
                   className="campo h-10 flex-1"
                   aria-label="Valor mínimo"
                 />
-                <span className="text-xs text-gray-400">a</span>
+                <span className="text-xs text-[var(--texto-3)]">a</span>
                 <input
                   type="text"
                   inputMode="decimal"
@@ -956,7 +1015,7 @@ export default function ListaNotas() {
 
             {/* Placa específica */}
             <div>
-              <p className="mb-1.5 text-xs font-medium text-gray-500">Placa</p>
+              <p className="mb-1.5 text-xs font-medium text-[var(--texto-2)]">Placa</p>
               <input
                 type="text"
                 value={placaFiltro}
@@ -970,27 +1029,58 @@ export default function ListaNotas() {
 
           {/* Marcadores (sim/não) */}
           <div>
-            <p className="mb-2 text-xs font-medium text-gray-500">Marcadores</p>
+            <p className="mb-2 text-xs font-medium text-[var(--texto-2)]">Marcadores</p>
             <div className="flex flex-wrap gap-2">
               {[
-                { on: semPlaca, campo: 'notasSemPlaca' as const, label: '⚠ Sem placa' },
-                { on: comRessalva, campo: 'notasComRessalva' as const, label: '📝 Com ressalva' },
-                { on: recorrente, campo: 'notasRecorrente' as const, label: '🔁 Recorrente' },
-                { on: comRetencao, campo: 'notasComRetencao' as const, label: '💸 Com retenção' },
-                { on: rotaEstoque, campo: 'notasRotaEstoque' as const, label: '📦 Fila do estoque' },
-                { on: pedeCodigo, campo: 'notasPedeCodigo' as const, label: '🔢 Pede código' },
-                { on: despesasGerais, campo: 'notasDespesasGerais' as const, label: '🧾 Despesas gerais' },
+                { on: semPlaca, campo: 'notasSemPlaca' as const, label: 'Sem placa', Icone: Warning },
+                {
+                  on: comRessalva,
+                  campo: 'notasComRessalva' as const,
+                  label: 'Com ressalva',
+                  Icone: NotePencil,
+                },
+                {
+                  on: recorrente,
+                  campo: 'notasRecorrente' as const,
+                  label: 'Recorrente',
+                  Icone: ArrowsClockwise,
+                },
+                {
+                  on: comRetencao,
+                  campo: 'notasComRetencao' as const,
+                  label: 'Com retenção',
+                  Icone: CurrencyDollar,
+                },
+                {
+                  on: rotaEstoque,
+                  campo: 'notasRotaEstoque' as const,
+                  label: 'Fila do estoque',
+                  Icone: Package,
+                },
+                {
+                  on: pedeCodigo,
+                  campo: 'notasPedeCodigo' as const,
+                  label: 'Pede código',
+                  Icone: ListNumbers,
+                },
+                {
+                  on: despesasGerais,
+                  campo: 'notasDespesasGerais' as const,
+                  label: 'Despesas gerais',
+                  Icone: Receipt,
+                },
               ].map((m) => (
                 <button
                   key={m.campo}
                   type="button"
                   onClick={() => setFiltro(m.campo, !m.on)}
-                  className={`rounded-full border px-3.5 py-1.5 text-sm font-medium transition-colors ${
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-sm font-medium transition-colors ${
                     m.on
                       ? 'border-blue-300 bg-blue-50 text-blue-700 hover:bg-blue-100'
-                      : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-100'
+                      : 'border-[var(--separador)] bg-[var(--fundo-elevado)] text-[var(--texto-medio)] hover:bg-[var(--fundo-sutil-2)]'
                   }`}
                 >
+                  <m.Icone size={15} />
                   {m.label}
                 </button>
               ))}
@@ -998,13 +1088,14 @@ export default function ListaNotas() {
           </div>
 
           {temFiltro && (
-            <div className="flex justify-end border-t border-gray-100 pt-4">
+            <div className="flex justify-end border-t border-[var(--separador)] pt-4">
               <button
                 type="button"
                 onClick={limparFiltros}
-                className="rounded-full px-3 py-2 text-xs font-medium text-gray-500 transition-colors hover:bg-gray-200 hover:text-gray-700"
+                className="inline-flex items-center gap-1 rounded-full px-3 py-2 text-xs font-medium text-[var(--texto-2)] transition-colors hover:bg-[var(--fundo-sutil-3)] hover:text-[var(--texto-medio)]"
               >
-                ✕ Limpar todos os filtros
+                <X size={13} />
+                Limpar todos os filtros
               </button>
             </div>
           )}
@@ -1026,7 +1117,7 @@ export default function ListaNotas() {
                   setSelecionadas(new Set())
                   setConfirmandoExclusao(false)
                 }}
-                className="rounded-full px-4 py-2 text-sm font-medium text-gray-600 transition-colors hover:bg-white"
+                className="rounded-full px-4 py-2 text-sm font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-elevado)]"
               >
                 Limpar
               </button>
@@ -1035,26 +1126,35 @@ export default function ListaNotas() {
                 onClick={gerarDanfesLote}
                 disabled={gerandoDanfes}
                 title="Gera e baixa o DANFE de cada nota selecionada (só NF-e)"
-                className="rounded-full border border-blue-200 bg-white px-5 py-2 text-sm font-semibold text-blue-700 transition-colors hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-40"
+                className="inline-flex items-center gap-1.5 rounded-full border border-blue-200 bg-[var(--fundo-elevado)] px-5 py-2 text-sm font-semibold text-blue-700 transition-colors hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-40"
               >
-                {gerandoDanfes ? 'Gerando…' : '📄 Gerar DANFEs'}
+                {gerandoDanfes ? (
+                  'Gerando…'
+                ) : (
+                  <>
+                    <FilePdf size={16} />
+                    Gerar DANFEs
+                  </>
+                )}
               </button>
               <button
                 type="button"
                 onClick={() => setConfirmandoExclusao(true)}
                 disabled={excluindo}
-                className="rounded-full border border-red-200 bg-white px-5 py-2 text-sm font-semibold text-red-700 transition-colors hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-40"
+                className="inline-flex items-center gap-1.5 rounded-full border border-red-200 bg-[var(--fundo-elevado)] px-5 py-2 text-sm font-semibold text-red-700 transition-colors hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-40"
               >
-                🗑 Excluir
+                <Trash size={16} />
+                Excluir
               </button>
               <button
                 type="button"
                 onClick={() => setNotasGuia(notasSelecionadas)}
                 disabled={!podeGerarGuia}
                 title={motivoGuia ?? ''}
-                className="rounded-full border border-blue-200 bg-white px-5 py-2 text-sm font-semibold text-blue-700 transition-colors hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-40"
+                className="inline-flex items-center gap-1.5 rounded-full border border-blue-200 bg-[var(--fundo-elevado)] px-5 py-2 text-sm font-semibold text-blue-700 transition-colors hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-40"
               >
-                🧾 Gerar guia de pagamento
+                <Receipt size={16} />
+                Gerar guia de pagamento
               </button>
               {selecaoEnviavel && (
                 <SelectBonito
@@ -1075,9 +1175,16 @@ export default function ListaNotas() {
                   onClick={adicionarSelecionadasAoLink}
                   disabled={adicionarLinkMut.isPending}
                   title="Coloca as notas na página fixa do aprovador, sem enviar mensagem"
-                  className="rounded-full border border-blue-200 bg-white px-5 py-2 text-sm font-semibold text-blue-700 transition-colors hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-40"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-blue-200 bg-[var(--fundo-elevado)] px-5 py-2 text-sm font-semibold text-blue-700 transition-colors hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-40"
                 >
-                  {adicionarLinkMut.isPending ? 'Adicionando…' : '🔗 Adicionar ao link'}
+                  {adicionarLinkMut.isPending ? (
+                    'Adicionando…'
+                  ) : (
+                    <>
+                      <LinkSimple size={16} />
+                      Adicionar ao link
+                    </>
+                  )}
                 </button>
               )}
               <button
@@ -1085,9 +1192,10 @@ export default function ListaNotas() {
                 onClick={() => setConfirmandoEnvio(true)}
                 disabled={enviarLoteMut.isPending || !selecaoEnviavel}
                 title={selecaoEnviavel ? '' : 'Só notas ainda não autorizadas vão pro gestor'}
-                className="btn-primary px-5 disabled:cursor-not-allowed"
+                className="btn-primary inline-flex items-center gap-1.5 px-5 disabled:cursor-not-allowed"
               >
-                📤 Enviar ao gestor
+                <PaperPlaneTilt size={16} />
+                Enviar ao gestor
               </button>
             </div>
           </div>
@@ -1105,7 +1213,7 @@ export default function ListaNotas() {
                   type="button"
                   onClick={() => setConfirmandoExclusao(false)}
                   disabled={excluindo}
-                  className="rounded-full px-4 py-2 text-sm font-medium text-gray-600 transition-colors hover:bg-white"
+                  className="rounded-full px-4 py-2 text-sm font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-elevado)]"
                 >
                   Cancelar
                 </button>
@@ -1138,8 +1246,11 @@ export default function ListaNotas() {
                 onChange={(e) => setPedirEstoque(e.target.checked)}
                 className="h-4 w-4 accent-blue-600"
               />
-              📦 Pedir códigos de estoque na aprovação (o gestor digita o código de cada
-              item; o PDF sai com a página dos códigos)
+              <Package size={14} className="shrink-0" />
+              <span>
+                Pedir códigos de estoque na aprovação (o gestor digita o código de cada item; o
+                PDF sai com a página dos códigos)
+              </span>
             </label>
           )}
         </div>
@@ -1156,7 +1267,7 @@ export default function ListaNotas() {
         <div className="overflow-x-auto">
           <table className="w-full min-w-max text-left text-sm">
             <thead>
-              <tr className="text-xs font-medium uppercase tracking-wide text-gray-500">
+              <tr className="text-xs font-medium uppercase tracking-wide text-[var(--texto-2)]">
                 <th className="px-4 py-3.5">
                   <input
                     type="checkbox"
@@ -1184,9 +1295,9 @@ export default function ListaNotas() {
               {isLoading ? (
                 <LinhasSkeleton />
               ) : notas.length === 0 ? (
-                <tr className="border-t border-gray-100">
+                <tr className="border-t border-[var(--separador)]">
                   <td colSpan={NUM_COLUNAS} className="px-4 py-14 text-center">
-                    <p className="text-sm text-gray-500">
+                    <p className="text-sm text-[var(--texto-2)]">
                       {temFiltro
                         ? 'Nenhuma nota encontrada com esses filtros.'
                         : 'Nenhuma nota por aqui ainda — clique em '}
@@ -1229,7 +1340,7 @@ export default function ListaNotas() {
               setPorPagina(v)
               setPagina(1)
             }}
-            className="border-t border-gray-100 px-4 py-3"
+            className="border-t border-[var(--separador)] px-4 py-3"
           />
         )}
       </div>

@@ -12,6 +12,7 @@ import {
   type NotaFichaVeiculo,
   type ItemVeiculo,
 } from '../lib/custo';
+import { dataDaCompra } from '../lib/custo-consulta';
 
 type Bindings = { DB: D1Database };
 const veiculosRouter = new Hono<{ Bindings: Bindings }>();
@@ -237,7 +238,8 @@ veiculosRouter.get('/:id/ficha', async (c) => {
     numero: n.numero,
     emitente_nome: n.emitente_nome,
     valor: n.valor ?? 0,
-    data: n.criada_em,
+    // Ficha do veículo também pelo período de EMISSÃO (ver dataDaCompra).
+    data: dataDaCompra(n.data_emissao, n.criada_em),
     data_emissao: n.data_emissao,
     placas: lerPlacas(n.placas, n.placa),
   }));

@@ -2,6 +2,14 @@
 // - Gestores de MANUTENÇÃO (Norte/Sul): editam nome, WhatsApp e UFs (chips).
 // - Outros APROVADORES (avulsos): nome + WhatsApp, criados/removidos aqui.
 // Os avisos de UF duplicada / sem gestor olham só os de manutenção, ao vivo.
+import {
+  ArrowsClockwise,
+  CircleHalf,
+  LinkSimple,
+  Moon,
+  Sun,
+  X,
+} from '@phosphor-icons/react'
 import { Fragment, useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import {
@@ -27,7 +35,7 @@ import {
 } from '../lib/api'
 import { useConfiguracoes, useSalvarConfiguracoes } from '../hooks/queries'
 import { useTitulo } from '../lib/titulo'
-import { usePreferencias, type LarguraLayout } from '../stores/preferencias'
+import { usePreferencias, type LarguraLayout, type Tema } from '../stores/preferencias'
 import { useSessao } from '../stores/sessao'
 import { podeGerenciarUsuarios } from '../lib/permissoes'
 import SecaoUsuarios from '../components/SecaoUsuarios'
@@ -108,7 +116,7 @@ function SecaoRecolhivel({
       id={`cfg-${id}`}
       variante="nu"
       titulo={
-        <span className="text-sm font-semibold uppercase tracking-wide text-gray-500">
+        <span className="text-sm font-semibold uppercase tracking-wide text-[var(--texto-2)]">
           {titulo}
         </span>
       }
@@ -180,7 +188,7 @@ function AjustesGerais() {
       <div className="card p-6">
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
-            <label className="mb-1.5 block text-sm font-medium text-gray-700">
+            <label className="mb-1.5 block text-sm font-medium text-[var(--texto-medio)]">
               Prefixo do número
             </label>
             <input
@@ -188,14 +196,14 @@ function AjustesGerais() {
               value={prefixo}
               onChange={(e) => setPrefixo(e.target.value.toUpperCase().slice(0, 8))}
               placeholder="GP"
-              className={`${inputClasses} border-gray-200 focus:border-blue-400`}
+              className={`${inputClasses} border-[var(--separador)] focus:border-blue-400`}
             />
-            <p className="mt-1.5 text-xs text-gray-500">
+            <p className="mt-1.5 text-xs text-[var(--texto-2)]">
               Ex.: <strong>{(prefixo || 'GP')}-{new Date().getFullYear()}-0001</strong>
             </p>
           </div>
           <div>
-            <label className="mb-1.5 block text-sm font-medium text-gray-700">
+            <label className="mb-1.5 block text-sm font-medium text-[var(--texto-medio)]">
               Vencimento sugerido (dias)
             </label>
             <input
@@ -206,9 +214,9 @@ function AjustesGerais() {
               value={vencDias}
               onChange={(e) => setVencDias(e.target.value)}
               placeholder="7"
-              className={`${inputClasses} border-gray-200 focus:border-blue-400`}
+              className={`${inputClasses} border-[var(--separador)] focus:border-blue-400`}
             />
-            <p className="mt-1.5 text-xs text-gray-500">
+            <p className="mt-1.5 text-xs text-[var(--texto-2)]">
               No modal da guia, o vencimento vem preenchido com hoje + esses dias.
             </p>
           </div>
@@ -224,7 +232,7 @@ function AjustesGerais() {
       {/* Avisos (sino) */}
       <SecaoRecolhivel id="avisos" titulo="Avisos (sino)">
       <div className="card p-6">
-        <p className="text-sm text-gray-500">
+        <p className="text-sm text-[var(--texto-2)]">
           Escolha quais avisos o sistema mostra no sininho. Desligar um tipo não apaga os
           que já existem.
         </p>
@@ -232,7 +240,7 @@ function AjustesGerais() {
           {AVISOS_INFO.map((a) => (
             <label
               key={a.tipo}
-              className="flex cursor-pointer items-start gap-3 rounded-2xl bg-gray-50 p-4"
+              className="flex cursor-pointer items-start gap-3 rounded-2xl bg-[var(--fundo-sutil)] p-4"
             >
               <input
                 type="checkbox"
@@ -241,8 +249,8 @@ function AjustesGerais() {
                 className="mt-0.5 h-5 w-5 shrink-0 rounded accent-blue-600"
               />
               <span className="text-sm">
-                <span className="font-medium text-gray-800">{a.label}</span>
-                <span className="mt-0.5 block text-xs text-gray-500">{a.ajuda}</span>
+                <span className="font-medium text-[var(--texto)]">{a.label}</span>
+                <span className="mt-0.5 block text-xs text-[var(--texto-2)]">{a.ajuda}</span>
               </span>
             </label>
           ))}
@@ -312,7 +320,7 @@ function SecaoCategorias() {
   return (
     <SecaoRecolhivel id="categorias" titulo="Categorias de nota">
       <div className="card p-6">
-        <p className="text-sm text-gray-500">
+        <p className="text-sm text-[var(--texto-2)]">
           Usadas pra classificar as notas (na Nova nota e como categoria padrão do
           fornecedor). Excluir só é possível quando nenhuma nota ou fornecedor usa a
           categoria.
@@ -328,7 +336,7 @@ function SecaoCategorias() {
             {categorias.map((cat) => (
               <span
                 key={cat.id}
-                className="inline-flex items-center gap-1.5 rounded-full bg-gray-100 py-1 pl-3 pr-1.5 text-sm text-gray-700"
+                className="inline-flex items-center gap-1.5 rounded-full bg-[var(--fundo-sutil-2)] py-1 pl-3 pr-1.5 text-sm text-[var(--texto-medio)]"
               >
                 {cat.nome}
                 <button
@@ -336,14 +344,14 @@ function SecaoCategorias() {
                   onClick={() => remover(cat)}
                   disabled={emAcao}
                   title={`Excluir a categoria "${cat.nome}"`}
-                  className="flex h-6 w-6 items-center justify-center rounded-full text-gray-400 transition-colors hover:bg-red-100 hover:text-red-600 disabled:opacity-50"
+                  className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--texto-3)] transition-colors hover:bg-red-100 hover:text-red-600 disabled:opacity-50"
                 >
-                  ✕
+                  <X className="inline align-[-0.15em]" /> 
                 </button>
               </span>
             ))}
             {categorias.length === 0 && (
-              <p className="text-sm text-gray-500">Nenhuma categoria cadastrada.</p>
+              <p className="text-sm text-[var(--texto-2)]">Nenhuma categoria cadastrada.</p>
             )}
           </div>
         )}
@@ -432,7 +440,7 @@ function SecaoDelegacoes({ gestores }: { gestores: Gestor[] }) {
   return (
     <SecaoRecolhivel id="delegacoes" titulo="Delegação temporária">
       <div className="card p-6">
-        <p className="text-sm text-gray-500">
+        <p className="text-sm text-[var(--texto-2)]">
           Quando um gestor estiver de férias/licença, as notas que iriam pra ele
           são enviadas ao suplente durante o período — o link, o PIN e a fila
           passam a ser do suplente. Fica tudo registrado.
@@ -444,19 +452,19 @@ function SecaoDelegacoes({ gestores }: { gestores: Gestor[] }) {
             <div className="skeleton h-12 w-2/3" />
           </div>
         ) : delegacoes.length === 0 ? (
-          <p className="mt-4 text-sm text-gray-500">Nenhuma delegação cadastrada.</p>
+          <p className="mt-4 text-sm text-[var(--texto-2)]">Nenhuma delegação cadastrada.</p>
         ) : (
           <ul className="mt-4 space-y-2">
             {delegacoes.map((d) => (
               <li
                 key={d.id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-gray-50 px-4 py-3"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[var(--fundo-sutil)] px-4 py-3"
               >
-                <div className="text-sm text-gray-700">
-                  <span className="font-medium text-gray-900">{d.gestor_nome ?? '—'}</span>
+                <div className="text-sm text-[var(--texto-medio)]">
+                  <span className="font-medium text-[var(--texto)]">{d.gestor_nome ?? '—'}</span>
                   {' → '}
-                  <span className="font-medium text-gray-900">{d.suplente_nome ?? '—'}</span>
-                  <span className="ml-2 text-gray-500">
+                  <span className="font-medium text-[var(--texto)]">{d.suplente_nome ?? '—'}</span>
+                  <span className="ml-2 text-[var(--texto-2)]">
                     {fmtData(d.inicio)} a {fmtData(d.fim)}
                   </span>
                   {d.vigente && (
@@ -480,7 +488,7 @@ function SecaoDelegacoes({ gestores }: { gestores: Gestor[] }) {
 
         <form onSubmit={adicionar} className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
-            <label className="mb-1.5 block text-sm font-medium text-gray-700">Gestor ausente</label>
+            <label className="mb-1.5 block text-sm font-medium text-[var(--texto-medio)]">Gestor ausente</label>
             <SelectBonito
               rotulo="Gestor ausente"
               valor={gestorId}
@@ -493,7 +501,7 @@ function SecaoDelegacoes({ gestores }: { gestores: Gestor[] }) {
             />
           </div>
           <div>
-            <label className="mb-1.5 block text-sm font-medium text-gray-700">Suplente (cobre)</label>
+            <label className="mb-1.5 block text-sm font-medium text-[var(--texto-medio)]">Suplente (cobre)</label>
             <SelectBonito
               rotulo="Suplente (cobre)"
               valor={suplenteId}
@@ -508,21 +516,21 @@ function SecaoDelegacoes({ gestores }: { gestores: Gestor[] }) {
             />
           </div>
           <div>
-            <label className="mb-1.5 block text-sm font-medium text-gray-700">Início</label>
+            <label className="mb-1.5 block text-sm font-medium text-[var(--texto-medio)]">Início</label>
             <input
               type="date"
               value={inicio}
               onChange={(e) => setInicio(e.target.value)}
-              className={`${inputClasses} border-gray-200 focus:border-blue-400`}
+              className={`${inputClasses} border-[var(--separador)] focus:border-blue-400`}
             />
           </div>
           <div>
-            <label className="mb-1.5 block text-sm font-medium text-gray-700">Fim</label>
+            <label className="mb-1.5 block text-sm font-medium text-[var(--texto-medio)]">Fim</label>
             <input
               type="date"
               value={fim}
               onChange={(e) => setFim(e.target.value)}
-              className={`${inputClasses} border-gray-200 focus:border-blue-400`}
+              className={`${inputClasses} border-[var(--separador)] focus:border-blue-400`}
             />
           </div>
           <div className="sm:col-span-2 flex justify-end">
@@ -543,23 +551,64 @@ const OPCOES_LARGURA: { valor: LarguraLayout; label: string; hint: string }[] = 
   { valor: 'cheia', label: 'Tela cheia', hint: 'Usa toda a largura da tela' },
 ]
 
+const OPCOES_TEMA: { valor: Tema; label: string; hint: string; Icone: typeof Sun }[] = [
+  { valor: 'claro', label: 'Claro', hint: 'Sempre claro', Icone: Sun },
+  { valor: 'escuro', label: 'Escuro', hint: 'Sempre escuro', Icone: Moon },
+  {
+    valor: 'automatico',
+    label: 'Automático',
+    hint: 'Segue o aparelho: escurece de noite se o celular/computador escurece',
+    Icone: CircleHalf,
+  },
+]
+
 function PreferenciasNavegacao() {
   const lembrarHistorico = usePreferencias((s) => s.lembrarHistorico)
   const setLembrarHistorico = usePreferencias((s) => s.setLembrarHistorico)
   const larguraLayout = usePreferencias((s) => s.larguraLayout)
   const setLarguraLayout = usePreferencias((s) => s.setLarguraLayout)
+  const tema = usePreferencias((s) => s.tema)
+  const setTema = usePreferencias((s) => s.setTema)
 
   return (
     <SecaoRecolhivel id="aparencia" titulo="Aparência e navegação (neste navegador)">
     <div className="card p-6">
+      {/* Tema claro/escuro (DESIGN.md §7) */}
+      <div>
+        <p className="text-sm font-medium text-[var(--texto)]">Tema</p>
+        <p className="mt-0.5 text-sm text-[var(--texto-2)]">
+          Vale só neste navegador — não muda nada pros outros usuários nem pro
+          aprovador que abre o link no celular.
+        </p>
+        <div className="mt-3 inline-flex flex-wrap gap-1 rounded-full border border-[var(--separador)] bg-[var(--fundo-sutil)] p-1">
+          {OPCOES_TEMA.map((o) => (
+            <button
+              key={o.valor}
+              type="button"
+              onClick={() => setTema(o.valor)}
+              title={o.hint}
+              aria-pressed={tema === o.valor}
+              className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
+                tema === o.valor
+                  ? 'bg-blue-600 text-white shadow-sm'
+                  : 'text-[var(--texto-medio)] hover:text-[var(--texto)]'
+              }`}
+            >
+              <o.Icone size={16} weight={tema === o.valor ? 'fill' : 'regular'} />
+              {o.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
       {/* Largura do conteúdo */}
-      <div className="mt-4">
-        <p className="text-sm font-medium text-gray-900">Largura do conteúdo</p>
-        <p className="mt-0.5 text-sm text-gray-500">
+      <div className="mt-5 border-t border-[var(--separador)] pt-5">
+        <p className="text-sm font-medium text-[var(--texto)]">Largura do conteúdo</p>
+        <p className="mt-0.5 text-sm text-[var(--texto-2)]">
           Quanto o app aproveita a tela. Em monitores largos, “Larga” ou “Tela cheia”
           fazem caber mais — inclusive os nomes completos dos fornecedores.
         </p>
-        <div className="mt-3 inline-flex flex-wrap gap-1 rounded-full border border-gray-200 bg-gray-50 p-1">
+        <div className="mt-3 inline-flex flex-wrap gap-1 rounded-full border border-[var(--separador)] bg-[var(--fundo-sutil)] p-1">
           {OPCOES_LARGURA.map((o) => (
             <button
               key={o.valor}
@@ -570,7 +619,7 @@ function PreferenciasNavegacao() {
               className={`rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
                 larguraLayout === o.valor
                   ? 'bg-blue-600 text-white shadow-sm'
-                  : 'text-gray-600 hover:text-gray-900'
+                  : 'text-[var(--texto-medio)] hover:text-[var(--texto)]'
               }`}
             >
               {o.label}
@@ -580,15 +629,15 @@ function PreferenciasNavegacao() {
       </div>
 
       {/* Lembrar histórico de tela */}
-      <label className="mt-5 flex cursor-pointer items-start gap-3 border-t border-gray-100 pt-5">
+      <label className="mt-5 flex cursor-pointer items-start gap-3 border-t border-[var(--separador)] pt-5">
         <input
           type="checkbox"
           checked={lembrarHistorico}
           onChange={(e) => setLembrarHistorico(e.target.checked)}
           className="mt-0.5 h-5 w-5 shrink-0 accent-blue-600"
         />
-        <span className="text-sm text-gray-700">
-          <span className="font-medium text-gray-900">Voltar para a última tela aberta</span>
+        <span className="text-sm text-[var(--texto-medio)]">
+          <span className="font-medium text-[var(--texto)]">Voltar para a última tela aberta</span>
           <br />
           Ao clicar em “Notas” ou “Fornecedores” no menu, volta pra onde você estava (a
           nota ou o fornecedor que estava aberto) em vez de sempre pra a lista.
@@ -637,7 +686,7 @@ function SecaoCusto() {
   return (
     <SecaoRecolhivel id="custo" titulo="Controle de custo (O Olho)">
       <div className="card p-6">
-        <p className="text-sm text-gray-600">
+        <p className="text-sm text-[var(--texto-medio)]">
           O Olho aprende o preço justo de cada item pelo seu histórico. Se você já
           tinha notas no sistema antes dessa novidade, reconstrua o histórico a
           partir dos arquivos originais (XML) pra ele já nascer enxergando o
@@ -650,7 +699,13 @@ function SecaoCusto() {
           disabled={rodando}
           className="btn-primary mt-4"
         >
-          {rodando ? 'Reprocessando…' : '🔄 Reconstruir histórico de custo'}
+          {rodando ? (
+            'Reprocessando…'
+          ) : (
+            <>
+              <ArrowsClockwise className="inline align-[-0.15em]" /> Reconstruir histórico de custo
+            </>
+          )}
         </button>
         {resultado && <p className="mt-3 text-sm text-green-700">{resultado}</p>}
       </div>
@@ -744,9 +799,9 @@ export default function Configuracoes() {
   function secaoPin(gestor: Gestor) {
     const emAcao = pinEmAcao === gestor.id
     return (
-      <div className="mt-5 rounded-2xl bg-gray-50 p-4">
+      <div className="mt-5 rounded-2xl bg-[var(--fundo-sutil)] p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="text-sm font-medium text-gray-700">
+          <p className="text-sm font-medium text-[var(--texto-medio)]">
             PIN de aprovação{' '}
             {gestor.tem_pin ? (
               <span className="text-xs font-normal text-green-600">· definido ✓</span>
@@ -765,7 +820,7 @@ export default function Configuracoes() {
             </button>
           )}
         </div>
-        <p className="mt-1 text-xs text-gray-500">
+        <p className="mt-1 text-xs text-[var(--texto-2)]">
           Sem PIN, o link abre direto. Com PIN, o gestor digita ele pra ver e autorizar
           as notas. Passe o PIN ao gestor por um canal seguro.
         </p>
@@ -778,7 +833,7 @@ export default function Configuracoes() {
               setPins((p) => ({ ...p, [gestor.id]: e.target.value.replace(/\D/g, '').slice(0, 6) }))
             }
             placeholder={gestor.tem_pin ? 'Novo PIN (4 a 6 dígitos)' : 'PIN (4 a 6 dígitos)'}
-            className={`${inputClasses} border-gray-200 focus:border-blue-400`}
+            className={`${inputClasses} border-[var(--separador)] focus:border-blue-400`}
           />
           <button
             type="button"
@@ -981,7 +1036,7 @@ export default function Configuracoes() {
         </div>
       )}
       {ufsSemGestor.length > 0 && (
-        <div className="rounded-2xl border border-gray-200 bg-gray-50 p-4 text-sm text-gray-600">
+        <div className="rounded-2xl border border-[var(--separador)] bg-[var(--fundo-sutil)] p-4 text-sm text-[var(--texto-medio)]">
           UFs sem gestor (seleção manual no upload):{' '}
           <strong>{ufsSemGestor.join(', ')}</strong>
         </div>
@@ -999,12 +1054,12 @@ export default function Configuracoes() {
     return (
       <div className={`card p-6 ${!gestor.ativo ? 'opacity-60' : ''}`}>
         <div className="flex flex-wrap items-center gap-2">
-          <h2 className="text-base font-semibold tracking-tight text-gray-900">{gestor.nome}</h2>
+          <h2 className="text-base font-semibold tracking-tight text-[var(--texto)]">{gestor.nome}</h2>
           <span className="rounded-full bg-blue-100 px-2.5 py-0.5 text-xs font-medium capitalize text-blue-700">
             Região {gestor.regiao}
           </span>
           {!gestor.ativo && (
-            <span className="rounded-full bg-gray-200 px-2.5 py-0.5 text-xs font-medium text-gray-600">
+            <span className="rounded-full bg-[var(--fundo-sutil-3)] px-2.5 py-0.5 text-xs font-medium text-[var(--texto-medio)]">
               inativo
             </span>
           )}
@@ -1012,13 +1067,13 @@ export default function Configuracoes() {
             type="button"
             onClick={() => alternarAtivo(gestor)}
             disabled={salvandoId !== null}
-            className="ml-auto text-xs font-medium text-gray-500 transition-colors hover:underline disabled:opacity-50"
+            className="ml-auto text-xs font-medium text-[var(--texto-2)] transition-colors hover:underline disabled:opacity-50"
           >
             {gestor.ativo ? 'Desativar' : 'Ativar'}
           </button>
         </div>
         {!gestor.ativo && (
-          <p className="mt-2 text-xs text-gray-500">
+          <p className="mt-2 text-xs text-[var(--texto-2)]">
             Inativo: não recebe sugestão automática nem aparece como destino. As notas e o
             histórico continuam.
           </p>
@@ -1026,7 +1081,7 @@ export default function Configuracoes() {
 
         <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
-            <label htmlFor={`nome-${gestor.id}`} className="mb-1.5 block text-sm font-medium text-gray-700">
+            <label htmlFor={`nome-${gestor.id}`} className="mb-1.5 block text-sm font-medium text-[var(--texto-medio)]">
               Nome
             </label>
             <input
@@ -1035,11 +1090,11 @@ export default function Configuracoes() {
               value={rascunho.nome}
               onChange={(e) => alterarRascunho(gestor.id, { nome: e.target.value })}
               placeholder="Nome do gestor"
-              className={`${inputClasses} border-gray-200 focus:border-blue-400`}
+              className={`${inputClasses} border-[var(--separador)] focus:border-blue-400`}
             />
           </div>
           <div>
-            <label htmlFor={`whatsapp-${gestor.id}`} className="mb-1.5 block text-sm font-medium text-gray-700">
+            <label htmlFor={`whatsapp-${gestor.id}`} className="mb-1.5 block text-sm font-medium text-[var(--texto-medio)]">
               WhatsApp
             </label>
             <input
@@ -1052,19 +1107,19 @@ export default function Configuracoes() {
               className={`${inputClasses} ${
                 whatsappInvalido
                   ? 'border-red-300 focus:border-red-400 focus:ring-red-100'
-                  : 'border-gray-200 focus:border-blue-400'
+                  : 'border-[var(--separador)] focus:border-blue-400'
               }`}
             />
-            <p className="mt-1.5 text-xs text-gray-500">
+            <p className="mt-1.5 text-xs text-[var(--texto-2)]">
               55 + DDD + número, só dígitos (ex.: 5549999990000)
             </p>
           </div>
         </div>
 
         <div className="mt-5">
-          <p className="mb-1.5 text-sm font-medium text-gray-700">
+          <p className="mb-1.5 text-sm font-medium text-[var(--texto-medio)]">
             UFs sob responsabilidade{' '}
-            <span className="font-normal text-gray-500">({rascunho.ufs.length} de 27)</span>
+            <span className="font-normal text-[var(--texto-2)]">({rascunho.ufs.length} de 27)</span>
           </p>
           <div className="grid grid-cols-6 gap-2 sm:grid-cols-9">
             {TODAS_UFS.map((uf) => {
@@ -1079,7 +1134,7 @@ export default function Configuracoes() {
                   className={`rounded-full border py-2 text-xs font-medium transition-colors ${
                     selecionada
                       ? 'border-blue-600 bg-blue-600 text-white'
-                      : 'border-gray-200 bg-white text-gray-600 hover:border-blue-300 hover:text-blue-700'
+                      : 'border-[var(--separador)] bg-[var(--fundo-elevado)] text-[var(--texto-medio)] hover:border-blue-300 hover:text-blue-700'
                   }`}
                 >
                   {uf}
@@ -1117,12 +1172,12 @@ export default function Configuracoes() {
     return (
       <div key={gestor.id} className={`card p-6 ${!gestor.ativo ? 'opacity-60' : ''}`}>
         <div className="mb-4 flex flex-wrap items-center gap-2">
-          <h3 className="text-base font-semibold tracking-tight text-gray-900">{gestor.nome}</h3>
-          <span className="rounded-full bg-gray-100 px-2.5 py-0.5 text-xs font-medium text-gray-600">
+          <h3 className="text-base font-semibold tracking-tight text-[var(--texto)]">{gestor.nome}</h3>
+          <span className="rounded-full bg-[var(--fundo-sutil-2)] px-2.5 py-0.5 text-xs font-medium text-[var(--texto-medio)]">
             aprovador
           </span>
           {!gestor.ativo && (
-            <span className="rounded-full bg-gray-200 px-2.5 py-0.5 text-xs font-medium text-gray-600">
+            <span className="rounded-full bg-[var(--fundo-sutil-3)] px-2.5 py-0.5 text-xs font-medium text-[var(--texto-medio)]">
               inativo
             </span>
           )}
@@ -1130,24 +1185,24 @@ export default function Configuracoes() {
             type="button"
             onClick={() => alternarAtivo(gestor)}
             disabled={salvandoId !== null}
-            className="ml-auto text-xs font-medium text-gray-500 transition-colors hover:underline disabled:opacity-50"
+            className="ml-auto text-xs font-medium text-[var(--texto-2)] transition-colors hover:underline disabled:opacity-50"
           >
             {gestor.ativo ? 'Desativar' : 'Ativar'}
           </button>
         </div>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
-            <label className="mb-1.5 block text-sm font-medium text-gray-700">Nome</label>
+            <label className="mb-1.5 block text-sm font-medium text-[var(--texto-medio)]">Nome</label>
             <input
               type="text"
               value={rascunho.nome}
               onChange={(e) => alterarRascunho(gestor.id, { nome: e.target.value })}
               placeholder="Nome do aprovador"
-              className={`${inputClasses} border-gray-200 focus:border-blue-400`}
+              className={`${inputClasses} border-[var(--separador)] focus:border-blue-400`}
             />
           </div>
           <div>
-            <label className="mb-1.5 block text-sm font-medium text-gray-700">WhatsApp</label>
+            <label className="mb-1.5 block text-sm font-medium text-[var(--texto-medio)]">WhatsApp</label>
             <input
               type="text"
               inputMode="numeric"
@@ -1157,7 +1212,7 @@ export default function Configuracoes() {
               className={`${inputClasses} ${
                 whatsappInvalido
                   ? 'border-red-300 focus:border-red-400 focus:ring-red-100'
-                  : 'border-gray-200 focus:border-blue-400'
+                  : 'border-[var(--separador)] focus:border-blue-400'
               }`}
             />
           </div>
@@ -1166,19 +1221,25 @@ export default function Configuracoes() {
         {secaoPin(gestor)}
 
         {gestor.ativo && (
-          <div className="mt-3 rounded-2xl bg-gray-50 p-4">
+          <div className="mt-3 rounded-2xl bg-[var(--fundo-sutil)] p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-sm font-medium text-gray-700">Página do aprovador</p>
+              <p className="text-sm font-medium text-[var(--texto-medio)]">Página do aprovador</p>
               <button
                 type="button"
                 onClick={() => copiarLinkPagina(gestor)}
                 disabled={copiandoLinkId !== null}
                 className="btn-secondary shrink-0 px-4 py-1.5 text-sm"
               >
-                {copiandoLinkId === gestor.id ? 'Copiando…' : '🔗 Copiar link da página'}
+                {copiandoLinkId === gestor.id ? (
+                  'Copiando…'
+                ) : (
+                  <>
+                    <LinkSimple className="inline align-[-0.15em]" /> Copiar link da página
+                  </>
+                )}
               </button>
             </div>
-            <p className="mt-1 text-xs text-gray-500">
+            <p className="mt-1 text-xs text-[var(--texto-2)]">
               Link fixo onde {gestor.nome} vê e autoriza as notas dele (o mesmo da opção
               "🔔 Só avisar"). Pode salvar nos favoritos do celular — não expira.
             </p>
@@ -1212,8 +1273,8 @@ export default function Configuracoes() {
   return (
     <div className="mx-auto max-w-2xl space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-gray-900">Configurações</h1>
-        <p className="mt-1 text-sm text-gray-500">
+        <h1 className="text-2xl font-semibold tracking-tight text-[var(--texto)]">Configurações</h1>
+        <p className="mt-1 text-sm text-[var(--texto-2)]">
           Destinatários que aprovam as notas: gestores de manutenção (por UF) e
           outros aprovadores.
         </p>
@@ -1249,12 +1310,12 @@ export default function Configuracoes() {
 
           {/* Outros aprovadores (avulsos) */}
           <SecaoRecolhivel id="outros-aprovadores" titulo="Outros aprovadores">
-          <p className="text-sm text-gray-500">
+          <p className="text-sm text-[var(--texto-2)]">
             Pessoas que aprovam notas fora do fluxo por UF (você liga um
             fornecedor a elas na tela Fornecedores).
           </p>
           {avulsos.length === 0 ? (
-            <div className="card p-6 text-center text-sm text-gray-500">
+            <div className="card p-6 text-center text-sm text-[var(--texto-2)]">
               Nenhum aprovador avulso ainda. Adicione um abaixo.
             </div>
           ) : (
@@ -1263,27 +1324,27 @@ export default function Configuracoes() {
 
           {/* Adicionar aprovador */}
           <form onSubmit={adicionarAvulso} className="card p-6">
-            <h3 className="text-sm font-semibold text-gray-900">Adicionar aprovador</h3>
+            <h3 className="text-sm font-semibold text-[var(--texto)]">Adicionar aprovador</h3>
             <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
-                <label className="mb-1.5 block text-sm font-medium text-gray-700">Nome</label>
+                <label className="mb-1.5 block text-sm font-medium text-[var(--texto-medio)]">Nome</label>
                 <input
                   type="text"
                   value={novoNome}
                   onChange={(e) => setNovoNome(e.target.value)}
                   placeholder="Ex.: João da Silva"
-                  className={`${inputClasses} border-gray-200 focus:border-blue-400`}
+                  className={`${inputClasses} border-[var(--separador)] focus:border-blue-400`}
                 />
               </div>
               <div>
-                <label className="mb-1.5 block text-sm font-medium text-gray-700">WhatsApp</label>
+                <label className="mb-1.5 block text-sm font-medium text-[var(--texto-medio)]">WhatsApp</label>
                 <input
                   type="text"
                   inputMode="numeric"
                   value={novoWhatsapp}
                   onChange={(e) => setNovoWhatsapp(e.target.value)}
                   placeholder="5549999990000"
-                  className={`${inputClasses} border-gray-200 focus:border-blue-400`}
+                  className={`${inputClasses} border-[var(--separador)] focus:border-blue-400`}
                 />
               </div>
             </div>

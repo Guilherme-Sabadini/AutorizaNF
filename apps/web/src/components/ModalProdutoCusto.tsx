@@ -4,6 +4,9 @@
 // As compras marcadas como "suspeito" aparecem esmaecidas — são preços tão
 // fora do padrão que quase sempre vêm de erro de quantidade na nota, então o
 // sistema não usa elas na comparação (mas mostra, pra você conferir).
+import {
+  X,
+} from '@phosphor-icons/react'
 import { useEffect } from 'react'
 import { Link } from 'react-router-dom'
 import type { CompraDoProduto, ProdutoDetalhe } from '../lib/api'
@@ -48,7 +51,7 @@ function FaixaAnalise({ analise, unidade }: { analise: Analise; unidade: string 
     ? 'border-amber-200 bg-amber-50 text-amber-800'
     : caiu
       ? 'border-green-200 bg-green-50 text-green-800'
-      : 'border-gray-200 bg-gray-50 text-gray-700'
+      : 'border-[var(--separador)] bg-[var(--fundo-sutil)] text-[var(--texto-medio)]'
 
   let frase: string
   if (analise.tendencia === 'estavel' || analise.classificacao === 'estavel') {
@@ -82,15 +85,23 @@ function LinhaCompra({ c, unidade }: { c: CompraDoProduto; unidade: string | nul
     <div
       title={c.suspeito ? explicacao : undefined}
       className={`grid grid-cols-2 gap-x-3 gap-y-1 rounded-2xl px-3 py-2.5 text-sm sm:grid-cols-[6.5rem_1fr_auto_auto_auto] sm:items-center ${
-        c.suspeito ? 'bg-gray-50 text-gray-400' : 'bg-gray-50/60 text-gray-700'
+        c.suspeito ? 'bg-[var(--fundo-sutil)] text-[var(--texto-3)]' : 'bg-[var(--fundo-sutil)]/60 text-[var(--texto-medio)]'
       }`}
     >
       <span className="whitespace-nowrap">{dataBr(c.data_emissao ?? c.data)}</span>
 
       <span className="col-span-2 min-w-0 truncate sm:col-span-1">
         {c.fornecedor || 'Fornecedor não identificado'}
+        {c.uf && (
+          <span
+            className="ml-2 whitespace-nowrap rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700"
+            title="UF de origem (de onde vem o produto)"
+          >
+            {c.uf}
+          </span>
+        )}
         {c.suspeito && (
-          <span className="ml-2 whitespace-nowrap rounded-full bg-gray-200 px-2 py-0.5 text-[11px] font-medium text-gray-500">
+          <span className="ml-2 whitespace-nowrap rounded-full bg-[var(--fundo-sutil-3)] px-2 py-0.5 text-[11px] font-medium text-[var(--texto-2)]">
             fora da conta
           </span>
         )}
@@ -113,7 +124,7 @@ function LinhaCompra({ c, unidade }: { c: CompraDoProduto; unidade: string | nul
 
       <span
         className={`whitespace-nowrap font-medium sm:text-right ${
-          c.suspeito ? 'text-gray-400' : 'text-gray-900'
+          c.suspeito ? 'text-[var(--texto-3)]' : 'text-[var(--texto)]'
         }`}
       >
         {reais(c.total)}
@@ -153,12 +164,12 @@ export default function ModalProdutoCusto({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Cabeçalho fixo */}
-        <div className="flex items-start justify-between gap-3 border-b border-gray-100 p-6 pb-4">
+        <div className="flex items-start justify-between gap-3 border-b border-[var(--separador)] p-6 pb-4">
           <div className="min-w-0">
-            <h2 className="truncate text-lg font-semibold tracking-tight text-gray-900">
+            <h2 className="truncate text-lg font-semibold tracking-tight text-[var(--texto)]">
               {data?.descricao || (isLoading ? 'Carregando…' : 'Produto')}
             </h2>
-            <p className="mt-0.5 text-xs text-gray-500">
+            <p className="mt-0.5 text-xs text-[var(--texto-2)]">
               {data?.unidade ? `Preço por ${data.unidade}` : 'Todas as compras deste produto'}
             </p>
           </div>
@@ -166,9 +177,9 @@ export default function ModalProdutoCusto({
             type="button"
             onClick={onFechar}
             aria-label="Fechar"
-            className="shrink-0 rounded-full px-3 py-1 text-lg leading-none text-gray-500 hover:bg-gray-100 hover:text-gray-800"
+            className="shrink-0 rounded-full px-3 py-1 text-lg leading-none text-[var(--texto-2)] hover:bg-[var(--fundo-sutil-2)] hover:text-[var(--texto)]"
           >
-            ✕
+            <X className="inline align-[-0.15em]" /> 
           </button>
         </div>
 
@@ -202,11 +213,11 @@ export default function ModalProdutoCusto({
 
               <div className="mt-5">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <h3 className="text-sm font-semibold text-gray-900">
+                  <h3 className="text-sm font-semibold text-[var(--texto)]">
                     Compras ({compras.length})
                   </h3>
                   {suspeitas > 0 && (
-                    <p className="text-xs text-gray-500">
+                    <p className="text-xs text-[var(--texto-2)]">
                       {suspeitas} compra(s) marcada(s) como <strong>fora da conta</strong> — preço
                       muito fora do padrão, provável erro de quantidade na nota.
                     </p>
@@ -220,7 +231,7 @@ export default function ModalProdutoCusto({
                     ))}
                   </div>
                 ) : (
-                  <p className="mt-2 rounded-2xl bg-gray-50 p-4 text-center text-sm text-gray-500">
+                  <p className="mt-2 rounded-2xl bg-[var(--fundo-sutil)] p-4 text-center text-sm text-[var(--texto-2)]">
                     Nenhuma compra registrada pra este produto ainda.
                   </p>
                 )}

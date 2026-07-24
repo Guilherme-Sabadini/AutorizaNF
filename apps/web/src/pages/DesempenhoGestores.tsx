@@ -24,7 +24,7 @@ function duracao(horas: number | null): string {
 // Cor do tempo de resposta (mesma linguagem do semáforo a pagar):
 // >48h vermelho, >24h âmbar, senão verde.
 function corTempo(horas: number | null): string {
-  if (horas === null) return 'text-gray-500'
+  if (horas === null) return 'text-[var(--texto-2)]'
   if (horas > 48) return 'text-red-600'
   if (horas > 24) return 'text-amber-600'
   return 'text-green-600'
@@ -45,8 +45,8 @@ const PERIODOS: { valor: PeriodoSla; label: string }[] = [
 function Tile({ rotulo, valor, cor }: { rotulo: string; valor: string; cor?: string }) {
   return (
     <div className="card p-5">
-      <p className="text-xs uppercase tracking-wide text-gray-500">{rotulo}</p>
-      <p className={`mt-1 text-2xl font-semibold tracking-tight ${cor ?? 'text-gray-900'}`}>
+      <p className="text-xs uppercase tracking-wide text-[var(--texto-2)]">{rotulo}</p>
+      <p className={`mt-1 text-2xl font-semibold tracking-tight ${cor ?? 'text-[var(--texto)]'}`}>
         {valor}
       </p>
     </div>
@@ -60,16 +60,16 @@ function CardGestor({ g }: { g: SlaGestor }) {
     ? 'border-red-200'
     : lento
       ? 'border-amber-200'
-      : 'border-gray-200/70'
+      : 'border-[var(--separador)]/70'
 
   return (
     <div className={`card border ${borda} p-5`}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <h3 className="text-base font-semibold text-gray-900">
+          <h3 className="text-base font-semibold text-[var(--texto)]">
             {g.gestor_nome ?? 'Gestor'}
           </h3>
-          <p className="text-xs text-gray-500">{rotuloTipo(g.gestor_tipo)}</p>
+          <p className="text-xs text-[var(--texto-2)]">{rotuloTipo(g.gestor_tipo)}</p>
         </div>
         <div className="flex flex-wrap gap-2">
           {temAtraso && (
@@ -89,26 +89,26 @@ function CardGestor({ g }: { g: SlaGestor }) {
       {g.total_decididas > 0 ? (
         <div className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-4">
           <div>
-            <p className="text-xs text-gray-500">Média</p>
+            <p className="text-xs text-[var(--texto-2)]">Média</p>
             <p className={`text-xl font-semibold tracking-tight ${corTempo(g.media_horas)}`}>
               {duracao(g.media_horas)}
             </p>
           </div>
           <div>
-            <p className="text-xs text-gray-500">Mediana</p>
-            <p className="text-xl font-semibold tracking-tight text-gray-800">
+            <p className="text-xs text-[var(--texto-2)]">Mediana</p>
+            <p className="text-xl font-semibold tracking-tight text-[var(--texto)]">
               {duracao(g.mediana_horas)}
             </p>
           </div>
           <div>
-            <p className="text-xs text-gray-500">Mais rápida / lenta</p>
-            <p className="text-sm font-medium text-gray-700">
+            <p className="text-xs text-[var(--texto-2)]">Mais rápida / lenta</p>
+            <p className="text-sm font-medium text-[var(--texto-medio)]">
               {duracao(g.min_horas)} · {duracao(g.max_horas)}
             </p>
           </div>
           <div>
-            <p className="text-xs text-gray-500">Respondidas</p>
-            <p className="text-sm font-medium text-gray-700">
+            <p className="text-xs text-[var(--texto-2)]">Respondidas</p>
+            <p className="text-sm font-medium text-[var(--texto-medio)]">
               {g.total_decididas}
               {g.acima_48h > 0 && (
                 <span className="ml-1 text-xs font-normal text-red-500">
@@ -119,26 +119,26 @@ function CardGestor({ g }: { g: SlaGestor }) {
           </div>
         </div>
       ) : (
-        <p className="mt-4 text-sm text-gray-500">
+        <p className="mt-4 text-sm text-[var(--texto-2)]">
           Sem respostas no período pra calcular a média.
         </p>
       )}
 
       {/* Aguardando agora */}
-      <div className="mt-4 border-t border-gray-100 pt-3 text-sm">
+      <div className="mt-4 border-t border-[var(--separador)] pt-3 text-sm">
         {g.pendentes > 0 ? (
-          <p className="text-gray-600">
-            <span className="font-medium text-gray-800">{g.pendentes}</span> aguardando
+          <p className="text-[var(--texto-medio)]">
+            <span className="font-medium text-[var(--texto)]">{g.pendentes}</span> aguardando
             resposta agora
             {g.espera_max_horas !== null && (
-              <span className="text-gray-500">
+              <span className="text-[var(--texto-2)]">
                 {' '}
                 · a mais antiga há {duracao(g.espera_max_horas)}
               </span>
             )}
           </p>
         ) : (
-          <p className="text-gray-500">Nada na fila deste gestor.</p>
+          <p className="text-[var(--texto-2)]">Nada na fila deste gestor.</p>
         )}
       </div>
     </div>
@@ -157,16 +157,16 @@ export default function DesempenhoGestores() {
     <div className="animate-fade-in space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-gray-900">
+          <h1 className="text-2xl font-semibold tracking-tight text-[var(--texto)]">
             Desempenho dos gestores
           </h1>
-          <p className="mt-1 text-sm text-gray-500">
+          <p className="mt-1 text-sm text-[var(--texto-2)]">
             Quanto tempo cada gestor leva pra responder, do envio do link até a
             decisão. Quem passa de 48h fica em destaque.
           </p>
         </div>
         {/* Filtro de período */}
-        <div className="inline-flex rounded-full bg-gray-100 p-1">
+        <div className="inline-flex rounded-full bg-[var(--fundo-sutil-2)] p-1">
           {PERIODOS.map((p) => (
             <button
               key={String(p.valor)}
@@ -174,8 +174,8 @@ export default function DesempenhoGestores() {
               onClick={() => setPeriodo(p.valor)}
               className={`rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
                 periodo === p.valor
-                  ? 'bg-white text-gray-900 shadow-sm'
-                  : 'text-gray-500 hover:text-gray-800'
+                  ? 'bg-[var(--fundo-elevado)] text-[var(--texto)] shadow-sm'
+                  : 'text-[var(--texto-2)] hover:text-[var(--texto)]'
               }`}
             >
               {p.label}
@@ -207,7 +207,7 @@ export default function DesempenhoGestores() {
             <Tile
               rotulo="Paradas há +48h"
               valor={String(geral.pendentes_atrasadas)}
-              cor={geral.pendentes_atrasadas > 0 ? 'text-red-600' : 'text-gray-900'}
+              cor={geral.pendentes_atrasadas > 0 ? 'text-red-600' : 'text-[var(--texto)]'}
             />
           </>
         )}
@@ -225,7 +225,7 @@ export default function DesempenhoGestores() {
         </div>
       ) : gestores.length === 0 ? (
         <div className="card p-10 text-center">
-          <p className="text-sm text-gray-500">
+          <p className="text-sm text-[var(--texto-2)]">
             Ainda não há histórico de respostas neste período. Os números
             aparecem conforme os gestores autorizam ou recusam notas — veja{' '}
             <Link to="/" className="font-medium text-blue-600 hover:underline">

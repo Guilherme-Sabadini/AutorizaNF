@@ -1,3 +1,6 @@
+import {
+  MagnifyingGlass,
+} from '@phosphor-icons/react'
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { listarNotas, listarFornecedoresPagina } from '../lib/api'
@@ -140,16 +143,16 @@ export default function BuscaGlobal({
         onClick={() => ir(item)}
         onMouseEnter={() => setSel(idx)}
         className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors ${
-          ativo ? 'bg-blue-50' : 'hover:bg-gray-50'
+          ativo ? 'bg-blue-50' : 'hover:bg-[var(--fundo-sutil)]'
         }`}
       >
         <span aria-hidden className="text-base">
           {ICONE[item.tipo]}
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm font-medium text-gray-900">{item.rotulo}</span>
+          <span className="block truncate text-sm font-medium text-[var(--texto)]">{item.rotulo}</span>
           {'detalhe' in item && item.detalhe && (
-            <span className="block truncate text-xs text-gray-500">{item.detalhe}</span>
+            <span className="block truncate text-xs text-[var(--texto-2)]">{item.detalhe}</span>
           )}
         </span>
       </button>
@@ -158,16 +161,16 @@ export default function BuscaGlobal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-gray-900/40 px-4 pt-[12vh] backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-[var(--acao-forte)]/40 px-4 pt-[12vh] backdrop-blur-sm"
       onClick={onFechar}
     >
       <div
-        className="w-full max-w-lg overflow-hidden rounded-3xl bg-white shadow-2xl"
+        className="w-full max-w-lg overflow-hidden rounded-3xl bg-[var(--fundo-elevado)] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center gap-2 border-b border-gray-100 px-4">
-          <span aria-hidden className="text-gray-400">
-            🔍
+        <div className="flex items-center gap-2 border-b border-[var(--separador)] px-4">
+          <span aria-hidden className="text-[var(--texto-3)]">
+            <MagnifyingGlass className="inline align-[-0.15em]" /> 
           </span>
           <input
             ref={inputRef}
@@ -175,15 +178,15 @@ export default function BuscaGlobal({
             onChange={(e) => setQ(e.target.value)}
             onKeyDown={aoTeclar}
             placeholder="Buscar áreas, notas (nº/emitente) ou fornecedores…"
-            className="w-full bg-transparent py-3.5 text-sm outline-none placeholder:text-gray-400"
+            className="w-full bg-transparent py-3.5 text-sm outline-none placeholder:text-[var(--texto-3)]"
           />
-          {carregando && <span className="text-xs text-gray-400">buscando…</span>}
+          {carregando && <span className="text-xs text-[var(--texto-3)]">buscando…</span>}
         </div>
 
         <div className="max-h-[60vh] overflow-y-auto p-2">
           {areasFiltradas.length > 0 && (
             <>
-              <p className="px-3 pb-1 pt-2 text-xs font-semibold uppercase tracking-wide text-gray-400">
+              <p className="px-3 pb-1 pt-2 text-xs font-semibold uppercase tracking-wide text-[var(--texto-3)]">
                 Ir para
               </p>
               {areasFiltradas.map((item) => (
@@ -194,7 +197,7 @@ export default function BuscaGlobal({
 
           {notas.length > 0 && (
             <>
-              <p className="px-3 pb-1 pt-3 text-xs font-semibold uppercase tracking-wide text-gray-400">
+              <p className="px-3 pb-1 pt-3 text-xs font-semibold uppercase tracking-wide text-[var(--texto-3)]">
                 Notas
               </p>
               {notas.map((item) => (
@@ -205,7 +208,7 @@ export default function BuscaGlobal({
 
           {fornecedores.length > 0 && (
             <>
-              <p className="px-3 pb-1 pt-3 text-xs font-semibold uppercase tracking-wide text-gray-400">
+              <p className="px-3 pb-1 pt-3 text-xs font-semibold uppercase tracking-wide text-[var(--texto-3)]">
                 Fornecedores
               </p>
               {fornecedores.map((item) => (
@@ -215,7 +218,7 @@ export default function BuscaGlobal({
           )}
 
           {itens.length === 0 && (
-            <p className="px-3 py-6 text-center text-sm text-gray-500">
+            <p className="px-3 py-6 text-center text-sm text-[var(--texto-2)]">
               {termo.length < 2
                 ? 'Digite pra buscar notas e fornecedores.'
                 : carregando
@@ -225,7 +228,7 @@ export default function BuscaGlobal({
           )}
         </div>
 
-        <div className="flex items-center justify-between border-t border-gray-100 px-4 py-2 text-xs text-gray-400">
+        <div className="flex items-center justify-between border-t border-[var(--separador)] px-4 py-2 text-xs text-[var(--texto-3)]">
           <span>↑↓ navegar · Enter abrir · Esc fechar</span>
           <span>⌘K / Ctrl+K</span>
         </div>

@@ -3,6 +3,13 @@
 // notas de estoque pendentes; em cada uma dá pra ver o documento, conferir o
 // código de estoque (quando pedido) e AUTORIZAR (aprovador final → vai pro
 // financeiro) ou RECUSAR (com motivo). Operador+ também acessa pra conferir.
+import {
+  CheckCircle,
+  FileText,
+  Package,
+  Paperclip,
+  Truck,
+} from '@phosphor-icons/react'
 import { useCallback, useEffect, useMemo, useState, type ChangeEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
@@ -60,23 +67,23 @@ export default function AreaEstoque() {
   }, [])
 
   return (
-    <div className="flex min-h-screen flex-col bg-gray-100 font-sans antialiased">
-      <header className="border-b border-gray-200 bg-white">
+    <div className="flex min-h-screen flex-col bg-[var(--fundo-sutil-2)] font-sans antialiased">
+      <header className="border-b border-[var(--separador)] bg-[var(--fundo-elevado)]">
         <div className="mx-auto flex max-w-2xl items-center justify-between px-4 py-3">
           <div className="flex items-center gap-2">
             <img src="/blue-logo.png" alt="Blue" className="h-7 w-auto object-contain" />
-            <span className="text-sm font-semibold tracking-tight text-gray-900">
+            <span className="text-sm font-semibold tracking-tight text-[var(--texto)]">
               Estoque · AutorizaNF
             </span>
           </div>
           <div className="flex items-center gap-3">
             {usuario?.nome && (
-              <span className="hidden text-xs text-gray-500 sm:inline">{usuario.nome}</span>
+              <span className="hidden text-xs text-[var(--texto-2)] sm:inline">{usuario.nome}</span>
             )}
             <button
               type="button"
               onClick={sair}
-              className="rounded-full px-3 py-1.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100"
+              className="rounded-full px-3 py-1.5 text-xs font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
             >
               Sair
             </button>
@@ -86,7 +93,7 @@ export default function AreaEstoque() {
 
       <main className="mx-auto w-full max-w-2xl flex-1 px-4 py-6">
         <div className="mb-4 flex items-center justify-between">
-          <h1 className="text-lg font-semibold tracking-tight text-gray-900">
+          <h1 className="text-lg font-semibold tracking-tight text-[var(--texto)]">
             Notas para conferência
           </h1>
           <button
@@ -95,21 +102,21 @@ export default function AreaEstoque() {
               setEstado('carregando')
               void carregar()
             }}
-            className="rounded-full px-3 py-1.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100"
+            className="rounded-full px-3 py-1.5 text-xs font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
           >
             Atualizar
           </button>
         </div>
 
         {estado === 'carregando' && (
-          <div className="card animate-fade-in p-8 text-center text-sm text-gray-500">
+          <div className="card animate-fade-in p-8 text-center text-sm text-[var(--texto-2)]">
             Carregando a fila…
           </div>
         )}
 
         {estado === 'erro' && (
           <div className="card animate-fade-in p-8 text-center">
-            <p className="text-sm text-gray-600">Não foi possível carregar a fila.</p>
+            <p className="text-sm text-[var(--texto-medio)]">Não foi possível carregar a fila.</p>
             <button
               type="button"
               onClick={() => {
@@ -126,9 +133,9 @@ export default function AreaEstoque() {
         {estado === 'ok' && fila.length === 0 && (
           <div className="card animate-fade-in p-8 text-center">
             <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-green-100 text-2xl">
-              ✅
+              <CheckCircle className="inline align-[-0.15em]" /> 
             </div>
-            <p className="mt-4 text-sm text-gray-600">
+            <p className="mt-4 text-sm text-[var(--texto-medio)]">
               Nenhuma nota pendente. Tudo conferido por aqui!
             </p>
           </div>
@@ -189,13 +196,13 @@ function CartaoNota({
         className="card animate-fade-in flex w-full items-center gap-3 p-3 text-left transition-transform active:scale-[0.99] sm:p-4"
       >
         <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-blue-50 text-xl">
-          {nota.pede_estoque ? '📦' : '📄'}
+          {nota.pede_estoque ? <Package /> : <FileText />}
         </div>
         <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-semibold text-gray-900">
+          <p className="truncate text-sm font-semibold text-[var(--texto)]">
             {nota.emitente_nome ?? '(emitente não identificado)'}
           </p>
-          <p className="mt-0.5 truncate text-xs text-gray-500">
+          <p className="mt-0.5 truncate text-xs text-[var(--texto-2)]">
             {TIPO_LABEL[nota.tipo]}
             {nota.numero ? ` · Nº ${nota.numero}` : ''}
             {qtdPecas > 1 ? ` · ${qtdPecas} peças` : ''}
@@ -206,13 +213,13 @@ function CartaoNota({
                 codigoOk ? 'bg-green-100 text-green-700' : 'bg-purple-100 text-purple-700'
               }`}
             >
-              {codigoOk ? '📦 código registrado' : '📦 código pendente'}
+              <Package className="inline align-[-0.15em]" /> {codigoOk ? 'código registrado' : 'código pendente'}
             </span>
           )}
         </div>
         <div className="shrink-0 text-right">
           {nota.valor !== null && (
-            <p className="text-sm font-semibold text-gray-900">{dinheiro(nota.valor)}</p>
+            <p className="text-sm font-semibold text-[var(--texto)]">{dinheiro(nota.valor)}</p>
           )}
           <p className="mt-0.5 text-xs text-blue-600">Abrir ›</p>
         </div>
@@ -262,9 +269,9 @@ function CartaoNota({
       <button
         type="button"
         onClick={() => setAberto(false)}
-        className="flex w-full items-center justify-between border-b border-gray-100 px-4 py-2 text-left sm:px-5"
+        className="flex w-full items-center justify-between border-b border-[var(--separador)] px-4 py-2 text-left sm:px-5"
       >
-        <span className="truncate text-xs font-medium text-gray-500">
+        <span className="truncate text-xs font-medium text-[var(--texto-2)]">
           {nota.emitente_nome ?? 'Nota'}
           {nota.numero ? ` · Nº ${nota.numero}` : ''}
         </span>
@@ -279,10 +286,10 @@ function CartaoNota({
 
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <p className="truncate text-base font-semibold text-gray-900">
+            <p className="truncate text-base font-semibold text-[var(--texto)]">
               {nota.emitente_nome ?? '(emitente não identificado)'}
             </p>
-            <p className="mt-0.5 text-xs text-gray-500">
+            <p className="mt-0.5 text-xs text-[var(--texto-2)]">
               {TIPO_LABEL[nota.tipo]}
               {nota.numero ? ` · Nº ${nota.numero}` : ''}
               {nota.serie ? `/${nota.serie}` : ''}
@@ -291,13 +298,13 @@ function CartaoNota({
             </p>
           </div>
           <div className="shrink-0 text-right">
-            <p className="text-base font-semibold text-gray-900">{dinheiro(nota.valor)}</p>
-            <p className="mt-0.5 text-xs text-gray-500">Emissão {dataBr(nota.data_emissao)}</p>
+            <p className="text-base font-semibold text-[var(--texto)]">{dinheiro(nota.valor)}</p>
+            <p className="mt-0.5 text-xs text-[var(--texto-2)]">Emissão {dataBr(nota.data_emissao)}</p>
           </div>
         </div>
 
         {nota.natureza_operacao && (
-          <p className="mt-2 text-xs text-gray-500">{nota.natureza_operacao}</p>
+          <p className="mt-2 text-xs text-[var(--texto-2)]">{nota.natureza_operacao}</p>
         )}
 
         {nota.itens.length > 0 && <ListaItens itens={nota.itens} />}
@@ -307,12 +314,12 @@ function CartaoNota({
             <button
               type="button"
               onClick={verDocumento}
-              className="inline-flex items-center gap-1.5 rounded-full bg-gray-100 px-4 py-2 text-sm font-medium text-gray-700 transition-transform active:scale-95"
+              className="inline-flex items-center gap-1.5 rounded-full bg-[var(--fundo-sutil-2)] px-4 py-2 text-sm font-medium text-[var(--texto-medio)] transition-transform active:scale-95"
             >
-              📄 Ver documento
+              <FileText className="inline align-[-0.15em]" /> Ver documento
             </button>
           ) : (
-            <span className="text-xs text-gray-400">Sem documento em PDF para visualizar.</span>
+            <span className="text-xs text-[var(--texto-3)]">Sem documento em PDF para visualizar.</span>
           )}
         </div>
 
@@ -329,9 +336,9 @@ function CartaoNota({
           <button
             type="button"
             onClick={() => setCodigoAberto(true)}
-            className="mt-4 inline-flex items-center gap-1.5 rounded-full border border-purple-200 bg-white px-4 py-2 text-sm font-medium text-purple-700 transition-transform active:scale-95"
+            className="mt-4 inline-flex items-center gap-1.5 rounded-full border border-purple-200 bg-[var(--fundo-elevado)] px-4 py-2 text-sm font-medium text-purple-700 transition-transform active:scale-95"
           >
-            📦 Adicionar código de estoque
+            <Package className="inline align-[-0.15em]" /> Adicionar código de estoque
           </button>
         )}
 
@@ -340,13 +347,13 @@ function CartaoNota({
       </div>
 
       {/* Ações — autorizar / recusar */}
-      <div className="border-t border-gray-100 bg-gray-50 p-4 sm:p-5">
+      <div className="border-t border-[var(--separador)] bg-[var(--fundo-sutil)] p-4 sm:p-5">
         {modo === 'ver' && (
           <div className="flex gap-3">
             <button
               type="button"
               onClick={() => setModo('recusar')}
-              className="flex-1 rounded-2xl border border-red-200 bg-white py-3 text-sm font-semibold text-red-700 transition-transform active:scale-95"
+              className="flex-1 rounded-2xl border border-red-200 bg-[var(--fundo-elevado)] py-3 text-sm font-semibold text-red-700 transition-transform active:scale-95"
             >
               Recusar
             </button>
@@ -375,7 +382,7 @@ function CartaoNota({
                 type="button"
                 disabled={ocupado}
                 onClick={() => setModo('ver')}
-                className="flex-1 rounded-2xl border border-gray-200 bg-white py-3 text-sm font-semibold text-gray-600 transition-transform active:scale-95 disabled:opacity-50"
+                className="flex-1 rounded-2xl border border-[var(--separador)] bg-[var(--fundo-elevado)] py-3 text-sm font-semibold text-[var(--texto-medio)] transition-transform active:scale-95 disabled:opacity-50"
               >
                 Voltar
               </button>
@@ -406,7 +413,7 @@ function CartaoNota({
                 type="button"
                 disabled={ocupado}
                 onClick={() => setModo('ver')}
-                className="flex-1 rounded-2xl border border-gray-200 bg-white py-3 text-sm font-semibold text-gray-600 transition-transform active:scale-95 disabled:opacity-50"
+                className="flex-1 rounded-2xl border border-[var(--separador)] bg-[var(--fundo-elevado)] py-3 text-sm font-semibold text-[var(--texto-medio)] transition-transform active:scale-95 disabled:opacity-50"
               >
                 Voltar
               </button>
@@ -433,11 +440,11 @@ function ListaItens({ itens }: { itens: ItemEstoque['itens'] }) {
   const visiveis = expandido ? itens : itens.slice(0, 3)
   const restantes = itens.length - visiveis.length
   return (
-    <div className="mt-3 space-y-1 border-t border-gray-100 pt-3">
+    <div className="mt-3 space-y-1 border-t border-[var(--separador)] pt-3">
       {visiveis.map((item) => (
-        <div key={item.indice} className="flex justify-between gap-3 text-xs text-gray-600">
+        <div key={item.indice} className="flex justify-between gap-3 text-xs text-[var(--texto-medio)]">
           <span className="min-w-0 truncate">{item.descricao}</span>
-          {item.valor !== null && <span className="shrink-0 text-gray-500">{dinheiro(item.valor)}</span>}
+          {item.valor !== null && <span className="shrink-0 text-[var(--texto-2)]">{dinheiro(item.valor)}</span>}
         </div>
       ))}
       {restantes > 0 && (
@@ -496,12 +503,14 @@ function SecaoPlaca({
 
   if (!editando) {
     return (
-      <div className="mt-4 flex flex-wrap items-center gap-2 rounded-2xl border border-gray-100 bg-gray-50 p-3">
-        <span className="text-xs font-medium text-gray-600">🚚 Placas:</span>
+      <div className="mt-4 flex flex-wrap items-center gap-2 rounded-2xl border border-[var(--separador)] bg-[var(--fundo-sutil)] p-3">
+        <span className="text-xs font-medium text-[var(--texto-medio)]">
+            <Truck className="inline align-[-0.15em]" /> Placas:
+          </span>
         {placas.length > 0 ? (
-          <span className="text-xs text-gray-700">{placas.join(' · ')}</span>
+          <span className="text-xs text-[var(--texto-medio)]">{placas.join(' · ')}</span>
         ) : (
-          <span className="text-xs text-gray-400">nenhuma</span>
+          <span className="text-xs text-[var(--texto-3)]">nenhuma</span>
         )}
         <button
           type="button"
@@ -518,8 +527,10 @@ function SecaoPlaca({
   }
 
   return (
-    <div className="mt-4 rounded-2xl border border-gray-200 bg-gray-50 p-3">
-      <p className="text-xs font-semibold text-gray-700">🚚 Placas do veículo</p>
+    <div className="mt-4 rounded-2xl border border-[var(--separador)] bg-[var(--fundo-sutil)] p-3">
+      <p className="text-xs font-semibold text-[var(--texto-medio)]">
+        <Truck className="inline align-[-0.15em]" /> Placas do veículo
+      </p>
       <div className="mt-2 space-y-2">
         {linhas.map((placa, i) => (
           <div key={i} className="flex items-center gap-2">
@@ -534,7 +545,7 @@ function SecaoPlaca({
               type="button"
               onClick={() => remover(i)}
               aria-label="Remover placa"
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-gray-200 bg-white text-lg font-semibold text-gray-500 transition-transform active:scale-90"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] text-lg font-semibold text-[var(--texto-2)] transition-transform active:scale-90"
             >
               −
             </button>
@@ -553,7 +564,7 @@ function SecaoPlaca({
           type="button"
           disabled={ocupado}
           onClick={() => setEditando(false)}
-          className="rounded-full border border-gray-200 bg-white px-4 py-2 text-sm font-medium text-gray-600 transition-transform active:scale-95 disabled:opacity-50"
+          className="rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] px-4 py-2 text-sm font-medium text-[var(--texto-medio)] transition-transform active:scale-95 disabled:opacity-50"
         >
           Cancelar
         </button>
@@ -595,11 +606,13 @@ function SecaoAnexo({ notaId }: { notaId: string }) {
   }
 
   return (
-    <div className="mt-4 rounded-2xl border border-gray-100 bg-gray-50 p-3">
+    <div className="mt-4 rounded-2xl border border-[var(--separador)] bg-[var(--fundo-sutil)] p-3">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xs font-medium text-gray-600">📎 Anexos:</span>
+        <span className="text-xs font-medium text-[var(--texto-medio)]">
+            <Paperclip className="inline align-[-0.15em]" /> Anexos:
+          </span>
         <label
-          className={`cursor-pointer rounded-full border border-gray-200 bg-white px-4 py-2 text-sm font-medium text-gray-700 transition-transform active:scale-95 ${
+          className={`cursor-pointer rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] px-4 py-2 text-sm font-medium text-[var(--texto-medio)] transition-transform active:scale-95 ${
             enviando ? 'opacity-50' : ''
           }`}
         >
@@ -618,7 +631,7 @@ function SecaoAnexo({ notaId }: { notaId: string }) {
         <ul className="mt-2 space-y-1">
           {enviados.map((nome, i) => (
             <li key={i} className="text-xs text-green-700">
-              ✅ {nome}
+              <CheckCircle className="inline align-[-0.15em]" /> {nome}
             </li>
           ))}
         </ul>
@@ -691,14 +704,14 @@ function SecaoCodigo({
   return (
     <div className="mt-4 rounded-2xl border border-purple-100 bg-purple-50/60 p-3">
       <p className="text-xs font-semibold text-purple-800">
-        📦 Códigos de estoque{' '}
+        <Package className="inline align-[-0.15em]" /> Códigos de estoque{' '}
         {jaConferido && <span className="font-normal text-purple-600">· já registrado</span>}
       </p>
 
       <div className="mt-2 space-y-2">
         {codigos.map((codigo, i) => (
           <div key={i} className="flex items-center gap-2">
-            <span className="w-5 shrink-0 text-right text-xs text-gray-400">{i + 1}.</span>
+            <span className="w-5 shrink-0 text-right text-xs text-[var(--texto-3)]">{i + 1}.</span>
             <input
               value={codigo}
               onChange={(e) => alterar(i, e.target.value)}
@@ -710,7 +723,7 @@ function SecaoCodigo({
               type="button"
               onClick={() => remover(i)}
               aria-label="Remover código"
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-purple-200 bg-white text-lg font-semibold text-purple-600 transition-transform active:scale-90"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-purple-200 bg-[var(--fundo-elevado)] text-lg font-semibold text-purple-600 transition-transform active:scale-90"
             >
               −
             </button>

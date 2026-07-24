@@ -65,16 +65,16 @@ function ModalUsuario({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4">
       <form onSubmit={salvar} className="w-full max-w-md animate-sheet-in card p-6 shadow-2xl">
-        <h2 className="text-lg font-semibold tracking-tight text-gray-900">
+        <h2 className="text-lg font-semibold tracking-tight text-[var(--texto)]">
           {editando ? 'Editar usuário' : 'Novo usuário'}
         </h2>
         <div className="mt-4 space-y-3">
           <div>
-            <label className="mb-1 block text-sm font-medium text-gray-700">Nome</label>
+            <label className="mb-1 block text-sm font-medium text-[var(--texto-medio)]">Nome</label>
             <input value={nome} onChange={(e) => setNome(e.target.value)} className="campo" placeholder="Ex.: João da Silva" />
           </div>
           <div>
-            <label className="mb-1 block text-sm font-medium text-gray-700">Login (usuário)</label>
+            <label className="mb-1 block text-sm font-medium text-[var(--texto-medio)]">Login (usuário)</label>
             <input
               value={login}
               onChange={(e) => setLogin(e.target.value)}
@@ -82,11 +82,11 @@ function ModalUsuario({
               placeholder="ex.: joao"
               autoCapitalize="none"
             />
-            <p className="mt-1 text-xs text-gray-500">3–40 caracteres: letras, números, . _ -</p>
+            <p className="mt-1 text-xs text-[var(--texto-2)]">3–40 caracteres: letras, números, . _ -</p>
           </div>
           {!editando && (
             <div>
-              <label className="mb-1 block text-sm font-medium text-gray-700">Senha inicial</label>
+              <label className="mb-1 block text-sm font-medium text-[var(--texto-medio)]">Senha inicial</label>
               <input
                 type="password"
                 value={senha}
@@ -98,7 +98,7 @@ function ModalUsuario({
             </div>
           )}
           <div>
-            <label className="mb-1 block text-sm font-medium text-gray-700">Papel</label>
+            <label className="mb-1 block text-sm font-medium text-[var(--texto-medio)]">Papel</label>
             <SelectBonito
               rotulo="Papel"
               valor={papel}
@@ -113,7 +113,7 @@ function ModalUsuario({
             type="button"
             onClick={onFechar}
             disabled={salvando}
-            className="flex-1 rounded-full px-4 py-2.5 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-100"
+            className="flex-1 rounded-full px-4 py-2.5 text-sm font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
           >
             Cancelar
           </button>
@@ -153,7 +153,7 @@ function ModalReset({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4">
       <form onSubmit={salvar} className="w-full max-w-sm animate-sheet-in card p-6 shadow-2xl">
-        <h2 className="text-lg font-semibold tracking-tight text-gray-900">
+        <h2 className="text-lg font-semibold tracking-tight text-[var(--texto)]">
           Redefinir senha de {usuario.nome}
         </h2>
         <input
@@ -170,7 +170,7 @@ function ModalReset({
             type="button"
             onClick={onFechar}
             disabled={salvando}
-            className="flex-1 rounded-full px-4 py-2.5 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-100"
+            className="flex-1 rounded-full px-4 py-2.5 text-sm font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
           >
             Cancelar
           </button>
@@ -184,7 +184,7 @@ function ModalReset({
 }
 
 const CHIP_PAPEL: Record<Papel, string> = {
-  visualizador: 'bg-gray-100 text-gray-600',
+  visualizador: 'bg-[var(--fundo-sutil-2)] text-[var(--texto-medio)]',
   operador: 'bg-blue-50 text-blue-700',
   administrador: 'bg-amber-100 text-amber-800',
   admin_principal: 'bg-green-100 text-green-700',
@@ -273,12 +273,12 @@ export default function SecaoUsuarios() {
   return (
     <div className="card p-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h3 className="text-sm font-semibold text-gray-900">Usuários</h3>
+        <h3 className="text-sm font-semibold text-[var(--texto)]">Usuários</h3>
         <button type="button" onClick={() => setModalNovo(true)} className="btn-primary px-5">
           + Adicionar usuário
         </button>
       </div>
-      <p className="mt-1 text-sm text-gray-500">
+      <p className="mt-1 text-sm text-[var(--texto-2)]">
         Só você (admin principal) vê e gerencia esta área. Cada pessoa entra com o próprio
         login e senha.
       </p>
@@ -295,17 +295,17 @@ export default function SecaoUsuarios() {
           <div className="skeleton h-14 w-full" />
         </div>
       ) : (
-        <div className="mt-4 divide-y divide-gray-100 overflow-hidden rounded-2xl border border-gray-100">
+        <div className="mt-4 divide-y divide-[var(--separador)] overflow-hidden rounded-2xl border border-[var(--separador)]">
           {usuarios.map((u) => (
             <div key={u.id} className="flex flex-wrap items-center gap-3 p-3 sm:flex-nowrap">
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="truncate text-sm font-medium text-gray-900">{u.nome}</span>
+                  <span className="truncate text-sm font-medium text-[var(--texto)]">{u.nome}</span>
                   <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${CHIP_PAPEL[u.papel]}`}>
                     {PAPEL_LABEL[u.papel]}
                   </span>
                   {u.status === 'inativo' && (
-                    <span className="shrink-0 rounded-full bg-gray-200 px-2 py-0.5 text-[11px] font-medium text-gray-600">
+                    <span className="shrink-0 rounded-full bg-[var(--fundo-sutil-3)] px-2 py-0.5 text-[11px] font-medium text-[var(--texto-medio)]">
                       inativo
                     </span>
                   )}
@@ -318,7 +318,7 @@ export default function SecaoUsuarios() {
                     </span>
                   )}
                 </div>
-                <p className="font-mono text-xs text-gray-500">
+                <p className="font-mono text-xs text-[var(--texto-2)]">
                   {u.login}
                   {u.ultimo_acesso_em && ` · último acesso ${dataHoraBr(u.ultimo_acesso_em)}`}
                 </p>
@@ -337,14 +337,14 @@ export default function SecaoUsuarios() {
                 <button
                   type="button"
                   onClick={() => setEditar(u)}
-                  className="rounded-full px-3 py-1.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100"
+                  className="rounded-full px-3 py-1.5 text-xs font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
                 >
                   Editar
                 </button>
                 <button
                   type="button"
                   onClick={() => setReset(u)}
-                  className="rounded-full px-3 py-1.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100"
+                  className="rounded-full px-3 py-1.5 text-xs font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
                 >
                   Senha
                 </button>
@@ -352,7 +352,7 @@ export default function SecaoUsuarios() {
                   type="button"
                   onClick={() => alternarStatus(u)}
                   disabled={ocupadoId === u.id}
-                  className="rounded-full px-3 py-1.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100 disabled:opacity-50"
+                  className="rounded-full px-3 py-1.5 text-xs font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil-2)] disabled:opacity-50"
                 >
                   {u.status === 'ativo' ? 'Desativar' : 'Ativar'}
                 </button>
@@ -381,7 +381,7 @@ export default function SecaoUsuarios() {
       )}
 
       {/* Entrada de emergência (senha mestre) */}
-      <div className="mt-5 rounded-2xl bg-gray-50 p-4">
+      <div className="mt-5 rounded-2xl bg-[var(--fundo-sutil)] p-4">
         <label className="flex cursor-pointer items-start gap-3">
           <input
             type="checkbox"
@@ -389,8 +389,8 @@ export default function SecaoUsuarios() {
             onChange={toggleMestre}
             className="mt-0.5 h-5 w-5 shrink-0 accent-blue-600"
           />
-          <span className="text-sm text-gray-700">
-            <span className="font-medium text-gray-900">Entrada de emergência (senha mestre)</span>
+          <span className="text-sm text-[var(--texto-medio)]">
+            <span className="font-medium text-[var(--texto)]">Entrada de emergência (senha mestre)</span>
             <br />
             Enquanto ligada, a senha mestre do sistema entra como admin principal — garante
             que você nunca fica trancado fora. Só desligue depois de ter certeza da sua senha.

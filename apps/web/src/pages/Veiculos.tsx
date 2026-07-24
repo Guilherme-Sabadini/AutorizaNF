@@ -2,6 +2,9 @@
 // por veículo se pendura. Lista com busca + contadores, adicionar/editar e
 // ativar/desativar. Clicar numa placa abre a ficha (/veiculos/:id). Importada
 // da planilha "Controle de Licenciamento".
+import {
+  X,
+} from '@phosphor-icons/react'
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
@@ -15,8 +18,8 @@ import ModalVeiculo from '../components/ModalVeiculo'
 function Tile({ rotulo, valor }: { rotulo: string; valor: string }) {
   return (
     <div className="card p-4">
-      <p className="text-xs uppercase tracking-wide text-gray-500">{rotulo}</p>
-      <p className="mt-1 text-2xl font-semibold tracking-tight text-gray-900">{valor}</p>
+      <p className="text-xs uppercase tracking-wide text-[var(--texto-2)]">{rotulo}</p>
+      <p className="mt-1 text-2xl font-semibold tracking-tight text-[var(--texto)]">{valor}</p>
     </div>
   )
 }
@@ -66,8 +69,8 @@ export default function Veiculos() {
     <div className="animate-fade-in space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-gray-900">Veículos</h1>
-          <p className="mt-1 text-sm text-gray-500">
+          <h1 className="text-2xl font-semibold tracking-tight text-[var(--texto)]">Veículos</h1>
+          <p className="mt-1 text-sm text-[var(--texto-2)]">
             A frota da empresa — a base do custo por veículo. Clique numa placa pra ver a ficha.
           </p>
         </div>
@@ -107,7 +110,7 @@ export default function Veiculos() {
           {Array.from({ length: 6 }).map((_, i) => <div key={i} className="skeleton h-14 rounded-2xl" />)}
         </div>
       ) : veiculos.length > 0 ? (
-        <div className="card divide-y divide-gray-100 overflow-hidden p-0">
+        <div className="card divide-y divide-[var(--separador)] overflow-hidden p-0">
           {veiculos.map((v) => (
             <div
               key={v.id}
@@ -117,15 +120,15 @@ export default function Veiculos() {
                 to={`/veiculos/${v.id}`}
                 className="min-w-0 flex-1 rounded-2xl px-2 py-1.5 transition-colors hover:bg-blue-50/60"
               >
-                <p className="font-mono font-semibold tracking-wide text-gray-900">
+                <p className="font-mono font-semibold tracking-wide text-[var(--texto)]">
                   {v.placa}
                   {v.ativo !== 1 && (
-                    <span className="ml-2 rounded-full bg-gray-100 px-2 py-0.5 font-sans text-xs font-medium text-gray-500">
+                    <span className="ml-2 rounded-full bg-[var(--fundo-sutil-2)] px-2 py-0.5 font-sans text-xs font-medium text-[var(--texto-2)]">
                       inativo
                     </span>
                   )}
                 </p>
-                <p className="truncate text-xs text-gray-500">
+                <p className="truncate text-xs text-[var(--texto-2)]">
                   {[v.marca_modelo, v.tipo, v.ano_modelo, v.cidade].filter(Boolean).join(' · ') ||
                     'sem outros dados'}
                 </p>
@@ -140,7 +143,7 @@ export default function Veiculos() {
               <button
                 type="button"
                 onClick={() => alternarAtivo(v)}
-                className="shrink-0 rounded-full px-3 py-1.5 text-sm font-medium text-gray-500 hover:bg-gray-100"
+                className="shrink-0 rounded-full px-3 py-1.5 text-sm font-medium text-[var(--texto-2)] hover:bg-[var(--fundo-sutil-2)]"
               >
                 {v.ativo === 1 ? 'Desativar' : 'Ativar'}
               </button>
@@ -150,13 +153,13 @@ export default function Veiculos() {
                 className="shrink-0 rounded-full px-2 py-1.5 text-sm font-medium text-red-600 hover:bg-red-50"
                 title="Excluir"
               >
-                ✕
+                <X className="inline align-[-0.15em]" /> 
               </button>
               <Link
                 to={`/veiculos/${v.id}`}
                 title="Ver a ficha do veículo"
                 aria-label={`Ver a ficha de ${v.placa}`}
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xl leading-none text-gray-400 transition-colors hover:bg-blue-50 hover:text-blue-600"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xl leading-none text-[var(--texto-3)] transition-colors hover:bg-blue-50 hover:text-blue-600"
               >
                 ›
               </Link>
@@ -164,7 +167,7 @@ export default function Veiculos() {
           ))}
         </div>
       ) : (
-        <div className="card p-6 text-center text-sm text-gray-500">
+        <div className="card p-6 text-center text-sm text-[var(--texto-2)]">
           {busca ? 'Nenhum veículo encontrado pra essa busca.' : 'Nenhum veículo cadastrado ainda.'}
         </div>
       )}

@@ -3,8 +3,13 @@ import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider, MutationCache } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { ApiError } from './lib/api'
+import { iniciarTema } from './lib/tema'
 import './index.css'
 import App from './App'
+
+// Tema claro/escuro ANTES de renderizar — evita o "flash" claro em quem
+// escolheu escuro, e vale nas telas fora do Layout (login, páginas públicas).
+iniciarTema()
 
 // Com as páginas em lazy loading, um DEPLOY troca os nomes dos chunks — quem
 // estiver com o app aberto na hora falharia ao navegar pra uma tela ainda não

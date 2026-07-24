@@ -276,12 +276,17 @@ export async function reprocessarItens(
 
 export interface PrecoDeFornecedor {
   cnpj: string
+  /** Raiz do CNPJ: matriz e filiais contam como UMA empresa. */
+  raiz: string
   fornecedor: string
   /** Nome do produto como ESTE fornecedor chama (pra conferir se é o mesmo). */
   descricao: string
   /** Mediana do preço unitário em centavos. */
   preco: number
   compras: number
+  /** Quantas unidades (matriz/filiais) da empresa forneceram o item. */
+  unidades: number
+  /** 0 = compra única, sem base pra projetar o ano. */
   volume_anual: number
 }
 
@@ -315,6 +320,97 @@ export interface MudancaPreco {
   variacao_pct: number
   classificacao: 'estavel' | 'pico' | 'degrau'
   impacto_anual: number
+}
+
+/** Em que pé está a comparação de um produto entre fornecedores. */
+export type EstadoComparacao = 'oportunidade' | 'empate' | 'sem_comparacao'
+
+/** Uma linha da lente "mesmo item, fornecedor diferente" — no modo "Tudo" vem
+ *  também o que empatou e o que só tem um fornecedor, com o motivo escrito. */
+export interface LinhaProduto extends OportunidadeEconomia {
+  estado: EstadoComparacao
+  motivo: string
+  compras: number
+  /** NOTAS distintas — repetição de verdade (compras conta linhas). */
+  notas: number
+  artefatos_ignorados: number
+  /** Diferença grande demais pra ser a mesma peça: confira antes de acreditar. */
+  suspeita_item_diferente: boolean
+  /** A economia anual foi projetada em cima de repetição real? */
+  projecao_confiavel: boolean
+}
+
+/** Em que pé está o preço de um produto no mesmo fornecedor, ao longo do tempo. */
+export type EstadoMovimento =
+  | 'subiu'
+  | 'caiu'
+  | 'neutro'
+  | 'historico_curto'
+  /** O fornecedor usa o mesmo código pra produtos diferentes — não dá pra seguir preço. */
+  | 'codigo_reutilizado'
+
+/** Uma linha da lente de preço no tempo. `variacao_pct` vem COM SINAL. */
+export interface LinhaMovimento {
+  chave: string
+  cnpj: string | null
+  fornecedor: string | null
+  descricao: string
+  unidade: string | null
+  preco_anterior: number | null
+  preco_atual: number
+  variacao_pct: number
+  classificacao: 'estavel' | 'pico' | 'degrau' | null
+  /** Negativo = você economiza. */
+  impacto_anual: number
+  estado: EstadoMovimento
+  motivo: string
+  /** NOTAS distintas que sustentam a leitura. */
+  compras: number
+  /** Linhas de item somadas (uma nota pode trazer o produto em várias linhas). */
+  linhas: number
+  artefatos_ignorados: number
+  ultima_compra: string
+}
+
+/** Situação de um fornecedor na lente de CUSTO (não confundir com o estado do
+ *  cadastro, que é EstadoFornecedor). */
+export type SituacaoFornecedorCusto = 'cobra_mais' | 'melhor_preco' | 'sem_comparacao'
+/** Situação de uma categoria de peça. */
+export type EstadoCategoria = 'com_oportunidade' | 'empate' | 'sem_comparacao'
+
+export interface Paginacao {
+  pagina: number
+  por_pagina: number
+  total: number
+  total_paginas: number
+}
+
+/** Controles compartilhados por todas as lentes de Custo. */
+export interface ControlesLente extends FiltrosCusto {
+  /** 'importa' = só o que pede ação; 'tudo' = mostra neutro e sem comparação. */
+  modo?: 'importa' | 'tudo'
+  busca?: string
+  pagina?: number
+  por_pagina?: number
+}
+
+export interface RespostaComparacao {
+  linhas: LinhaProduto[]
+  paginacao: Paginacao
+  contadores: { oportunidade: number; empate: number; sem_comparacao: number; total: number }
+}
+
+export interface RespostaMovimento {
+  linhas: LinhaMovimento[]
+  paginacao: Paginacao
+  contadores: {
+    subiu: number
+    caiu: number
+    neutro: number
+    historico_curto: number
+    codigo_reutilizado: number
+    total: number
+  }
 }
 
 export interface PainelCusto {
@@ -416,8 +512,59 @@ export interface SerieCusto {
 }
 
 /** A curva de gasto mês a mês (gráfico) + os recortes de apoio do período. */
-export async function serieCusto(meses = 12): Promise<SerieCusto> {
-  const d = await requisitar<{ ok: true } & SerieCusto>(`/api/custo/serie?meses=${meses}`)
+/** Filtros da área Custo (F3). Campo vazio/ausente = não filtra. */
+export interface FiltrosCusto {
+  fornecedor?: string
+  categoria?: string
+  dias?: PeriodoVeiculo
+}
+
+/** Monta o pedaço de querystring dos filtros (sem o `?`/`&` inicial). */
+function qsFiltros(f?: FiltrosCusto): string {
+  if (!f) return ''
+  const p: string[] = []
+  if (f.fornecedor) p.push(`fornecedor=${encodeURIComponent(f.fornecedor)}`)
+  if (f.categoria) p.push(`categoria=${encodeURIComponent(f.categoria)}`)
+  if (f.dias != null && f.dias !== 'tudo') p.push(`dias=${f.dias}`)
+  return p.join('&')
+}
+
+/** Querystring dos controles da lente (filtros + modo + busca + paginação). */
+function qsLente(c?: ControlesLente): string {
+  const p: string[] = []
+  const base = qsFiltros(c)
+  if (base) p.push(base)
+  if (c?.modo) p.push(`modo=${c.modo}`)
+  if (c?.busca?.trim()) p.push(`busca=${encodeURIComponent(c.busca.trim())}`)
+  if (c?.pagina) p.push(`pagina=${c.pagina}`)
+  if (c?.por_pagina) p.push(`por_pagina=${c.por_pagina}`)
+  return p.join('&')
+}
+
+/** Lente "onde economizar" — com modo 'tudo' traz empate e sem-comparação. */
+export async function comparacaoCusto(c?: ControlesLente): Promise<RespostaComparacao> {
+  const qs = qsLente(c)
+  const d = await requisitar<{ ok: true } & RespostaComparacao>(
+    `/api/custo/comparacao${qs ? `?${qs}` : ''}`,
+  )
+  return { linhas: d.linhas, paginacao: d.paginacao, contadores: d.contadores }
+}
+
+/** Lente de movimento de preço: 'subiu' (padrão), 'melhorou' (quedas) ou 'tudo'. */
+export async function movimentoCusto(
+  lente: 'subiu' | 'melhorou' | 'tudo',
+  c?: ControlesLente,
+): Promise<RespostaMovimento> {
+  const qs = qsLente(c)
+  const d = await requisitar<{ ok: true } & RespostaMovimento>(
+    `/api/custo/movimento?lente=${lente}${qs ? `&${qs}` : ''}`,
+  )
+  return { linhas: d.linhas, paginacao: d.paginacao, contadores: d.contadores }
+}
+
+export async function serieCusto(meses = 12, fornecedor?: string): Promise<SerieCusto> {
+  const extra = fornecedor ? `&fornecedor=${encodeURIComponent(fornecedor)}` : ''
+  const d = await requisitar<{ ok: true } & SerieCusto>(`/api/custo/serie?meses=${meses}${extra}`)
   return {
     inicio: d.inicio,
     serie: d.serie,
@@ -433,7 +580,12 @@ export async function serieCusto(meses = 12): Promise<SerieCusto> {
 }
 
 export interface RankingFornecedor {
+  /** CNPJ representativo da empresa (a unidade que mais forneceu). */
   cnpj: string
+  /** Raiz do CNPJ — matriz e filiais contam como UMA empresa. */
+  raiz: string
+  /** Quantas unidades (matriz/filiais) aparecem no histórico. */
+  unidades: number
   fornecedor: string
   gasto_total: number
   produtos: number
@@ -444,23 +596,113 @@ export interface RankingFornecedor {
   sobrepreco_anual: number
   /** 100 = sempre o mais barato; 120 = 20% acima na média. null sem comparação. */
   indice_preco: number | null
+  /** id do fornecedor cadastrado (pra abrir o detalhe) — null se não cadastrado. */
+  fornecedor_id?: string | null
+  /** Situação: cobra mais, melhor preço, ou nem dá pra comparar. */
+  estado?: SituacaoFornecedorCusto
+  /** Frase pronta explicando a situação. */
+  motivo?: string
 }
 
 export interface RankingCusto {
   ranking: RankingFornecedor[]
+  paginacao: Paginacao
+  contadores: { cobra_mais: number; melhor_preco: number; sem_comparacao: number; total: number }
   total_sobrepreco_anual: number
   fornecedores: number
   comparaveis: number
 }
 
 /** Ranking de fornecedores pelos produtos que repetem entre eles. */
-export async function rankingCusto(): Promise<RankingCusto> {
-  const d = await requisitar<{ ok: true } & RankingCusto>('/api/custo/fornecedores')
+export async function rankingCusto(controles?: ControlesLente): Promise<RankingCusto> {
+  const q = qsLente(controles)
+  const d = await requisitar<{ ok: true } & RankingCusto>(`/api/custo/fornecedores${q ? `?${q}` : ''}`)
   return {
     ranking: d.ranking,
+    paginacao: d.paginacao,
+    contadores: d.contadores,
     total_sobrepreco_anual: d.total_sobrepreco_anual,
     fornecedores: d.fornecedores,
     comparaveis: d.comparaveis,
+  }
+}
+
+export interface PrecoDeFornecedor {
+  cnpj: string
+  fornecedor: string
+  descricao: string
+  preco: number
+  compras: number
+  volume_anual: number
+}
+
+export interface PecaPorFornecedor {
+  chave: string
+  descricao: string
+  categoria: string | null
+  compativel_entre_anos: boolean
+  /** null = pool juntando anos (serve entre anos); número = um ano só. */
+  ano: number | null
+  unidade: string | null
+  fornecedores: PrecoDeFornecedor[]
+  mais_barato: PrecoDeFornecedor
+  economia_pct: number
+  economia_anual: number
+}
+
+export interface ModeloPecasResp {
+  modelo: string
+  pecas: PecaPorFornecedor[]
+  total: number
+}
+
+/** Preço da mesma peça por fornecedor, dentro de um modelo (F5). */
+export async function modeloPecas(modelo: string, filtros?: FiltrosCusto): Promise<ModeloPecasResp> {
+  const qf = qsFiltros({ categoria: filtros?.categoria, dias: filtros?.dias })
+  const d = await requisitar<{ ok: true } & ModeloPecasResp>(
+    `/api/custo/modelo-pecas?modelo=${encodeURIComponent(modelo)}${qf ? `&${qf}` : ''}`,
+  )
+  return { modelo: d.modelo, pecas: d.pecas, total: d.total }
+}
+
+export interface MelhorPorCategoria {
+  categoria: string
+  itens: number
+  fornecedores: number
+  comparaveis: number
+  /** Algum item caiu na categoria só por sugestão (não confirmado). */
+  sugerida: boolean
+  /** O fornecedor mais barato comparável; null se não dá pra comparar preço. */
+  melhor: RankingFornecedor | null
+  ranking: RankingFornecedor[]
+  /** Sobrepreço somado da categoria (centavos/ano). */
+  sobrepreco_anual?: number
+  estado?: EstadoCategoria
+  motivo?: string
+}
+
+export interface MelhorPorCategoriaResp {
+  categorias: MelhorPorCategoria[]
+  paginacao: Paginacao
+  contadores: { com_oportunidade: number; empate: number; sem_comparacao: number; total: number }
+  total_categorias: number
+  economia_anual: number
+}
+
+/** Melhor fornecedor de cada categoria de peça (F1). */
+export async function melhorPorCategoria(
+  controles?: ControlesLente,
+): Promise<MelhorPorCategoriaResp> {
+  const q = qsLente({ ...controles, fornecedor: undefined })
+  const d = await requisitar<{ ok: true } & MelhorPorCategoriaResp>(
+    `/api/custo/melhor-por-categoria${q ? `?${q}` : ''}`,
+  )
+  return {
+    categorias: d.categorias,
+    paginacao: d.paginacao,
+    contadores: d.contadores,
+    total_categorias: d.total_categorias,
+    economia_anual: d.economia_anual,
   }
 }
 
@@ -479,7 +721,13 @@ export interface LinhaComparacao {
 }
 
 export interface ComparacaoFornecedores {
-  disponiveis: { cnpj: string; nome: string; itens: number }[]
+  disponiveis: {
+    cnpj: string
+    nome: string
+    itens: number
+    /** null = ninguém escolheu o 1º ainda; número = itens que dá pra comparar com ele. */
+    itens_em_comum: number | null
+  }[]
   a?: { cnpj: string; nome: string }
   b?: { cnpj: string; nome: string }
   comparacao: {
@@ -489,6 +737,8 @@ export interface ComparacaoFornecedores {
     vitorias_a: number
     vitorias_b: number
     sem_itens_em_comum: boolean
+    /** Os dois CNPJs são a MESMA empresa (matriz × filial) — não dá comparação. */
+    mesma_empresa: boolean
   } | null
 }
 
@@ -496,8 +746,14 @@ export interface ComparacaoFornecedores {
 export async function compararFornecedoresCusto(
   a?: string,
   b?: string,
+  filtros?: FiltrosCusto,
 ): Promise<ComparacaoFornecedores> {
-  const q = a && b ? `?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}` : ''
+  const partes: string[] = []
+  if (a && b) partes.push(`a=${encodeURIComponent(a)}`, `b=${encodeURIComponent(b)}`)
+  // O comparador recorta por categoria/período, mas nunca por fornecedor.
+  const qf = qsFiltros({ categoria: filtros?.categoria, dias: filtros?.dias })
+  if (qf) partes.push(qf)
+  const q = partes.length ? `?${partes.join('&')}` : ''
   const d = await requisitar<{ ok: true } & ComparacaoFornecedores>(`/api/custo/comparar${q}`)
   return { disponiveis: d.disponiveis, a: d.a, b: d.b, comparacao: d.comparacao }
 }
@@ -522,6 +778,8 @@ export interface CustoModelo {
   anos: number[]
   top_itens: ItemDoModelo[]
   placas: { placa: string; total: number; ano_modelo: number | null }[]
+  /** Grupo das placas que aparecem em nota mas NÃO estão no cadastro de veículos. */
+  sem_cadastro?: boolean
 }
 
 export interface CustoModelos {
@@ -529,18 +787,33 @@ export interface CustoModelos {
   modelos: CustoModelo[]
   total: number
   veiculos_na_frota: number
+  /** Gasto preso em placa fora do cadastro (some da lente por modelo se ninguém avisar). */
+  sem_cadastro: {
+    placas: { placa: string; total: number }[]
+    quantidade: number
+    notas: number
+    total: number
+  }
 }
 
 /** Gasto por MODELO de veículo (junta as grafias do cadastro). */
 export async function custoModelos(dias: PeriodoVeiculo): Promise<CustoModelos> {
   const d = await requisitar<{ ok: true } & CustoModelos>(`/api/custo/modelos?dias=${dias}`)
-  return { dias: d.dias, modelos: d.modelos, total: d.total, veiculos_na_frota: d.veiculos_na_frota }
+  return {
+    dias: d.dias,
+    modelos: d.modelos,
+    total: d.total,
+    veiculos_na_frota: d.veiculos_na_frota,
+    sem_cadastro: d.sem_cadastro ?? { placas: [], quantidade: 0, notas: 0, total: 0 },
+  }
 }
 
 export interface CompraDoProduto {
   nota_id: string | null
   cnpj: string | null
   fornecedor: string | null
+  /** UF do emitente (de onde veio o produto) — F4. */
+  uf: string | null
   descricao: string
   unidade: string | null
   quantidade: number
@@ -603,6 +876,7 @@ export interface TrocaPrecipitada {
 export interface TrocasPrecipitadas {
   dias: number | 'tudo'
   trocas: TrocaPrecipitada[]
+  paginacao: Paginacao
   total: number
   compras_vigiadas: number
   placas_vigiadas: number
@@ -612,10 +886,17 @@ export interface TrocasPrecipitadas {
 }
 
 /** Peça essencial comprada de novo pra mesma placa antes do intervalo esperado. */
-export async function trocasPrecipitadas(dias: PeriodoVeiculo): Promise<TrocasPrecipitadas> {
-  const d = await requisitar<{ ok: true } & TrocasPrecipitadas>(`/api/custo/trocas?dias=${dias}`)
+export async function trocasPrecipitadas(
+  dias: PeriodoVeiculo,
+  controles?: ControlesLente,
+): Promise<TrocasPrecipitadas> {
+  const extra = qsLente({ busca: controles?.busca, pagina: controles?.pagina, por_pagina: controles?.por_pagina })
+  const d = await requisitar<{ ok: true } & TrocasPrecipitadas>(
+    `/api/custo/trocas?dias=${dias}${extra ? `&${extra}` : ''}`,
+  )
   return {
     dias: d.dias,
+    paginacao: d.paginacao,
     trocas: d.trocas,
     total: d.total,
     compras_vigiadas: d.compras_vigiadas,
@@ -840,6 +1121,181 @@ export async function reprocessarCanonicos(): Promise<{
   restantes: number
 }> {
   return requisitar('/api/canonicos/reprocessar', { method: 'POST' })
+}
+
+// ---- Onde o fornecedor cobra mais (munição de negociação) ----
+
+export interface ItemCaroFornecedor {
+  chave: string
+  descricao: string
+  unidade: string | null
+  seu_preco: number
+  menor_preco: number
+  menor_fornecedor: string
+  diferenca_pct: number
+  sobrepreco_anual: number
+}
+
+export interface DetalheFornecedorCusto {
+  itens: ItemCaroFornecedor[]
+  total_sobrepreco: number
+}
+
+export async function fornecedorItensCusto(
+  cnpj: string,
+  filtros?: FiltrosCusto,
+): Promise<DetalheFornecedorCusto> {
+  const q = new URLSearchParams({ cnpj })
+  if (filtros?.categoria) q.set('categoria', filtros.categoria)
+  if (filtros?.dias != null) q.set('dias', String(filtros.dias))
+  return requisitar(`/api/custo/fornecedor-itens?${q.toString()}`)
+}
+
+// ---- Sino da área de Custo (alertas ao vivo) ----
+
+export interface AlertasCusto {
+  total: number
+  limiar_anual: number
+  subiu: {
+    chave: string
+    descricao: string
+    fornecedor: string | null
+    variacao_pct: number
+    valor_anual: number
+    ultima_compra: string
+  }[]
+  economia: {
+    chave: string
+    descricao: string
+    economia_pct: number
+    valor_anual: number
+    mais_barato: string | null
+  }[]
+}
+
+export async function alertasCusto(): Promise<AlertasCusto> {
+  return requisitar('/api/custo/alertas')
+}
+
+// ---- Gasto por categoria de peça ("onde meu dinheiro está indo") ----
+
+export interface GastoCategoria {
+  categoria: string
+  total: number
+  total_anterior: number
+  variacao_pct: number | null
+  itens: number
+  pct: number
+  /** % das linhas com categoria confirmada (o resto é palpite do sistema). */
+  confirmada_pct: number
+}
+
+export interface GastoPorCategoria {
+  dias: number | 'tudo'
+  categorias: GastoCategoria[]
+  total_pecas: number
+  total_pecas_anterior: number
+  variacao_pct: number | null
+  /** Gasto com serviço (NFS-e) e NF-e sem itemização — fora da conta por peça. */
+  servico: { total: number; notas: number }
+}
+
+export async function gastoPorCategoria(dias: PeriodoVeiculo): Promise<GastoPorCategoria> {
+  return requisitar(`/api/custo/gasto-categoria?dias=${dias}`)
+}
+
+// ---- Categorizar itens em lote (0/408 confirmados → confirmar de verdade) ----
+
+export interface ItemParaCategorizar {
+  id: string
+  nome: string
+  ncm: string | null
+  unidade: string | null
+  n_itens: number
+  n_fornecedores: number
+  /** Categoria já confirmada por uma pessoa (null = ainda não). */
+  categoria_confirmada: string | null
+  /** O que o sistema chuta pela palavra-chave (null quando nada casa). */
+  categoria_sugerida: string | null
+}
+
+export interface ItensParaCategorizar {
+  itens: ItemParaCategorizar[]
+  paginacao: Paginacao
+  contadores: { total: number; confirmados: number; sugeridos: number; sem_sugestao: number }
+  modo: 'nao_confirmados' | 'todos'
+}
+
+export async function itensParaCategorizar(params: {
+  modo?: 'nao_confirmados' | 'todos'
+  busca?: string
+  pagina?: number
+  por_pagina?: number
+}): Promise<ItensParaCategorizar> {
+  const q = new URLSearchParams()
+  if (params.modo) q.set('modo', params.modo)
+  if (params.busca) q.set('busca', params.busca)
+  if (params.pagina) q.set('pagina', String(params.pagina))
+  if (params.por_pagina) q.set('por_pagina', String(params.por_pagina))
+  const s = q.toString()
+  return requisitar(`/api/custo/itens-categorizar${s ? `?${s}` : ''}`)
+}
+
+export async function confirmarCategoriasLote(
+  itens: { id: string; categoria: string | null }[],
+): Promise<{ ok: true; confirmados: number }> {
+  return requisitar('/api/custo/itens-categoria-lote', {
+    method: 'PUT',
+    body: JSON.stringify({ itens }),
+  })
+}
+
+/** A IA lê as descrições e propõe categoria (id → categoria). Só sugere, não grava. */
+export async function sugerirCategoriasComIa(
+  ids?: string[],
+): Promise<{ sugestoes: Record<string, string>; analisados: number }> {
+  return requisitar('/api/custo/sugerir-categorias-ia', {
+    method: 'POST',
+    body: JSON.stringify(ids ? { ids } : {}),
+  })
+}
+
+// ---- Sugestões de junção (prováveis mesmas peças que ficaram separadas) ----
+
+export type ConfiancaJuncao = 'alta' | 'media'
+
+export interface SugestaoJuncao {
+  confianca: ConfiancaJuncao
+  motivo: string
+  numero_peca: string | null
+  empresas_apos: number
+  itens: {
+    id: string
+    nome: string
+    ncm: string | null
+    unidade: string | null
+    fornecedores: string[]
+    compras: number
+  }[]
+}
+
+export interface SugestoesJuncao {
+  sugestoes: SugestaoJuncao[]
+  paginacao: Paginacao
+  contadores: { total: number; alta: number; media: number }
+}
+
+export async function sugestoesJuncao(params: {
+  confianca?: 'alta'
+  pagina?: number
+  por_pagina?: number
+}): Promise<SugestoesJuncao> {
+  const q = new URLSearchParams()
+  if (params.confianca) q.set('confianca', params.confianca)
+  if (params.pagina) q.set('pagina', String(params.pagina))
+  if (params.por_pagina) q.set('por_pagina', String(params.por_pagina))
+  const s = q.toString()
+  return requisitar(`/api/custo/sugestoes-juncao${s ? `?${s}` : ''}`)
 }
 
 // ---- Ficha do veículo (identidade + custo + notas) ----

@@ -81,13 +81,13 @@ function Formulario({ inicial, salvando, erro, onSalvar, onCancelar }: Formulari
 
   return (
     <form onSubmit={enviar} className="card border border-blue-200 p-5">
-      <p className="text-sm font-semibold text-gray-900">
+      <p className="text-sm font-semibold text-[var(--texto)]">
         {inicial ? 'Editar categoria' : 'Nova categoria'}
       </p>
 
       <div className="mt-4 grid gap-4 sm:grid-cols-2">
         <label className="block">
-          <span className="text-xs font-medium text-gray-600">Nome da categoria</span>
+          <span className="text-xs font-medium text-[var(--texto-medio)]">Nome da categoria</span>
           <input
             className="campo mt-1"
             value={nome}
@@ -98,7 +98,7 @@ function Formulario({ inicial, salvando, erro, onSalvar, onCancelar }: Formulari
         </label>
 
         <label className="block">
-          <span className="text-xs font-medium text-gray-600">Trocar a cada (dias) — opcional</span>
+          <span className="text-xs font-medium text-[var(--texto-medio)]">Trocar a cada (dias) — opcional</span>
           <input
             className="campo mt-1"
             value={dias}
@@ -110,20 +110,20 @@ function Formulario({ inicial, salvando, erro, onSalvar, onCancelar }: Formulari
       </div>
 
       <label className="mt-4 block">
-        <span className="text-xs font-medium text-gray-600">Palavras-chave</span>
+        <span className="text-xs font-medium text-[var(--texto-medio)]">Palavras-chave</span>
         <input
           className="campo mt-1"
           value={palavras}
           onChange={(e) => setPalavras(e.target.value)}
           placeholder="FILTRO, ELEMENTO FILTRANTE"
         />
-        <span className="mt-1 block text-xs text-gray-500">
+        <span className="mt-1 block text-xs text-[var(--texto-2)]">
           Separe por vírgula — ex: FILTRO, ELEMENTO FILTRANTE
         </span>
       </label>
 
       <div className="mt-4 space-y-2">
-        <label className="flex items-start gap-2 text-sm text-gray-700">
+        <label className="flex items-start gap-2 text-sm text-[var(--texto-medio)]">
           <input
             type="checkbox"
             className="mt-0.5 h-4 w-4"
@@ -132,7 +132,7 @@ function Formulario({ inicial, salvando, erro, onSalvar, onCancelar }: Formulari
           />
           <span>Costuma servir entre anos da mesma geração</span>
         </label>
-        <label className="flex items-start gap-2 text-sm text-gray-700">
+        <label className="flex items-start gap-2 text-sm text-[var(--texto-medio)]">
           <input
             type="checkbox"
             className="mt-0.5 h-4 w-4"
@@ -144,7 +144,7 @@ function Formulario({ inicial, salvando, erro, onSalvar, onCancelar }: Formulari
       </div>
 
       <label className="mt-4 block">
-        <span className="text-xs font-medium text-gray-600">Observação — opcional</span>
+        <span className="text-xs font-medium text-[var(--texto-medio)]">Observação — opcional</span>
         <textarea
           className="campo mt-1 h-20 resize-none"
           value={observacao}
@@ -169,7 +169,7 @@ function Formulario({ inicial, salvando, erro, onSalvar, onCancelar }: Formulari
         <button
           type="button"
           onClick={onCancelar}
-          className="min-h-[44px] rounded-full border border-gray-200 bg-white px-5 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-50"
+          className="min-h-[44px] rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] px-5 text-sm font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil)]"
         >
           Cancelar
         </button>
@@ -202,12 +202,12 @@ function Cartao({
     <div className="card p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <p className="font-medium text-gray-900">{categoria.categoria}</p>
+          <p className="font-medium text-[var(--texto)]">{categoria.categoria}</p>
           <div className="mt-2 flex flex-wrap gap-1.5">
             {chips(categoria.palavras_chave).map((palavra) => (
               <span
                 key={palavra}
-                className="rounded-full bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-600"
+                className="rounded-full bg-[var(--fundo-sutil-2)] px-2.5 py-1 text-xs font-medium text-[var(--texto-medio)]"
               >
                 {palavra}
               </span>
@@ -218,7 +218,7 @@ function Cartao({
         <div className="flex shrink-0 flex-wrap items-center gap-2">
           <span
             className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
-              serveEntreAnos ? 'bg-green-100 text-green-700' : 'bg-gray-100 text-gray-600'
+              serveEntreAnos ? 'bg-green-100 text-green-700' : 'bg-[var(--fundo-sutil-2)] text-[var(--texto-medio)]'
             }`}
           >
             {serveEntreAnos ? 'serve entre anos' : 'específica por ano'}
@@ -237,14 +237,14 @@ function Cartao({
       </div>
 
       {categoria.observacao && (
-        <p className="mt-3 text-sm text-gray-600">{categoria.observacao}</p>
+        <p className="mt-3 text-sm text-[var(--texto-medio)]">{categoria.observacao}</p>
       )}
 
       <div className="mt-4 flex flex-wrap gap-2">
         <button
           type="button"
           onClick={onEditar}
-          className="min-h-[40px] rounded-full border border-gray-200 bg-white px-4 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-50"
+          className="min-h-[40px] rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] px-4 text-sm font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil)]"
         >
           Editar
         </button>
@@ -261,7 +261,7 @@ function Cartao({
             <button
               type="button"
               onClick={onCancelarExclusao}
-              className="min-h-[40px] rounded-full border border-gray-200 bg-white px-4 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-50"
+              className="min-h-[40px] rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] px-4 text-sm font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil)]"
             >
               Cancelar
             </button>
@@ -270,7 +270,7 @@ function Cartao({
           <button
             type="button"
             onClick={onExcluir}
-            className="min-h-[40px] rounded-full border border-red-200 bg-white px-4 text-sm font-medium text-red-600 transition-colors hover:bg-red-50"
+            className="min-h-[40px] rounded-full border border-red-200 bg-[var(--fundo-elevado)] px-4 text-sm font-medium text-red-600 transition-colors hover:bg-red-50"
           >
             Excluir
           </button>
@@ -339,10 +339,10 @@ export default function CategoriasPeca() {
     <section className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="max-w-2xl">
-          <h2 className="text-lg font-semibold tracking-tight text-gray-900">
+          <h2 className="text-lg font-semibold tracking-tight text-[var(--texto)]">
             Categorias de peça
           </h2>
-          <p className="mt-1 text-sm text-gray-600">
+          <p className="mt-1 text-sm text-[var(--texto-medio)]">
             Esta tabela diz se uma peça comprada pra um caminhão costuma servir em outro ano do
             mesmo modelo. Filtro, bateria e óleo geralmente servem; motor, injeção e câmbio são
             específicos por ano. O sistema sugere a categoria pela palavra-chave da descrição da
@@ -386,7 +386,7 @@ export default function CategoriasPeca() {
 
       {!isLoading && (categorias ?? []).length === 0 && formulario !== 'novo' && (
         <div className="card p-5">
-          <p className="text-sm text-gray-600">
+          <p className="text-sm text-[var(--texto-medio)]">
             Nenhuma categoria cadastrada ainda. Clique em "+ Nova categoria" pra começar (ex.:
             Filtro, Bateria, Óleo).
           </p>

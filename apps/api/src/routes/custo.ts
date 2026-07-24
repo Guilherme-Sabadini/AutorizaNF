@@ -14,28 +14,44 @@ import { Hono, type Context } from 'hono';
 import {
   compararDoisFornecedores,
   comprasDoProduto,
+  panoramaProdutos,
+  panoramaMovimento,
+  chaveProduto,
   custoPorModelo,
   classificarPeca,
   rankingFornecedores,
+  melhorFornecedorPorCategoria,
+  compararPecasPorFornecedorNoModelo,
   trocasPrecipitadas,
   serieMensal,
   analisarSeriePreco,
+  medianaCentavos,
+  aplicarFiltros,
+  sugerirJuncoes,
+  gastoPorCategoria,
+  itensCarosDoFornecedor,
+  type CanonicoParaJuntar,
+  type FiltrosCusto,
   type ItemHistorico,
   type NotaVeiculo,
   type ItemVeiculo,
+  type RegraCategoriaPeca,
   type VeiculoFrota,
 } from '../lib/custo';
 import {
   carregarComprasDePeca,
   carregarItensHistorico,
+  dataDaCompra,
   regraDaCategoria,
   type CategoriaPeca,
 } from '../lib/custo-consulta';
 import { limparNomeProduto } from '../lib/custo';
 import { normalizarPlacas } from '../lib/placa';
+import { sugerirCategoriasComIa } from '../lib/ia-categoria';
+import { lerPaginacao } from '../lib/paginacao';
 import type { Variables } from '../middleware/autenticacao';
 
-type Bindings = { DB: D1Database };
+type Bindings = { DB: D1Database; ANTHROPIC_API_KEY?: string };
 const custoRouter = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
 /** Lista canônica de placas da nota (mesma leitura tolerante do notas.ts). */
@@ -78,6 +94,194 @@ async function auditar(
     .run();
 }
 
+/**
+ * Rótulo do grupo que junta as placas que aparecem em nota mas NÃO estão no
+ * cadastro de veículos. Sem acento e já normalizado (normalizarModelo não muda),
+ * pra a comparação com `m.modelo` ser direta.
+ */
+const MODELO_SEM_CADASTRO = 'VEICULO NAO CADASTRADO';
+
+/** Só letras/números de um CNPJ (aceita o alfanumérico de 2026), maiúsculo. */
+function chaveCnpj(v: string | null | undefined): string {
+  return (v ?? '').replace(/[^0-9A-Za-z]/g, '').toUpperCase();
+}
+
+/** Lê os filtros da querystring (F2/F3). Campo vazio = não filtra. */
+function lerFiltrosCusto(
+  c: Context<{ Bindings: Bindings; Variables: Variables }>
+): FiltrosCusto {
+  const texto = (k: string) => {
+    const v = c.req.query(k);
+    return v && v.trim() ? v.trim() : undefined;
+  };
+  const diasParam = c.req.query('dias');
+  const dias =
+    diasParam == null || diasParam === '' || diasParam === 'tudo'
+      ? undefined
+      : Math.min(Math.max(Number(diasParam) || 0, 0), 3650) || undefined;
+  return {
+    cnpj: texto('fornecedor'),
+    categoria: texto('categoria'),
+    modelo: texto('modelo'),
+    placa: texto('placa'),
+    dias,
+  };
+}
+
+/** Carrega as regras de categoria (só quando o filtro de categoria é usado). */
+async function regrasPeca(db: D1Database): Promise<RegraCategoriaPeca[]> {
+  const { results } = await db
+    .prepare(
+      'SELECT id, categoria, palavras_chave, compativel_entre_anos, essencial, intervalo_dias, observacao FROM categorias_peca'
+    )
+    .all<CategoriaPeca>();
+  return (results ?? []).map(regraDaCategoria);
+}
+
+/**
+ * Histórico de itens já FILTRADO (F3). Recusada sai por padrão (decisão do dono:
+ * nota recusada não conta na comparação de preço). Regras só são carregadas se o
+ * filtro de categoria for usado — evita uma viagem à toa.
+ */
+async function itensFiltrados(
+  c: Context<{ Bindings: Bindings; Variables: Variables }>,
+  filtros: FiltrosCusto
+): Promise<ItemHistorico[]> {
+  const itens = await carregarItensHistorico(c.env.DB);
+  const regras = filtros.categoria ? await regrasPeca(c.env.DB) : [];
+  return aplicarFiltros(itens, filtros, regras, Date.now());
+}
+
+/**
+ * Busca livre em memória: casa qualquer PEDAÇO do texto, sem acento e sem
+ * ligar pra maiúscula. Vale pra nome do produto, código, nº de peça, NCM e
+ * nome do fornecedor — é o campo único de busca das lentes.
+ */
+function casaBusca(termo: string, ...campos: (string | null | undefined)[]): boolean {
+  const alvo = normalizarTexto(termo);
+  if (!alvo) return true;
+  return campos.some((campo) => campo && normalizarTexto(String(campo)).includes(alvo));
+}
+
+function normalizarTexto(v: string): string {
+  return v
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .trim();
+}
+
+/**
+ * Fatia uma lista já pronta e monta o bloco `paginacao` do contrato. As lentes
+ * calculam tudo em memória (o histórico inteiro é pequeno e vem numa consulta
+ * só), então paginar aqui é o que evita mandar lista gigante pro navegador.
+ */
+function paginarLista<T>(lista: T[], paginaQ?: string, porPaginaQ?: string) {
+  const pag = lerPaginacao(paginaQ, porPaginaQ, 30);
+  if (!pag.paginado) {
+    return {
+      pagina: lista,
+      paginacao: { pagina: 1, por_pagina: lista.length, total: lista.length, total_paginas: 1 },
+    };
+  }
+  const total = lista.length;
+  const total_paginas = Math.max(1, Math.ceil(total / pag.porPagina));
+  const paginaSegura = Math.min(pag.pagina, total_paginas);
+  const inicio = (paginaSegura - 1) * pag.porPagina;
+  return {
+    pagina: lista.slice(inicio, inicio + pag.porPagina),
+    paginacao: { pagina: paginaSegura, por_pagina: pag.porPagina, total, total_paginas },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// GET /api/custo/comparacao — a lente "mesmo item, fornecedor diferente", mas
+// SEM esconder nada. `modo=tudo` traz também o que empatou e o que só tem um
+// fornecedor, cada um com o motivo escrito; `modo=importa` (padrão) traz só
+// onde dá pra economizar. Aceita busca, filtros e paginação.
+// ---------------------------------------------------------------------------
+custoRouter.get('/comparacao', async (c) => {
+  const filtros = lerFiltrosCusto(c);
+  const itens = await itensFiltrados(c, filtros);
+  const todas = panoramaProdutos(itens);
+
+  const contadores = {
+    oportunidade: todas.filter((l) => l.estado === 'oportunidade').length,
+    empate: todas.filter((l) => l.estado === 'empate').length,
+    sem_comparacao: todas.filter((l) => l.estado === 'sem_comparacao').length,
+    total: todas.length,
+  };
+
+  const modo = c.req.query('modo') === 'tudo' ? 'tudo' : 'importa';
+  const busca = (c.req.query('busca') ?? '').trim();
+  const filtradas = todas
+    .filter((l) => (modo === 'tudo' ? true : l.estado === 'oportunidade'))
+    .filter((l) =>
+      casaBusca(
+        busca,
+        l.descricao,
+        l.ncm,
+        l.numero_peca,
+        ...l.fornecedores.map((f) => f.fornecedor),
+        ...l.fornecedores.map((f) => f.descricao)
+      )
+    );
+
+  const { pagina, paginacao } = paginarLista(
+    filtradas,
+    c.req.query('pagina'),
+    c.req.query('por_pagina')
+  );
+  return c.json({ ok: true, linhas: pagina, paginacao, contadores, modo });
+});
+
+// ---------------------------------------------------------------------------
+// GET /api/custo/movimento — o que aconteceu com o preço de cada produto no
+// MESMO fornecedor. `lente=subiu` (padrão) | `melhorou` (as quedas) | `tudo`.
+// Nada some: neutro e histórico curto aparecem quando `modo=tudo`.
+// ---------------------------------------------------------------------------
+custoRouter.get('/movimento', async (c) => {
+  const filtros = lerFiltrosCusto(c);
+  const itens = await itensFiltrados(c, filtros);
+
+  const limiarQ = Number(c.req.query('limiar'));
+  const limiar = Number.isFinite(limiarQ) && limiarQ > 0 ? Math.min(limiarQ, 100) : undefined;
+  const todas = panoramaMovimento(itens, limiar);
+
+  const contadores = {
+    subiu: todas.filter((l) => l.estado === 'subiu').length,
+    caiu: todas.filter((l) => l.estado === 'caiu').length,
+    neutro: todas.filter((l) => l.estado === 'neutro').length,
+    historico_curto: todas.filter((l) => l.estado === 'historico_curto').length,
+    total: todas.length,
+  };
+
+  const lente = c.req.query('lente') ?? 'subiu';
+  const modo = c.req.query('modo') === 'tudo' ? 'tudo' : 'importa';
+  const busca = (c.req.query('busca') ?? '').trim();
+
+  const daLente = (l: (typeof todas)[number]) => {
+    // "Tudo" é tudo mesmo, em qualquer lente: se você buscar um produto que
+    // CAIU estando na lente "Subiu", ele tem que aparecer (marcado "Caiu") —
+    // sumir seria a tela mentindo que o produto não existe.
+    if (modo === 'tudo') return true;
+    if (lente === 'melhorou') return l.estado === 'caiu';
+    if (lente === 'tudo') return l.estado === 'subiu' || l.estado === 'caiu';
+    return l.estado === 'subiu';
+  };
+
+  const filtradas = todas
+    .filter(daLente)
+    .filter((l) => casaBusca(busca, l.descricao, l.fornecedor, l.chave));
+
+  const { pagina, paginacao } = paginarLista(
+    filtradas,
+    c.req.query('pagina'),
+    c.req.query('por_pagina')
+  );
+  return c.json({ ok: true, linhas: pagina, paginacao, contadores, lente, modo });
+});
+
 // ---------------------------------------------------------------------------
 // GET /api/custo/serie?meses=12 — a curva de gasto (gráfico da visão geral).
 // Usa o valor LÍQUIDO da nota (o canônico do projeto), não a soma dos itens:
@@ -89,7 +293,7 @@ custoRouter.get('/serie', async (c) => {
   const [notasRes, itensRes] = await c.env.DB.batch<Record<string, unknown>>([
     c.env.DB.prepare(
       // Descartada não conta no gasto (saiu da fila, não é despesa nossa).
-      `SELECT valor, criada_em, emitente_cnpj, emitente_nome, categoria
+      `SELECT valor, criada_em, data_emissao, emitente_cnpj, emitente_nome, categoria
          FROM notas WHERE status != 'recusada' AND descartada = 0`
     ),
     c.env.DB.prepare(
@@ -100,23 +304,35 @@ custoRouter.get('/serie', async (c) => {
     ),
   ]);
 
-  const notas = (notasRes.results ?? []) as Array<{
+  let notas = ((notasRes.results ?? []) as Array<{
     valor: number | null;
     criada_em: string;
+    data_emissao: string | null;
     emitente_cnpj: string | null;
     emitente_nome: string | null;
     categoria: string | null;
-  }>;
+  }>).map((n) => ({
+    ...n,
+    // O gasto pertence ao mês da COMPRA (emissão), não ao mês em que a nota foi
+    // importada — senão um lote de notas de junho aparece todo em julho.
+    data: dataDaCompra(n.data_emissao, n.criada_em),
+  }));
+
+  // Filtro de fornecedor (F3): a curva passa a ser só o gasto desse fornecedor.
+  // Categoria NÃO filtra a curva aqui — ela vem do valor total da nota (líquido),
+  // e uma nota mistura várias categorias; filtrar a curva por categoria mentiria.
+  const alvoCnpj = chaveCnpj(c.req.query('fornecedor'));
+  if (alvoCnpj) notas = notas.filter((n) => chaveCnpj(n.emitente_cnpj) === alvoCnpj);
 
   const agora = Date.now();
   const serie = serieMensal(
-    notas.map((n) => ({ data: n.criada_em, valor: n.valor ?? 0 })),
+    notas.map((n) => ({ data: n.data, valor: n.valor ?? 0 })),
     { agora, meses }
   );
 
   // Janela do gráfico (do 1º dia do 1º mês da série) pros recortes de apoio.
   const inicio = `${serie[0]?.mes ?? '0000-00'}-01`;
-  const noPeriodo = notas.filter((n) => n.criada_em.slice(0, 7) >= (serie[0]?.mes ?? ''));
+  const noPeriodo = notas.filter((n) => n.data.slice(0, 7) >= (serie[0]?.mes ?? ''));
 
   const somaPor = (chave: (n: (typeof notas)[number]) => string | null) => {
     const acc = new Map<string, { total: number; notas: number }>();
@@ -133,9 +349,28 @@ custoRouter.get('/serie', async (c) => {
       .sort((x, y) => y.total - x.total);
   };
 
-  const analise = analisarSeriePreco(
-    serie.filter((p) => p.total > 0).map((p) => ({ data: `${p.mes}-01`, preco: p.total }))
-  );
+  // "Direção do gasto" e "último mês vs normal": gasto mensal NÃO é preço — um mês
+  // pode legitimamente ser 100x outro (compra de veículo, backlog importado em
+  // lote). Usar aqui a análise de série de PREÇO cuspia número-lixo (ex.:
+  // +68926% quando julho tinha o backlog inteiro e maio quase nada). Regra
+  // robusta: só reporta com base sólida — meses COMPLETOS (o corrente é parcial,
+  // fica de fora), no mínimo 3 meses com gasto — e a variação é CAPADA. Sem isso,
+  // devolve null (a tela mostra "—", que é honesto: ainda não há "normal").
+  const completos = serie.slice(0, -1).filter((p) => p.total > 0);
+  let tendencia: 'subindo' | 'caindo' | 'estavel' | null = null;
+  let variacao_pct: number | null = null;
+  if (completos.length >= 3) {
+    const totais = completos.map((p) => p.total);
+    const base = medianaCentavos(totais.slice(0, -1));
+    if (base > 0) {
+      variacao_pct = Math.max(-99, Math.min(999, Math.round((totais[totais.length - 1] / base - 1) * 100)));
+      const metade = Math.floor(totais.length / 2);
+      const velha = medianaCentavos(totais.slice(0, metade));
+      const nova = medianaCentavos(totais.slice(metade));
+      const t = velha > 0 ? (nova / velha - 1) * 100 : 0;
+      tendencia = t >= 15 ? 'subindo' : t <= -15 ? 'caindo' : 'estavel';
+    }
+  }
 
   const estatisticas = (itensRes.results?.[0] ?? {}) as Record<string, number>;
 
@@ -144,11 +379,13 @@ custoRouter.get('/serie', async (c) => {
     inicio,
     serie,
     total_periodo: serie.reduce((s, p) => s + p.total, 0),
-    // Direção do gasto mês a mês (o motor de série reaproveitado no agregado).
-    tendencia: analise?.tendencia ?? null,
-    variacao_pct: analise?.variacao_pct ?? null,
-    top_fornecedores: somaPor((n) => n.emitente_nome ?? n.emitente_cnpj).slice(0, 8),
-    por_categoria: somaPor((n) => n.categoria).slice(0, 10),
+    // Direção do gasto mês a mês (robusto: só com histórico de meses completos).
+    tendencia,
+    variacao_pct,
+    // Sem corte: a LISTA INTEIRA vai pra tela, que mostra as maiores no gráfico
+    // (barra demais vira borrão) e oferece "ver a lista completa" embaixo.
+    top_fornecedores: somaPor((n) => n.emitente_nome ?? n.emitente_cnpj),
+    por_categoria: somaPor((n) => n.categoria),
     itens: estatisticas.itens ?? 0,
     canonicos: estatisticas.canonicos ?? 0,
     fornecedores_com_item: estatisticas.fornecedores ?? 0,
@@ -159,14 +396,183 @@ custoRouter.get('/serie', async (c) => {
 // GET /api/custo/fornecedores — ranking pelos produtos que repetem entre eles.
 // ---------------------------------------------------------------------------
 custoRouter.get('/fornecedores', async (c) => {
-  const itens = await carregarItensHistorico(c.env.DB);
+  const itens = await itensFiltrados(c, lerFiltrosCusto(c));
   const ranking = rankingFornecedores(itens);
+
+  // Resolve CNPJ → id do fornecedor cadastrado (pra o nome virar link pro
+  // detalhe do fornecedor — F4 "espalhar"). Em blocos de 50 (limite do D1).
+  const cnpjs = [...new Set(ranking.map((f) => f.cnpj).filter((v): v is string => !!v))];
+  const idPorCnpj = new Map<string, string>();
+  for (let i = 0; i < cnpjs.length; i += 50) {
+    const bloco = cnpjs.slice(i, i + 50);
+    const { results } = await c.env.DB.prepare(
+      `SELECT id, cnpj FROM fornecedores WHERE cnpj IN (${bloco.map(() => '?').join(',')})`
+    )
+      .bind(...bloco)
+      .all<{ id: string; cnpj: string }>();
+    for (const r of results ?? []) idPorCnpj.set(r.cnpj, r.id);
+  }
+
+  // ESTADO de cada fornecedor — inclusive quem não tem nada a apontar. Sem
+  // isso, "não aparece" é indistinguível de "está tudo certo com ele".
+  const comEstado = ranking.map((f) => {
+    const fornecedor_id = idPorCnpj.get(f.cnpj ?? '') ?? null;
+    if (f.produtos_comparados === 0) {
+      return {
+        ...f,
+        fornecedor_id,
+        estado: 'sem_comparacao' as const,
+        motivo:
+          'Nenhum produto dele repete em outro fornecedor — não dá pra dizer se cobra caro ou barato.',
+      };
+    }
+    const n = f.produtos_comparados;
+    const produtos = n === 1 ? '1 produto' : `${n} produtos`;
+    // "Cobra mais" NÃO pode depender do sobrepreço anual: a projeção só existe
+    // com repetição de compra comprovada, então um fornecedor caro com compra
+    // única cairia em "melhor preço" — mentira. O que define é o índice de preço
+    // (quanto acima do mais barato ele cobra), que não depende de volume.
+    if (f.sobrepreco_anual > 0 || (f.indice_preco != null && f.indice_preco > 100)) {
+      const projecao =
+        f.sobrepreco_anual > 0
+          ? ''
+          : ' Ainda sem repetição de compra pra projetar quanto isso custa no ano.';
+      return {
+        ...f,
+        fornecedor_id,
+        estado: 'cobra_mais' as const,
+        motivo: `É mais caro em ${f.vezes_mais_caro} de ${produtos} que dá pra comparar.${projecao}`,
+      };
+    }
+    return {
+      ...f,
+      fornecedor_id,
+      estado: 'melhor_preco' as const,
+      motivo: `Nunca sai mais caro ${n === 1 ? 'no' : 'nos'} ${produtos} que dá pra comparar.`,
+    };
+  });
+
+  const contadores = {
+    cobra_mais: comEstado.filter((f) => f.estado === 'cobra_mais').length,
+    melhor_preco: comEstado.filter((f) => f.estado === 'melhor_preco').length,
+    sem_comparacao: comEstado.filter((f) => f.estado === 'sem_comparacao').length,
+    total: comEstado.length,
+  };
+
+  const modo = c.req.query('modo') === 'tudo' ? 'tudo' : 'importa';
+  const busca = (c.req.query('busca') ?? '').trim();
+  const filtrados = comEstado
+    .filter((f) => (modo === 'tudo' ? true : f.estado === 'cobra_mais'))
+    .filter((f) => casaBusca(busca, f.fornecedor, f.cnpj));
+
+  const { pagina, paginacao } = paginarLista(
+    filtrados,
+    c.req.query('pagina'),
+    c.req.query('por_pagina')
+  );
+
   return c.json({
     ok: true,
-    ranking,
+    ranking: pagina,
+    paginacao,
+    contadores,
+    modo,
     total_sobrepreco_anual: ranking.reduce((s, f) => s + f.sobrepreco_anual, 0),
     fornecedores: ranking.length,
     comparaveis: ranking.filter((f) => f.produtos_comparados > 0).length,
+  });
+});
+
+// ---------------------------------------------------------------------------
+// GET /api/custo/fornecedor-itens?cnpj=<> — onde ESTE fornecedor cobra mais que
+// o mais barato, item a item (a munição pra negociar). Respeita os filtros de
+// período/categoria; ignora o filtro de fornecedor (o cnpj vem no parâmetro).
+// ---------------------------------------------------------------------------
+custoRouter.get('/fornecedor-itens', async (c) => {
+  const cnpj = c.req.query('cnpj') ?? '';
+  if (!cnpj) return c.json({ ok: false, erro: 'Informe o fornecedor.' }, 400);
+  const filtros = lerFiltrosCusto(c);
+  const itens = await itensFiltrados(c, { ...filtros, cnpj: undefined });
+  const detalhe = itensCarosDoFornecedor(itens, cnpj);
+  return c.json({ ok: true, ...detalhe });
+});
+
+// ---------------------------------------------------------------------------
+// GET /api/custo/melhor-por-categoria — quem entrega mais barato em cada
+// categoria de peça (F1). Recorta por categoria/período; ignora o filtro de
+// fornecedor (a lente é justamente comparar fornecedores entre si).
+// ---------------------------------------------------------------------------
+custoRouter.get('/melhor-por-categoria', async (c) => {
+  const filtros = lerFiltrosCusto(c);
+  const itens = await itensFiltrados(c, { ...filtros, cnpj: undefined });
+  const regras = await regrasPeca(c.env.DB);
+  const todas = melhorFornecedorPorCategoria(itens, regras);
+
+  // Estado da CATEGORIA: dá pra economizar, empatou, ou nem dá pra comparar.
+  const comEstado = todas.map((cat) => {
+    const sobrepreco = cat.ranking.reduce((t, f) => t + f.sobrepreco_anual, 0);
+    if (cat.comparaveis < 2) {
+      return {
+        ...cat,
+        sobrepreco_anual: sobrepreco,
+        estado: 'sem_comparacao' as const,
+        motivo:
+          cat.fornecedores === 1
+            ? 'Só um fornecedor nesta categoria — não há com quem comparar.'
+            : `${cat.fornecedores} fornecedores nesta categoria, mas nenhum produto repete entre eles.`,
+      };
+    }
+    // Mesma lição do ranking: "empate" tem que olhar o ÍNDICE de preço, não o
+    // sobrepreço anual — que é 0 sempre que ainda não há repetição de compra.
+    const algumCobraMais = cat.ranking.some((f) => f.indice_preco != null && f.indice_preco > 100);
+    if (sobrepreco <= 0 && !algumCobraMais) {
+      return {
+        ...cat,
+        sobrepreco_anual: sobrepreco,
+        estado: 'empate' as const,
+        motivo: `${cat.comparaveis} fornecedores comparáveis e nenhum cobra a mais — sem diferença de preço.`,
+      };
+    }
+    return {
+      ...cat,
+      sobrepreco_anual: sobrepreco,
+      estado: 'com_oportunidade' as const,
+      motivo: `${cat.melhor?.fornecedor ?? 'Um fornecedor'} é o mais barato entre ${cat.comparaveis} comparáveis.`,
+    };
+  });
+
+  const contadores = {
+    com_oportunidade: comEstado.filter((c2) => c2.estado === 'com_oportunidade').length,
+    empate: comEstado.filter((c2) => c2.estado === 'empate').length,
+    sem_comparacao: comEstado.filter((c2) => c2.estado === 'sem_comparacao').length,
+    total: comEstado.length,
+  };
+
+  const modo = c.req.query('modo') === 'tudo' ? 'tudo' : 'importa';
+  const busca = (c.req.query('busca') ?? '').trim();
+  const filtradas = comEstado
+    .filter((c2) => (modo === 'tudo' ? true : c2.estado === 'com_oportunidade'))
+    .filter((c2) =>
+      casaBusca(busca, c2.categoria, ...c2.ranking.map((f) => f.fornecedor))
+    );
+
+  const { pagina, paginacao } = paginarLista(
+    filtradas,
+    c.req.query('pagina'),
+    c.req.query('por_pagina')
+  );
+
+  return c.json({
+    ok: true,
+    categorias: pagina,
+    paginacao,
+    contadores,
+    modo,
+    total_categorias: todas.length,
+    economia_anual: todas.reduce(
+      (s, cat) => s + cat.ranking.reduce((t, f) => t + f.sobrepreco_anual, 0),
+      0
+    ),
   });
 });
 
@@ -177,7 +583,11 @@ custoRouter.get('/fornecedores', async (c) => {
 custoRouter.get('/comparar', async (c) => {
   const a = (c.req.query('a') ?? '').replace(/\D/g, '');
   const b = (c.req.query('b') ?? '').replace(/\D/g, '');
-  const itens = await carregarItensHistorico(c.env.DB);
+  // Categoria/período recortam o universo; o CNPJ do filtro NÃO se aplica aqui
+  // (o comparador escolhe os dois fornecedores a dedo — filtrar por um só
+  // esvaziaria a comparação).
+  const filtros = lerFiltrosCusto(c);
+  const itens = await itensFiltrados(c, { ...filtros, cnpj: undefined });
 
   // Fornecedores disponíveis (quem tem item com preço) — pro seletor da tela.
   const nomes = new Map<string, { nome: string; itens: number }>();
@@ -188,9 +598,39 @@ custoRouter.get('/comparar', async (c) => {
     atual.itens += 1;
     nomes.set(it.cnpj, atual);
   }
+  // Quem dá pra comparar com A: quem vende ALGUM produto que A também vende
+  // (mesma identidade de produto). Assim o 2º seletor da tela só oferece dupla
+  // que rende comparação de verdade, em vez de deixar você descobrir depois.
+  const emComumComA = new Map<string, number>();
+  if (a) {
+    const chavesDeA = new Set<string>();
+    for (const it of itens) {
+      if (it.cnpj !== a) continue;
+      const ch = chaveProduto(it);
+      if (ch) chavesDeA.add(ch);
+    }
+    const jaContado = new Map<string, Set<string>>();
+    for (const it of itens) {
+      if (!it.cnpj || it.cnpj === a) continue;
+      const ch = chaveProduto(it);
+      if (!ch || !chavesDeA.has(ch)) continue;
+      const vistos = jaContado.get(it.cnpj) ?? new Set<string>();
+      if (vistos.has(ch)) continue;
+      vistos.add(ch);
+      jaContado.set(it.cnpj, vistos);
+      emComumComA.set(it.cnpj, (emComumComA.get(it.cnpj) ?? 0) + 1);
+    }
+  }
+
   const disponiveis = [...nomes.entries()]
-    .map(([cnpj, v]) => ({ cnpj, nome: v.nome, itens: v.itens }))
-    .sort((x, y) => y.itens - x.itens);
+    .map(([cnpj, v]) => ({
+      cnpj,
+      nome: v.nome,
+      itens: v.itens,
+      // null = ninguém escolheu o A ainda; número = itens que dá pra comparar
+      itens_em_comum: a ? (cnpj === a ? null : (emComumComA.get(cnpj) ?? 0)) : null,
+    }))
+    .sort((x, y) => (y.itens_em_comum ?? 0) - (x.itens_em_comum ?? 0) || y.itens - x.itens);
 
   if (!a || !b) return c.json({ ok: true, disponiveis, comparacao: null });
 
@@ -213,12 +653,16 @@ custoRouter.get('/modelos', async (c) => {
   const diasParam = c.req.query('dias');
   const dias = diasParam === 'tudo' ? null : Math.min(Math.max(Number(diasParam) || 365, 1), 3650);
 
-  // Nota DESCARTADA não conta no gasto do veículo/modelo. Duas versões do mesmo
-  // filtro: sem prefixo (consulta só em `notas`) e com `n.` (consulta com JOIN).
-  const filtroPlaca = `descartada = 0 AND ((placa IS NOT NULL AND placa != '') OR (placas IS NOT NULL AND placas != '' AND placas != '[]'))`;
-  const filtroPlacaN = `n.descartada = 0 AND ((n.placa IS NOT NULL AND n.placa != '') OR (n.placas IS NOT NULL AND n.placas != '' AND n.placas != '[]'))`;
+  // Nota DESCARTADA ou RECUSADA não conta no gasto do veículo/modelo (recusada
+  // não é despesa — mesma regra da fonte SQL_ITENS_HISTORICO, pra os totais
+  // baterem entre as lentes). Duas versões do mesmo filtro: sem prefixo (consulta
+  // só em `notas`) e com `n.` (consulta com JOIN).
+  const filtroPlaca = `descartada = 0 AND status != 'recusada' AND ((placa IS NOT NULL AND placa != '') OR (placas IS NOT NULL AND placas != '' AND placas != '[]'))`;
+  const filtroPlacaN = `n.descartada = 0 AND n.status != 'recusada' AND ((n.placa IS NOT NULL AND n.placa != '') OR (n.placas IS NOT NULL AND n.placas != '' AND n.placas != '[]'))`;
   const [notasRes, itensRes, frotaRes, categoriasRes] = await c.env.DB.batch<Record<string, unknown>>([
-    c.env.DB.prepare(`SELECT id, valor, criada_em, placa, placas FROM notas WHERE ${filtroPlaca}`),
+    c.env.DB.prepare(
+      `SELECT id, valor, criada_em, data_emissao, placa, placas FROM notas WHERE ${filtroPlaca}`
+    ),
     c.env.DB.prepare(
       `SELECT i.nota_id, i.descricao, i.descricao_base, i.valor_total
          FROM nota_itens i JOIN notas n ON n.id = i.nota_id
@@ -234,12 +678,13 @@ custoRouter.get('/modelos', async (c) => {
     id: string;
     valor: number | null;
     criada_em: string;
+    data_emissao: string | null;
     placa: string | null;
     placas: string | null;
   }>).map((n) => ({
     id: n.id,
     valor: n.valor ?? 0,
-    data: n.criada_em,
+    data: dataDaCompra(n.data_emissao, n.criada_em),
     placas: lerPlacas(n.placas, n.placa),
   }));
 
@@ -260,12 +705,31 @@ custoRouter.get('/modelos', async (c) => {
   const categorias = (categoriasRes.results ?? []) as unknown as CategoriaPeca[];
   const regras = categorias.map(regraDaCategoria);
 
-  const modelos = custoPorModelo(notas, itens, frota, { agora: Date.now(), dias });
+  // PLACA FORA DO CADASTRO: a lente por modelo percorre a FROTA, então o gasto
+  // de uma placa que não está em `veiculos` sumia da tela sem avisar (25 notas
+  // em produção, 23/07/2026). Agora essas placas entram num grupo próprio — o
+  // total da aba passa a fechar — e a tela avisa pra cadastrar/corrigir.
+  const placasDaFrota = new Set(frota.map((v) => v.placa));
+  const orfas = [...new Set(notas.flatMap((n) => n.placas))].filter((p) => !placasDaFrota.has(p));
+  const frotaCompleta: VeiculoFrota[] = [
+    ...frota,
+    ...orfas.map((placa) => ({
+      placa,
+      marca_modelo: MODELO_SEM_CADASTRO,
+      ano_modelo: null,
+      tipo: null,
+    })),
+  ];
+
+  const modelos = custoPorModelo(notas, itens, frotaCompleta, { agora: Date.now(), dias });
+  const grupoSemCadastro = modelos.find((m) => m.modelo === MODELO_SEM_CADASTRO);
 
   // Pra cada modelo, classifica os itens que mais pesaram e diz o que a tabela
   // (editável) sugere sobre servir entre anos. SUGERE — quem confirma é você.
   const comCategoria = modelos.map((m) => ({
     ...m,
+    sem_cadastro: m.modelo === MODELO_SEM_CADASTRO,
+    rotulo: m.modelo === MODELO_SEM_CADASTRO ? 'Placa fora do cadastro de veículos' : m.rotulo,
     top_itens: m.top_itens.map((it) => {
       const categoria = classificarPeca(it.descricao, regras);
       const regra = categoria ? regras.find((r) => r.categoria === categoria) : undefined;
@@ -283,7 +747,31 @@ custoRouter.get('/modelos', async (c) => {
     modelos: comCategoria,
     total: comCategoria.reduce((s, m) => s + m.total, 0),
     veiculos_na_frota: frota.length,
+    // Pra a faixa de aviso: quanto e em quais placas está o gasto fora do cadastro.
+    sem_cadastro: {
+      placas: grupoSemCadastro?.placas.map((p) => ({ placa: p.placa, total: p.total })) ?? [],
+      quantidade: grupoSemCadastro?.veiculos_com_gasto ?? 0,
+      notas: grupoSemCadastro?.notas ?? 0,
+      total: grupoSemCadastro?.total ?? 0,
+    },
   });
+});
+
+// ---------------------------------------------------------------------------
+// GET /api/custo/modelo-pecas?modelo=<normalizado>&categoria=&dias= — F5:
+// preço da MESMA peça por fornecedor, dentro do modelo, respeitando o
+// compativel_entre_anos (pool único vs por ano). Filtragem por modelo é em
+// memória sobre o array já carregado (o item carrega o modelo) → sem IN gigante.
+// ---------------------------------------------------------------------------
+custoRouter.get('/modelo-pecas', async (c) => {
+  const modelo = (c.req.query('modelo') ?? '').trim();
+  if (!modelo) return c.json({ ok: false, erro: 'Informe o modelo.' }, 400);
+
+  const filtros = lerFiltrosCusto(c);
+  const itens = await itensFiltrados(c, { ...filtros, cnpj: undefined });
+  const regras = await regrasPeca(c.env.DB);
+  const pecas = compararPecasPorFornecedorNoModelo(itens, regras, { modelo });
+  return c.json({ ok: true, modelo, pecas, total: pecas.length });
 });
 
 // ---------------------------------------------------------------------------
@@ -350,10 +838,22 @@ custoRouter.get('/trocas', async (c) => {
   const placasVigiadas = new Set(compras.map((x) => x.placa)).size;
   const pecasVigiadas = new Set(compras.map((x) => x.produto)).size;
 
+  const buscaTrocas = (c.req.query('busca') ?? '').trim();
+  const achadosFiltrados = achados.filter((t) =>
+    casaBusca(buscaTrocas, t.descricao, t.placa, t.categoria)
+  );
+  const { pagina: trocasPagina, paginacao: trocasPaginacao } = paginarLista(
+    achadosFiltrados,
+    c.req.query('pagina'),
+    c.req.query('por_pagina')
+  );
+
   return c.json({
     ok: true,
     dias: dentroDeDias ?? 'tudo',
-    trocas: achados.slice(0, 100),
+    // sem corte fixo: a lista inteira, paginada (o teto de 100 escondia achado)
+    trocas: trocasPagina,
+    paginacao: trocasPaginacao,
     total: achados.length,
     compras_vigiadas: compras.length,
     placas_vigiadas: placasVigiadas,
@@ -562,6 +1062,323 @@ custoRouter.put('/item/:id/categoria', async (c) => {
     por: quem(c),
   });
   return c.json({ ok: true });
+});
+
+// ---------------------------------------------------------------------------
+// GET /api/custo/alertas — o SINO da área de Custo. Consolida, ao vivo, os dois
+// tipos de achado que valem ação: item que SUBIU de preço (impacto anual acima
+// do limiar) e item que dá pra comprar mais barato em outro fornecedor (economia
+// anual acima do limiar). Reusa os panoramas — é um atalho pro que mais urge nas
+// lentes "Subiu" e "Onde economizar", num lugar só, sem precisar abrir a área.
+// ---------------------------------------------------------------------------
+const LIMIAR_ALERTA_ANUAL = 50000; // R$ 500/ano projetado
+
+custoRouter.get('/alertas', async (c) => {
+  const itens = await carregarItensHistorico(c.env.DB);
+
+  const subiu = panoramaMovimento(itens)
+    .filter((l) => l.estado === 'subiu' && l.impacto_anual >= LIMIAR_ALERTA_ANUAL)
+    .slice(0, 30)
+    .map((l) => ({
+      chave: l.chave,
+      descricao: l.descricao,
+      fornecedor: l.fornecedor,
+      variacao_pct: l.variacao_pct,
+      valor_anual: l.impacto_anual,
+      ultima_compra: l.ultima_compra,
+    }));
+
+  const economia = panoramaProdutos(itens)
+    .filter(
+      (l) => l.estado === 'oportunidade' && !l.suspeita_item_diferente && l.economia_anual >= LIMIAR_ALERTA_ANUAL
+    )
+    .slice(0, 30)
+    .map((l) => ({
+      chave: l.chave,
+      descricao: l.descricao,
+      economia_pct: l.economia_pct,
+      valor_anual: l.economia_anual,
+      mais_barato: l.mais_barato.fornecedor,
+    }));
+
+  return c.json({
+    ok: true,
+    total: subiu.length + economia.length,
+    subiu,
+    economia,
+    limiar_anual: LIMIAR_ALERTA_ANUAL,
+  });
+});
+
+// ---------------------------------------------------------------------------
+// GET /api/custo/gasto-categoria?dias=90|365|tudo — "onde meu dinheiro está
+// indo": gasto por CATEGORIA DE PEÇA no período (por emissão) + variação vs o
+// período anterior. Cobre só o itemizado (NF-e); o gasto com SERVIÇO (NFS-e,
+// que não tem peça) vem por fora pra a conta fechar e a tela não mentir.
+// ---------------------------------------------------------------------------
+custoRouter.get('/gasto-categoria', async (c) => {
+  const diasParam = c.req.query('dias');
+  const dias = diasParam === 'tudo' ? null : Math.min(Math.max(Number(diasParam) || 365, 1), 3650);
+
+  const itens = await carregarItensHistorico(c.env.DB);
+  const regras = await regrasPeca(c.env.DB);
+  const agora = Date.now();
+  const gasto = gastoPorCategoria(itens, regras, { agora, dias });
+
+  // Gasto com SERVIÇO (NFS-e) e com NF-e sem itemização (PDF): fica de fora da
+  // soma por peça, mas o dono precisa saber que existe. Usa o valor LÍQUIDO da
+  // nota (o canônico) e a data de emissão, igual às lentes.
+  const { results: notas } = await c.env.DB.prepare(
+    `SELECT n.valor, n.criada_em, n.data_emissao, n.tipo,
+            (SELECT COUNT(*) FROM nota_itens i WHERE i.nota_id = n.id) AS n_itens
+       FROM notas n
+      WHERE n.descartada = 0 AND n.status != 'recusada'`
+  ).all<{
+    valor: number | null;
+    criada_em: string;
+    data_emissao: string | null;
+    tipo: string;
+    n_itens: number;
+  }>();
+
+  const janela = dias != null ? dias * 24 * 60 * 60 * 1000 : null;
+  const inicioAtual = janela != null ? agora - janela : -Infinity;
+  let servico = 0;
+  let servico_notas = 0;
+  for (const n of notas ?? []) {
+    if (n.n_itens > 0) continue; // itemizada já entrou por peça
+    if (!(n.valor && n.valor > 0)) continue;
+    const t = Date.parse(dataDaCompra(n.data_emissao, n.criada_em));
+    if (Number.isNaN(t) || t < inicioAtual || t > agora) continue;
+    servico += n.valor;
+    servico_notas += 1;
+  }
+
+  return c.json({
+    ok: true,
+    dias: dias ?? 'tudo',
+    categorias: gasto.categorias,
+    total_pecas: gasto.total,
+    total_pecas_anterior: gasto.total_anterior,
+    variacao_pct:
+      gasto.total_anterior > 0 ? Math.round((gasto.total / gasto.total_anterior - 1) * 100) : null,
+    servico: { total: Math.round(servico), notas: servico_notas },
+  });
+});
+
+// ---------------------------------------------------------------------------
+// GET /api/custo/itens-categorizar — itens canônicos com a categoria CONFIRMADA
+// e a SUGERIDA (por palavra-chave), pra a tela "confirmar em lote". `modo`:
+// nao_confirmados (padrão) | todos. Busca por nome/NCM. Paginado.
+// ---------------------------------------------------------------------------
+custoRouter.get('/itens-categorizar', async (c) => {
+  const regras = await regrasPeca(c.env.DB);
+  const busca = (c.req.query('busca') ?? '').trim();
+  const modo = c.req.query('modo') === 'todos' ? 'todos' : 'nao_confirmados';
+
+  const { results } = await c.env.DB.prepare(
+    `SELECT c.id, c.nome, c.ncm, c.unidade_canonica AS unidade, c.categoria_peca,
+            (SELECT COUNT(*) FROM nota_itens i WHERE i.item_canonico_id = c.id) AS n_itens,
+            (SELECT COUNT(DISTINCT i.emitente_cnpj) FROM nota_itens i WHERE i.item_canonico_id = c.id) AS n_fornecedores
+       FROM itens_canonicos c`
+  ).all<{
+    id: string;
+    nome: string;
+    ncm: string | null;
+    unidade: string | null;
+    categoria_peca: string | null;
+    n_itens: number;
+    n_fornecedores: number;
+  }>();
+
+  const enriquecidos = (results ?? []).map((r) => ({
+    ...r,
+    categoria_confirmada: r.categoria_peca,
+    categoria_sugerida: r.categoria_peca ? null : classificarPeca(r.nome, regras),
+  }));
+
+  const filtrados = enriquecidos
+    .filter((r) => (modo === 'todos' ? true : !r.categoria_confirmada))
+    .filter((r) => casaBusca(busca, r.nome, r.ncm));
+
+  // Prioriza quem dá pra comparar (aparece em 2+ fornecedores) e tem mais compras
+  // — categorizar esses primeiro é o que mais mexe nas lentes.
+  filtrados.sort(
+    (a, b) => b.n_fornecedores - a.n_fornecedores || b.n_itens - a.n_itens || a.nome.localeCompare(b.nome)
+  );
+
+  const { pagina, paginacao } = paginarLista(
+    filtrados,
+    c.req.query('pagina'),
+    c.req.query('por_pagina')
+  );
+
+  const contadores = {
+    total: enriquecidos.length,
+    confirmados: enriquecidos.filter((r) => r.categoria_confirmada).length,
+    sugeridos: enriquecidos.filter((r) => !r.categoria_confirmada && r.categoria_sugerida).length,
+    sem_sugestao: enriquecidos.filter((r) => !r.categoria_confirmada && !r.categoria_sugerida).length,
+  };
+
+  return c.json({ ok: true, itens: pagina, paginacao, contadores, modo });
+});
+
+// ---------------------------------------------------------------------------
+// POST /api/custo/sugerir-categorias-ia — a IA lê as descrições sem categoria e
+// propõe uma categoria da tabela pra cada. NÃO grava nada: devolve o palpite pra
+// o preview de "Categorizar em lote" (a pessoa revisa e confirma). Corpo:
+// {ids?: string[]} — se vier, categoriza SÓ esses (os visíveis na tela); senão,
+// pega os não confirmados sem sugestão por palavra-chave (os que mais precisam).
+// ---------------------------------------------------------------------------
+custoRouter.post('/sugerir-categorias-ia', async (c) => {
+  if (!c.env.ANTHROPIC_API_KEY) {
+    return c.json({ ok: false, erro: 'IA não configurada neste ambiente.' }, 503);
+  }
+  const corpo = (await c.req.json().catch(() => ({}))) as { ids?: unknown };
+  const idsPedidos = Array.isArray(corpo.ids)
+    ? corpo.ids.filter((x): x is string => typeof x === 'string')
+    : null;
+
+  const regras = await regrasPeca(c.env.DB);
+  const { results } = await c.env.DB.prepare(
+    `SELECT c.id, c.nome, c.ncm, c.categoria_peca FROM itens_canonicos c`
+  ).all<{ id: string; nome: string; ncm: string | null; categoria_peca: string | null }>();
+
+  // Alvo: só quem AINDA não tem categoria confirmada. Se a tela mandou ids,
+  // respeita a seleção; senão, prioriza quem o palpite por palavra-chave não
+  // pegou (é onde a IA agrega mais).
+  const setPedidos = idsPedidos ? new Set(idsPedidos) : null;
+  const alvo = (results ?? [])
+    .filter((r) => !r.categoria_peca)
+    .filter((r) => (setPedidos ? setPedidos.has(r.id) : !classificarPeca(r.nome, regras)))
+    .map((r) => ({ id: r.id, descricao: r.nome, ncm: r.ncm }));
+
+  if (alvo.length === 0) {
+    return c.json({ ok: true, sugestoes: {}, analisados: 0 });
+  }
+  // Teto de segurança pra não disparar uma conta grande de IA sem querer.
+  const limitado = alvo.slice(0, 300);
+
+  const categorias = regras.map((r) => r.categoria);
+  const mapa = await sugerirCategoriasComIa(limitado, categorias, c.env.ANTHROPIC_API_KEY);
+
+  const sugestoes: Record<string, string> = {};
+  for (const [id, cat] of mapa) sugestoes[id] = cat;
+
+  await auditar(c, 'sugerir_categorias_ia', {
+    analisados: limitado.length,
+    sugeridos: mapa.size,
+    por: quem(c),
+  });
+  return c.json({ ok: true, sugestoes, analisados: limitado.length });
+});
+
+// ---------------------------------------------------------------------------
+// PUT /api/custo/itens-categoria-lote — confirma/define a categoria de VÁRIOS
+// itens de uma vez (o "confirmar todas as visíveis" da tela). Cada entrada:
+// {id, categoria} — categoria null LIMPA. Valida cada categoria contra a tabela.
+// ---------------------------------------------------------------------------
+custoRouter.put('/itens-categoria-lote', async (c) => {
+  const corpo = (await c.req.json().catch(() => ({}))) as {
+    itens?: Array<{ id?: unknown; categoria?: unknown }>;
+  };
+  const entradas = Array.isArray(corpo.itens) ? corpo.itens : [];
+  if (entradas.length === 0) return c.json({ ok: false, erro: 'Nada pra confirmar.' }, 400);
+  if (entradas.length > 500) return c.json({ ok: false, erro: 'Muitos itens de uma vez (máx. 500).' }, 400);
+
+  // Categorias válidas (uma consulta), pra recusar nome inexistente.
+  const { results: cats } = await c.env.DB.prepare('SELECT categoria FROM categorias_peca').all<{
+    categoria: string;
+  }>();
+  const validas = new Set((cats ?? []).map((x) => x.categoria.toLowerCase()));
+
+  const agora = new Date().toISOString();
+  const stmts = [];
+  const aplicados: Array<{ id: string; categoria: string | null }> = [];
+  for (const e of entradas) {
+    const id = typeof e.id === 'string' ? e.id : '';
+    if (!id) continue;
+    const categoria = e.categoria == null ? null : String(e.categoria).trim().toLowerCase();
+    if (categoria && !validas.has(categoria)) {
+      return c.json({ ok: false, erro: `Categoria "${categoria}" não existe na tabela.` }, 400);
+    }
+    stmts.push(
+      c.env.DB.prepare('UPDATE itens_canonicos SET categoria_peca = ?, atualizado_em = ? WHERE id = ?').bind(
+        categoria,
+        agora,
+        id
+      )
+    );
+    aplicados.push({ id, categoria });
+  }
+  if (stmts.length === 0) return c.json({ ok: false, erro: 'Nada pra confirmar.' }, 400);
+
+  await c.env.DB.batch(stmts);
+  await auditar(c, 'itens_categoria_lote', { quantidade: aplicados.length, por: quem(c) });
+  return c.json({ ok: true, confirmados: aplicados.length });
+});
+
+// ---------------------------------------------------------------------------
+// GET /api/custo/sugestoes-juncao — prováveis pares de itens canônicos que são
+// a MESMA peça mas ficaram separados (o automático é conservador). Só aponta;
+// juntar de verdade é POST /api/canonicos/merge, com a pessoa confirmando.
+// ---------------------------------------------------------------------------
+custoRouter.get('/sugestoes-juncao', async (c) => {
+  const { results } = await c.env.DB.prepare(
+    `SELECT c.id, c.nome, c.ncm, c.unidade_canonica AS unidade
+       FROM itens_canonicos c`
+  ).all<{ id: string; nome: string; ncm: string | null; unidade: string | null }>();
+
+  const ids = (results ?? []).map((r) => r.id);
+  // Fornecedores e nº de compras por canônico (uma viagem só).
+  const fornecedoresPorId = new Map<string, Set<string>>();
+  const comprasPorId = new Map<string, number>();
+  if (ids.length > 0) {
+    const { results: agg } = await c.env.DB.prepare(
+      `SELECT item_canonico_id AS id, emitente_cnpj AS cnpj, COUNT(*) AS n
+         FROM nota_itens
+        WHERE item_canonico_id IS NOT NULL
+        GROUP BY item_canonico_id, emitente_cnpj`
+    ).all<{ id: string; cnpj: string | null; n: number }>();
+    for (const r of agg ?? []) {
+      if (r.cnpj) {
+        const s = fornecedoresPorId.get(r.id) ?? new Set<string>();
+        s.add(r.cnpj);
+        fornecedoresPorId.set(r.id, s);
+      }
+      comprasPorId.set(r.id, (comprasPorId.get(r.id) ?? 0) + r.n);
+    }
+  }
+
+  const canonicos: CanonicoParaJuntar[] = (results ?? []).map((r) => ({
+    id: r.id,
+    nome: r.nome,
+    ncm: r.ncm,
+    unidade: r.unidade,
+    fornecedores: [...(fornecedoresPorId.get(r.id) ?? [])],
+    compras: comprasPorId.get(r.id) ?? 0,
+  }));
+
+  const todas = sugerirJuncoes(canonicos);
+  const confianca = c.req.query('confianca');
+  const filtradas = confianca === 'alta' ? todas.filter((s) => s.confianca === 'alta') : todas;
+
+  const { pagina, paginacao } = paginarLista(
+    filtradas,
+    c.req.query('pagina'),
+    c.req.query('por_pagina')
+  );
+
+  return c.json({
+    ok: true,
+    sugestoes: pagina,
+    paginacao,
+    contadores: {
+      total: todas.length,
+      alta: todas.filter((s) => s.confianca === 'alta').length,
+      media: todas.filter((s) => s.confianca === 'media').length,
+    },
+  });
 });
 
 export default custoRouter;

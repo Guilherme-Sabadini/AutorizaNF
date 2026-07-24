@@ -40,6 +40,8 @@ import {
   obterNota,
   custoDaNota,
   painelCusto,
+  comparacaoCusto,
+  movimentoCusto,
   custoVeiculos,
   fichaVeiculo,
   listarVeiculos,
@@ -48,7 +50,12 @@ import {
   ativarVeiculo,
   excluirVeiculo,
   serieCusto,
+  gastoPorCategoria,
+  alertasCusto,
+  fornecedorItensCusto,
   rankingCusto,
+  melhorPorCategoria,
+  modeloPecas,
   compararFornecedoresCusto,
   custoModelos,
   trocasPrecipitadas,
@@ -60,6 +67,8 @@ import {
   itensComCategoria,
   confirmarCategoriaItem,
   type PeriodoVeiculo,
+  type FiltrosCusto,
+  type ControlesLente,
   type DadosVeiculo,
   type DadosCategoriaPeca,
   resolverAviso,
@@ -98,12 +107,63 @@ export const chaves = {
   custoPainel: ['custo-painel'] as const,
   custoVeiculos: (dias: PeriodoVeiculo) => ['custo-veiculos', dias] as const,
   // Módulo Custo (Etapa 8) — tudo abaixo do prefixo ['custo'] pra invalidar junto
-  custoSerie: (meses: number) => ['custo', 'serie', meses] as const,
-  custoRanking: () => ['custo', 'ranking'] as const,
-  custoComparar: (a?: string, b?: string) => ['custo', 'comparar', a ?? '', b ?? ''] as const,
+  custoSerie: (meses: number, fornecedor = '') => ['custo', 'serie', meses, fornecedor] as const,
+  custoRanking: (c?: ControlesLente) =>
+    [
+      'custo',
+      'ranking',
+      c?.fornecedor ?? '',
+      c?.categoria ?? '',
+      String(c?.dias ?? ''),
+      c?.modo ?? 'importa',
+      c?.busca ?? '',
+      c?.pagina ?? 1,
+      c?.por_pagina ?? 30,
+    ] as const,
+  custoComparar: (a?: string, b?: string, f?: FiltrosCusto) =>
+    ['custo', 'comparar', a ?? '', b ?? '', f?.categoria ?? '', String(f?.dias ?? '')] as const,
+  custoMelhorCategoria: (c?: ControlesLente) =>
+    [
+      'custo',
+      'melhor-categoria',
+      c?.categoria ?? '',
+      String(c?.dias ?? ''),
+      c?.modo ?? 'importa',
+      c?.busca ?? '',
+      c?.pagina ?? 1,
+      c?.por_pagina ?? 30,
+    ] as const,
+  custoModeloPecas: (modelo: string, f?: FiltrosCusto) =>
+    ['custo', 'modelo-pecas', modelo, f?.categoria ?? '', String(f?.dias ?? '')] as const,
   custoModelos: (dias: PeriodoVeiculo) => ['custo', 'modelos', dias] as const,
   custoProduto: (chave: string) => ['custo', 'produto', chave] as const,
-  custoTrocas: (dias: PeriodoVeiculo) => ['custo', 'trocas', dias] as const,
+  custoComparacao: (c?: ControlesLente) =>
+    [
+      'custo',
+      'comparacao',
+      c?.modo ?? 'importa',
+      c?.busca ?? '',
+      c?.fornecedor ?? '',
+      c?.categoria ?? '',
+      String(c?.dias ?? ''),
+      c?.pagina ?? 1,
+      c?.por_pagina ?? 30,
+    ] as const,
+  custoMovimento: (lente: string, c?: ControlesLente) =>
+    [
+      'custo',
+      'movimento',
+      lente,
+      c?.modo ?? 'importa',
+      c?.busca ?? '',
+      c?.fornecedor ?? '',
+      c?.categoria ?? '',
+      String(c?.dias ?? ''),
+      c?.pagina ?? 1,
+      c?.por_pagina ?? 30,
+    ] as const,
+  custoTrocas: (dias: PeriodoVeiculo, c?: ControlesLente) =>
+    ['custo', 'trocas', dias, c?.busca ?? '', c?.pagina ?? 1, c?.por_pagina ?? 30] as const,
   categoriasPeca: () => ['custo', 'categorias-peca'] as const,
   itensCategoria: () => ['custo', 'itens-categoria'] as const,
   veiculos: (params: { busca: string; ativo?: '1' | '0'; pagina: number; por_pagina?: number }) =>
@@ -165,6 +225,32 @@ export function usePainelCusto() {
   })
 }
 
+/** Lente "onde economizar" — a mesma consulta serve o modo enxuto e o "Tudo". */
+export function useComparacaoCusto(ativo: boolean, controles?: ControlesLente) {
+  return useQuery({
+    queryKey: chaves.custoComparacao(controles),
+    queryFn: () => comparacaoCusto(controles),
+    enabled: ativo,
+    placeholderData: (anterior) => anterior, // troca de página sem piscar
+    staleTime: 5 * 60 * 1000,
+  })
+}
+
+/** Lente de movimento de preço (subiu / melhorou / tudo). */
+export function useMovimentoCusto(
+  lente: 'subiu' | 'melhorou' | 'tudo',
+  ativo: boolean,
+  controles?: ControlesLente,
+) {
+  return useQuery({
+    queryKey: chaves.custoMovimento(lente, controles),
+    queryFn: () => movimentoCusto(lente, controles),
+    enabled: ativo,
+    placeholderData: (anterior) => anterior,
+    staleTime: 5 * 60 * 1000,
+  })
+}
+
 /** Custo por veículo (placa). `ativo` só busca quando a lente está aberta. */
 export function useCustoVeiculos(dias: PeriodoVeiculo, ativo: boolean) {
   return useQuery({
@@ -179,31 +265,87 @@ export function useCustoVeiculos(dias: PeriodoVeiculo, ativo: boolean) {
 // Tudo aqui é análise pesada no servidor: cache de 5 minutos, igual ao
 // useCustoVeiculos. As lentes que só abrem no clique usam `ativo`.
 
-/** Gasto mês a mês (linha do tempo) + tendência. */
-export function useSerieCusto(meses = 12) {
+/** Onde um fornecedor cobra mais que o mais barato (só quando a linha expande). */
+export function useFornecedorItensCusto(cnpj: string | null, filtros?: FiltrosCusto) {
   return useQuery({
-    queryKey: chaves.custoSerie(meses),
-    queryFn: () => serieCusto(meses),
+    queryKey: ['custo', 'fornecedor-itens', cnpj ?? '', filtros?.categoria ?? '', String(filtros?.dias ?? '')] as const,
+    queryFn: () => fornecedorItensCusto(cnpj as string, filtros),
+    enabled: !!cnpj,
     staleTime: 5 * 60 * 1000,
   })
 }
 
-/** Ranking de fornecedores por sobrepreço. */
-export function useRankingCusto(ativo = true) {
+/** Sino da área de Custo: itens caros + oportunidades de troca, ao vivo. */
+export function useAlertasCusto() {
   return useQuery({
-    queryKey: chaves.custoRanking(),
-    queryFn: rankingCusto,
+    queryKey: ['custo', 'alertas'] as const,
+    queryFn: alertasCusto,
+    staleTime: 5 * 60 * 1000,
+  })
+}
+
+/** Gasto por categoria de peça no período (a lente "por categoria" do Panorama). */
+export function useGastoCategoria(dias: PeriodoVeiculo, ativo: boolean) {
+  return useQuery({
+    queryKey: ['custo', 'gasto-categoria', dias] as const,
+    queryFn: () => gastoPorCategoria(dias),
     enabled: ativo,
+    staleTime: 5 * 60 * 1000,
+  })
+}
+
+/** Gasto mês a mês (linha do tempo) + tendência. */
+export function useSerieCusto(meses = 12, fornecedor?: string) {
+  return useQuery({
+    queryKey: chaves.custoSerie(meses, fornecedor ?? ''),
+    queryFn: () => serieCusto(meses, fornecedor),
+    staleTime: 5 * 60 * 1000,
+  })
+}
+
+/** Ranking de fornecedores por sobrepreço (com filtros da F3). */
+export function useRankingCusto(ativo = true, controles?: ControlesLente) {
+  return useQuery({
+    queryKey: chaves.custoRanking(controles),
+    queryFn: () => rankingCusto(controles),
+    enabled: ativo,
+    placeholderData: (anterior) => anterior,
+    staleTime: 5 * 60 * 1000,
+  })
+}
+
+/** Melhor fornecedor de cada categoria de peça (F1). */
+export function useMelhorPorCategoria(ativo = true, controles?: ControlesLente) {
+  return useQuery({
+    queryKey: chaves.custoMelhorCategoria(controles),
+    queryFn: () => melhorPorCategoria(controles),
+    enabled: ativo,
+    placeholderData: (anterior) => anterior,
     staleTime: 5 * 60 * 1000,
   })
 }
 
 /** Compara dois fornecedores item a item (sem a e b, só traz a lista pra escolher). */
-export function useCompararFornecedoresCusto(a?: string, b?: string, ativo = true) {
+export function useCompararFornecedoresCusto(
+  a?: string,
+  b?: string,
+  ativo = true,
+  filtros?: FiltrosCusto,
+) {
   return useQuery({
-    queryKey: chaves.custoComparar(a, b),
-    queryFn: () => compararFornecedoresCusto(a, b),
+    queryKey: chaves.custoComparar(a, b, filtros),
+    queryFn: () => compararFornecedoresCusto(a, b, filtros),
     enabled: ativo,
+    staleTime: 5 * 60 * 1000,
+  })
+}
+
+/** Preço da mesma peça por fornecedor dentro de um modelo (F5). */
+export function useModeloPecas(modelo: string, ativo = true, filtros?: FiltrosCusto) {
+  return useQuery({
+    queryKey: chaves.custoModeloPecas(modelo, filtros),
+    queryFn: () => modeloPecas(modelo, filtros),
+    enabled: ativo && !!modelo,
     staleTime: 5 * 60 * 1000,
   })
 }
@@ -219,11 +361,16 @@ export function useCustoModelos(dias: PeriodoVeiculo, ativo = true) {
 }
 
 /** Peça essencial comprada de novo pra mesma placa antes da hora (Etapa 9). */
-export function useTrocasPrecipitadas(dias: PeriodoVeiculo, ativo = true) {
+export function useTrocasPrecipitadas(
+  dias: PeriodoVeiculo,
+  ativo = true,
+  controles?: ControlesLente,
+) {
   return useQuery({
-    queryKey: chaves.custoTrocas(dias),
-    queryFn: () => trocasPrecipitadas(dias),
+    queryKey: chaves.custoTrocas(dias, controles),
+    queryFn: () => trocasPrecipitadas(dias, controles),
     enabled: ativo,
+    placeholderData: (anterior) => anterior,
     staleTime: 5 * 60 * 1000,
   })
 }

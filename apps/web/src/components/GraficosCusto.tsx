@@ -80,7 +80,7 @@ function dataCurta(data: string): string {
 function SemDados({ altura }: { altura: number }) {
   return (
     <div
-      className="flex items-center justify-center text-sm text-gray-500"
+      className="flex items-center justify-center text-sm text-[var(--texto-2)]"
       style={{ height: altura }}
     >
       Sem dados para o gráfico ainda.
@@ -96,10 +96,10 @@ interface PropsTooltip<T> {
 
 function CaixaTooltip({ titulo, linhas }: { titulo: string; linhas: string[] }) {
   return (
-    <div className="rounded-2xl border border-gray-200/70 bg-white px-3 py-2 shadow-lg">
-      <p className="text-xs font-medium text-gray-500">{titulo}</p>
+    <div className="rounded-2xl border border-[var(--separador)]/70 bg-[var(--fundo-elevado)] px-3 py-2 shadow-lg">
+      <p className="text-xs font-medium text-[var(--texto-2)]">{titulo}</p>
       {linhas.map((l, i) => (
-        <p key={i} className="mt-0.5 text-sm font-semibold text-gray-900">
+        <p key={i} className="mt-0.5 text-sm font-semibold text-[var(--texto)]">
           {l}
         </p>
       ))}

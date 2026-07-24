@@ -7,6 +7,9 @@ import { persist, createJSONStorage } from 'zustand/middleware'
 /** Largura do conteúdo — quanto o app aproveita a tela (por navegador). */
 export type LarguraLayout = 'padrao' | 'larga' | 'cheia'
 
+/** Tema (DESIGN.md §7). 'automatico' segue o aparelho/sistema. */
+export type Tema = 'claro' | 'escuro' | 'automatico'
+
 interface EstadoPreferencias {
   /** Voltar pra última tela aberta em cada seção do menu (Notas, Fornecedores).
    *  Ligado por padrão; a pessoa pode desligar em Configurações. */
@@ -21,6 +24,10 @@ interface EstadoPreferencias {
   /** Linhas por página na lente "Por veículo" do Custo (10–100). */
   porPaginaCusto: number
   setPorPaginaCusto: (valor: number) => void
+  /** Claro / escuro / automático (segue o sistema). Nasce CLARO: mudar o
+   *  visual de todo mundo sem avisar seria surpresa em sistema em uso. */
+  tema: Tema
+  setTema: (valor: Tema) => void
 }
 
 export const usePreferencias = create<EstadoPreferencias>()(
@@ -34,6 +41,8 @@ export const usePreferencias = create<EstadoPreferencias>()(
       setPorPagina: (valor) => set({ porPagina: Math.min(100, Math.max(10, valor)) }),
       porPaginaCusto: 30,
       setPorPaginaCusto: (valor) => set({ porPaginaCusto: Math.min(100, Math.max(10, valor)) }),
+      tema: 'claro',
+      setTema: (valor) => set({ tema: valor }),
     }),
     {
       name: 'autorizanf-preferencias',

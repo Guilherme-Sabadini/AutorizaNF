@@ -73,7 +73,7 @@ export default function Colapsavel({
     >
       <svg
         viewBox="0 0 20 20"
-        className={`h-4 w-4 shrink-0 text-gray-400 transition-transform ${aberta ? 'rotate-90' : ''}`}
+        className={`h-4 w-4 shrink-0 text-[var(--texto-3)] transition-transform ${aberta ? 'rotate-90' : ''}`}
         fill="none"
         stroke="currentColor"
         strokeWidth={2}
@@ -84,7 +84,7 @@ export default function Colapsavel({
         <path d="M7 5l6 5-6 5" />
       </svg>
       {typeof titulo === 'string' ? (
-        <span className="text-sm font-semibold text-gray-900">{titulo}</span>
+        <span className="text-sm font-semibold text-[var(--texto)]">{titulo}</span>
       ) : (
         titulo
       )}

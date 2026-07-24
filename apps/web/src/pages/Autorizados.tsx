@@ -2,6 +2,13 @@
 // decisões (autorizada / autorizada com ressalva / recusada), agrupado por QUEM
 // decidiu, com data/hora e o que a pessoa deixou (observação, ressalva, motivo,
 // placa, código de estoque). Filtros: autorizador, período e tipo de decisão.
+import {
+  CheckCircle,
+  NotePencil,
+  Prohibit,
+  User,
+  X,
+} from '@phosphor-icons/react'
 import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
@@ -18,10 +25,17 @@ import Paginador from '../components/Paginador'
 
 import { usePreferencias } from '../stores/preferencias'
 
-const DECISAO_META: Record<TipoDecisao, { label: string; cor: string; icone: string }> = {
-  autorizada: { label: 'Autorizada', cor: 'bg-green-100 text-green-700', icone: '✅' },
-  com_ressalva: { label: 'Com ressalva', cor: 'bg-amber-100 text-amber-800', icone: '📝' },
-  recusada: { label: 'Recusada', cor: 'bg-red-100 text-red-700', icone: '⛔' },
+const DECISAO_META: Record<
+  TipoDecisao,
+  { label: string; cor: string; Icone: typeof CheckCircle }
+> = {
+  autorizada: { label: 'Autorizada', cor: 'bg-green-100 text-green-700', Icone: CheckCircle },
+  com_ressalva: {
+    label: 'Com ressalva',
+    cor: 'bg-amber-100 text-amber-800',
+    Icone: NotePencil,
+  },
+  recusada: { label: 'Recusada', cor: 'bg-red-100 text-red-700', Icone: Prohibit },
 }
 
 const ORIGEM_LABEL: Record<string, string> = {
@@ -60,7 +74,7 @@ function CartaoDecisao({
     <button
       type="button"
       onClick={() => onAbrir(d.nota_id)}
-      className="card flex w-full flex-col gap-2 p-4 text-left transition-transform active:scale-[0.99] hover:bg-gray-50"
+      className="card flex w-full flex-col gap-2 p-4 text-left transition-transform active:scale-[0.99] hover:bg-[var(--fundo-sutil)]"
     >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
@@ -72,15 +86,21 @@ function CartaoDecisao({
                   : meta.cor
               }`}
             >
-              {d.decisao === 'autorizada' && d.origem === 'admin'
-                ? '✅ Autorizada direto'
-                : `${meta.icone} ${meta.label}`}
+              {d.decisao === 'autorizada' && d.origem === 'admin' ? (
+                <>
+                  <CheckCircle className="inline align-[-0.15em]" /> Autorizada direto
+                </>
+              ) : (
+                <>
+                  <meta.Icone className="inline align-[-0.15em]" /> {meta.label}
+                </>
+              )}
             </span>
-            <span className="truncate text-sm font-semibold text-gray-900">
+            <span className="truncate text-sm font-semibold text-[var(--texto)]">
               {d.emitente_nome ?? '(emitente não identificado)'}
             </span>
           </div>
-          <p className="mt-1 text-xs text-gray-500">
+          <p className="mt-1 text-xs text-[var(--texto-2)]">
             {TIPO_LABEL[d.tipo]}
             {d.numero ? ` · Nº ${d.numero}` : ''}
             {' · '}
@@ -88,12 +108,12 @@ function CartaoDecisao({
             {d.origem && ORIGEM_LABEL[d.origem] ? ` · via ${ORIGEM_LABEL[d.origem]}` : ''}
           </p>
         </div>
-        <span className="shrink-0 text-sm font-semibold text-gray-900">{dinheiro(d.valor)}</span>
+        <span className="shrink-0 text-sm font-semibold text-[var(--texto)]">{dinheiro(d.valor)}</span>
       </div>
 
       {/* Detalhes que a pessoa deixou */}
       {(d.observacao || d.ressalva || d.motivo || d.placas.length > 0 || codigos) && (
-        <div className="space-y-1 border-t border-gray-100 pt-2 text-xs text-gray-600">
+        <div className="space-y-1 border-t border-[var(--separador)] pt-2 text-xs text-[var(--texto-medio)]">
           {d.ressalva && (
             <p>
               <span className="font-medium text-amber-800">Ressalva:</span> {d.ressalva}
@@ -106,12 +126,12 @@ function CartaoDecisao({
           )}
           {d.observacao && (
             <p>
-              <span className="font-medium text-gray-700">Observação:</span> {d.observacao}
+              <span className="font-medium text-[var(--texto-medio)]">Observação:</span> {d.observacao}
             </p>
           )}
           {d.placas.length > 0 && (
             <p>
-              <span className="font-medium text-gray-700">Placa(s):</span> {d.placas.join(' · ')}
+              <span className="font-medium text-[var(--texto-medio)]">Placa(s):</span> {d.placas.join(' · ')}
             </p>
           )}
           {codigos && (
@@ -188,8 +208,8 @@ export default function Autorizados() {
   return (
     <div className="animate-fade-in space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-gray-900">Autorizados</h1>
-        <p className="mt-1 text-sm text-gray-500">
+        <h1 className="text-2xl font-semibold tracking-tight text-[var(--texto)]">Autorizados</h1>
+        <p className="mt-1 text-sm text-[var(--texto-2)]">
           Histórico de decisões separado por quem autorizou ou recusou — com data, hora e o que
           foi deixado (observação, ressalva, placa e código).
         </p>
@@ -212,12 +232,12 @@ export default function Autorizados() {
           rotulo="Filtrar por decisão"
           opcoes={[
             { valor: '', label: 'Todas as decisões' },
-            { valor: 'autorizada', label: '✅ Autorizadas' },
-            { valor: 'com_ressalva', label: '📝 Com ressalva' },
-            { valor: 'recusada', label: '⛔ Recusadas' },
+            { valor: 'autorizada', label: 'Autorizadas' },
+            { valor: 'com_ressalva', label: 'Com ressalva' },
+            { valor: 'recusada', label: 'Recusadas' },
           ]}
         />
-        <label className="flex items-center gap-1 text-xs text-gray-500">
+        <label className="flex items-center gap-1 text-xs text-[var(--texto-2)]">
           De
           <input
             type="date"
@@ -227,7 +247,7 @@ export default function Autorizados() {
             aria-label="Data inicial"
           />
         </label>
-        <label className="flex items-center gap-1 text-xs text-gray-500">
+        <label className="flex items-center gap-1 text-xs text-[var(--texto-2)]">
           até
           <input
             type="date"
@@ -241,9 +261,9 @@ export default function Autorizados() {
           <button
             type="button"
             onClick={limpar}
-            className="rounded-full px-3 py-2 text-xs font-medium text-gray-500 transition-colors hover:bg-gray-200 hover:text-gray-700"
+            className="rounded-full px-3 py-2 text-xs font-medium text-[var(--texto-2)] transition-colors hover:bg-[var(--fundo-sutil-3)] hover:text-[var(--texto-medio)]"
           >
-            ✕ Limpar filtros
+            <X className="inline align-[-0.15em]" /> Limpar filtros
           </button>
         )}
       </div>
@@ -255,10 +275,10 @@ export default function Autorizados() {
       )}
 
       {isLoading ? (
-        <div className="card p-8 text-center text-sm text-gray-500">Carregando…</div>
+        <div className="card p-8 text-center text-sm text-[var(--texto-2)]">Carregando…</div>
       ) : decisoes.length === 0 ? (
         <div className="card p-12 text-center">
-          <p className="text-sm text-gray-500">
+          <p className="text-sm text-[var(--texto-2)]">
             {temFiltro
               ? 'Nenhuma decisão com esses filtros.'
               : 'Ainda não há notas autorizadas ou recusadas por aqui.'}
@@ -273,8 +293,10 @@ export default function Autorizados() {
             return (
               <div key={nome} className="space-y-3">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                  <h2 className="text-lg font-semibold tracking-tight text-gray-900">👤 {nome}</h2>
-                  <span className="text-xs text-gray-500">
+                  <h2 className="flex items-center gap-1.5 text-lg font-semibold tracking-tight text-[var(--texto)]">
+                    <User /> {nome}
+                  </h2>
+                  <span className="text-xs text-[var(--texto-2)]">
                     {nAut > 0 && `${nAut} autorizada${nAut > 1 ? 's' : ''}`}
                     {nAut > 0 && (nRes > 0 || nRec > 0) ? ' · ' : ''}
                     {nRes > 0 && `${nRes} com ressalva`}

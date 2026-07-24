@@ -1,3 +1,11 @@
+import {
+  Buildings,
+  Lightning,
+  Package,
+  Prohibit,
+  Ruler,
+  Warning,
+} from '@phosphor-icons/react'
 import { useEffect, useRef, useState, type DragEvent } from 'react'
 import SelectBonito from '../components/SelectBonito'
 import { Link, useNavigate } from 'react-router-dom'
@@ -76,7 +84,7 @@ function CaixaFilial({ filial }: { filial: PossivelFilial }) {
   return (
     <div className="rounded-2xl border border-blue-100 bg-blue-50 p-4 text-sm text-blue-800">
       <p className="font-semibold">
-        🏢 Possível filial de {filial.nome ?? cnpj(filial.cnpj)}
+        <Buildings className="inline align-[-0.15em]" /> Possível filial de {filial.nome ?? cnpj(filial.cnpj)}
       </p>
       <p className="mt-1">
         A raiz do CNPJ já é conhecida, mas esta unidade é nova. Ao salvar, ela
@@ -92,7 +100,7 @@ function CaixaAlertaRecusa({ alerta }: { alerta: AlertaRecusa }) {
   return (
     <div className="rounded-2xl border border-orange-200 bg-orange-50 p-4 text-sm text-orange-800">
       <p className="font-semibold">
-        ⚠ Uma nota parecida deste fornecedor já foi recusada
+        <Warning className="inline align-[-0.15em]" /> Uma nota parecida deste fornecedor já foi recusada
         {alerta.data ? ` em ${dataBr(alerta.data)}` : ''}.
       </p>
       {alerta.motivo && <p className="mt-1">Motivo: “{alerta.motivo}”</p>}
@@ -108,7 +116,7 @@ function Rotulo({
   obrigatorio?: boolean
 }) {
   return (
-    <label className="mb-1.5 block text-sm font-medium text-gray-700">
+    <label className="mb-1.5 block text-sm font-medium text-[var(--texto-medio)]">
       {children}
       {obrigatorio && <span className="text-red-500"> *</span>}
     </label>
@@ -131,8 +139,8 @@ function FaixaRetencao({ liquidoTexto, brutoTexto }: { liquidoTexto: string; bru
     )
   }
   return (
-    <p className="mt-1 text-xs text-gray-500">
-      Retenção: <span className="font-medium text-gray-700">{dinheiro(bruto - liquido)}</span> — o
+    <p className="mt-1 text-xs text-[var(--texto-2)]">
+      Retenção: <span className="font-medium text-[var(--texto-medio)]">{dinheiro(bruto - liquido)}</span> — o
       gestor vê só o líquido.
     </p>
   )
@@ -166,7 +174,7 @@ function CaixaRegra({ regra }: { regra: { nome: string; auto_aprovavel: boolean 
   if (regra.auto_aprovavel) {
     return (
       <div className="rounded-2xl border-2 border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
-        <p className="font-semibold">⚡ Esta nota será AUTO-APROVADA ao salvar</p>
+        <p className="font-semibold"><Lightning className="inline align-[-0.15em]" /> Esta nota será AUTO-APROVADA ao salvar</p>
         <p className="mt-1">
           A regra “{regra.nome}” está com auto-aprovação ligada e esta nota se
           encaixa nela (dentro do teto). Ao salvar, ela entra DIRETO na fila a
@@ -177,7 +185,7 @@ function CaixaRegra({ regra }: { regra: { nome: string; auto_aprovavel: boolean 
   }
   return (
     <div className="rounded-2xl bg-blue-50 p-4 text-sm text-blue-800">
-      📐 A regra “{regra.nome}” se aplica a esta nota (veja a tela Regras).
+      <Ruler className="inline align-[-0.15em]" /> A regra “{regra.nome}” se aplica a esta nota (veja a tela Regras).
     </div>
   )
 }
@@ -187,7 +195,7 @@ function CaixaBloqueado({ nome }: { nome: string | null }) {
   return (
     <div className="rounded-2xl border-2 border-red-200 bg-red-50 p-4 text-sm text-red-800">
       <p className="font-semibold">
-        🚫 Fornecedor BLOQUEADO{nome ? ` — ${nome}` : ''}
+        <Prohibit className="inline align-[-0.15em]" /> Fornecedor BLOQUEADO{nome ? ` — ${nome}` : ''}
       </p>
       <p className="mt-1">
         Este CNPJ está marcado como bloqueado no cadastro de fornecedores.
@@ -540,17 +548,17 @@ export default function NovaNota() {
     <div className="mx-auto max-w-2xl space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-gray-900">
+          <h1 className="text-2xl font-semibold tracking-tight text-[var(--texto)]">
             Nova nota
           </h1>
-          <p className="mt-1 text-sm text-gray-500">
+          <p className="mt-1 text-sm text-[var(--texto-2)]">
             Envie o XML ou o PDF da nota — a gente tenta ler os dados
             automaticamente.
           </p>
         </div>
         <Link
           to="/importar"
-          className="rounded-full border border-gray-200 bg-white px-4 py-2 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-50"
+          className="rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] px-4 py-2 text-sm font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil)]"
         >
           Importar vários de uma vez
         </Link>
@@ -558,7 +566,7 @@ export default function NovaNota() {
 
       {/* Passo 1 — arquivo */}
       <div className="card p-6">
-        <h2 className="text-sm font-semibold text-gray-900">1. Documento</h2>
+        <h2 className="text-sm font-semibold text-[var(--texto)]">1. Documento</h2>
 
         {!arquivo || modo === 'inicio' || modo === 'analisando' ? (
           <div
@@ -572,22 +580,22 @@ export default function NovaNota() {
             className={`mt-4 flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-6 py-10 text-center transition-colors ${
               arrastando
                 ? 'border-blue-400 bg-blue-50'
-                : 'border-gray-200 bg-gray-50 hover:border-blue-300 hover:bg-blue-50/50'
+                : 'border-[var(--separador)] bg-[var(--fundo-sutil)] hover:border-blue-300 hover:bg-blue-50/50'
             }`}
           >
             {modo === 'analisando' ? (
               <>
                 <div className="h-8 w-8 animate-spin rounded-full border-[3px] border-blue-200 border-t-blue-600" />
-                <p className="mt-3 text-sm font-medium text-gray-700">
+                <p className="mt-3 text-sm font-medium text-[var(--texto-medio)]">
                   Lendo o arquivo…
                 </p>
               </>
             ) : (
               <>
-                <p className="text-sm font-medium text-gray-700">
+                <p className="text-sm font-medium text-[var(--texto-medio)]">
                   Arraste o arquivo aqui ou clique para escolher
                 </p>
-                <p className="mt-1 text-xs text-gray-500">
+                <p className="mt-1 text-xs text-[var(--texto-2)]">
                   XML (NF-e/CT-e) ou PDF (DANFE ou NFS-e) · até 10 MB
                 </p>
               </>
@@ -604,19 +612,19 @@ export default function NovaNota() {
             />
           </div>
         ) : (
-          <div className="mt-4 flex items-center justify-between gap-3 rounded-2xl bg-gray-50 px-4 py-3">
+          <div className="mt-4 flex items-center justify-between gap-3 rounded-2xl bg-[var(--fundo-sutil)] px-4 py-3">
             <div className="min-w-0">
-              <p className="truncate text-sm font-medium text-gray-800">
+              <p className="truncate text-sm font-medium text-[var(--texto)]">
                 {arquivo.name}
               </p>
-              <p className="text-xs text-gray-500">
+              <p className="text-xs text-[var(--texto-2)]">
                 {(arquivo.size / 1024).toFixed(0)} KB
               </p>
             </div>
             <button
               type="button"
               onClick={reiniciar}
-              className="shrink-0 rounded-full px-3 py-1.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-200"
+              className="shrink-0 rounded-full px-3 py-1.5 text-xs font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil-3)]"
             >
               Trocar arquivo
             </button>
@@ -639,7 +647,7 @@ export default function NovaNota() {
                   setErroAnalise(null)
                   setModo('manual')
                 }}
-                className="rounded-full bg-gray-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-gray-700"
+                className="rounded-full bg-[var(--acao-forte)] px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-[var(--acao-forte-hover)]"
               >
                 Preencher manualmente como NFS-e
               </button>
@@ -662,51 +670,51 @@ export default function NovaNota() {
                   value={emitenteNomePdf}
                   onChange={(e) => setEmitenteNomePdf(e.target.value)}
                   placeholder="Nome do emitente (confira/corrija)"
-                  className="mt-2 h-9 w-full rounded-xl border border-gray-200 bg-gray-50 px-3 text-lg font-semibold text-gray-900 outline-none focus:border-blue-400 focus:bg-white focus:ring-2 focus:ring-blue-100"
+                  className="mt-2 h-9 w-full rounded-xl border border-[var(--separador)] bg-[var(--fundo-sutil)] px-3 text-lg font-semibold text-[var(--texto)] outline-none focus:border-blue-400 focus:bg-[var(--fundo-elevado)] focus:ring-2 focus:ring-blue-100"
                 />
               ) : (
-                <h2 className="mt-2 truncate text-lg font-semibold text-gray-900">
+                <h2 className="mt-2 truncate text-lg font-semibold text-[var(--texto)]">
                   {analise.dados.emitente_nome}
                 </h2>
               )}
-              <p className="text-sm text-gray-500">
+              <p className="text-sm text-[var(--texto-2)]">
                 {cnpj(analise.dados.emitente_cnpj)}
               </p>
             </div>
             <div className="shrink-0 text-right">
-              <p className="text-xs uppercase tracking-wide text-gray-500">
+              <p className="text-xs uppercase tracking-wide text-[var(--texto-2)]">
                 Valor
               </p>
-              <p className="text-2xl font-semibold tracking-tight text-gray-900">
+              <p className="text-2xl font-semibold tracking-tight text-[var(--texto)]">
                 {dinheiro(analise.dados.valor)}
               </p>
             </div>
           </div>
 
-          <dl className="mt-5 grid grid-cols-2 gap-x-4 gap-y-3 border-t border-gray-100 pt-5 text-sm sm:grid-cols-3">
+          <dl className="mt-5 grid grid-cols-2 gap-x-4 gap-y-3 border-t border-[var(--separador)] pt-5 text-sm sm:grid-cols-3">
             <div>
-              <dt className="text-xs text-gray-500">Número / Série</dt>
-              <dd className="mt-0.5 text-gray-800">
+              <dt className="text-xs text-[var(--texto-2)]">Número / Série</dt>
+              <dd className="mt-0.5 text-[var(--texto)]">
                 {analise.dados.numero ?? '—'}
                 {analise.dados.serie ? ` / ${analise.dados.serie}` : ''}
               </dd>
             </div>
             <div>
-              <dt className="text-xs text-gray-500">Emissão</dt>
-              <dd className="mt-0.5 text-gray-800">
+              <dt className="text-xs text-[var(--texto-2)]">Emissão</dt>
+              <dd className="mt-0.5 text-[var(--texto)]">
                 {dataBr(analise.dados.data_emissao)}
               </dd>
             </div>
             <div>
-              <dt className="text-xs text-gray-500">UF do emitente</dt>
-              <dd className="mt-0.5 text-gray-800">
+              <dt className="text-xs text-[var(--texto-2)]">UF do emitente</dt>
+              <dd className="mt-0.5 text-[var(--texto)]">
                 {analise.dados.uf_emitente ?? '—'}
               </dd>
             </div>
             {analise.placa && (
               <div>
-                <dt className="text-xs text-gray-500">Placa do veículo</dt>
-                <dd className="mt-0.5 font-mono text-gray-800">
+                <dt className="text-xs text-[var(--texto-2)]">Placa do veículo</dt>
+                <dd className="mt-0.5 font-mono text-[var(--texto)]">
                   {analise.placa}{' '}
                   <span className="text-xs font-sans text-blue-600">(extraída)</span>
                   {analise.placa_fora_frota && (
@@ -714,7 +722,7 @@ export default function NovaNota() {
                       className="ml-1 rounded-full bg-amber-100 px-2 py-0.5 align-middle text-[11px] font-sans font-medium text-amber-800"
                       title="Essa placa não está no cadastro de veículos — confira. Pode ser digitação errada na nota, ou um caminhão novo ainda fora da frota."
                     >
-                      ⚠ fora da frota
+                      <Warning className="inline align-[-0.15em]" /> fora da frota
                     </span>
                   )}
                 </dd>
@@ -722,8 +730,8 @@ export default function NovaNota() {
             )}
             {analise.dados.natureza_operacao && (
               <div className="col-span-2 sm:col-span-3">
-                <dt className="text-xs text-gray-500">Natureza da operação</dt>
-                <dd className="mt-0.5 text-gray-800">
+                <dt className="text-xs text-[var(--texto-2)]">Natureza da operação</dt>
+                <dd className="mt-0.5 text-[var(--texto)]">
                   {analise.dados.natureza_operacao}
                 </dd>
               </div>
@@ -751,7 +759,7 @@ export default function NovaNota() {
 
           {analise.fornecedor_rota_estoque && (
             <div className="mt-5 rounded-2xl border border-purple-200 bg-purple-50 px-4 py-3 text-sm text-purple-800">
-              📦 <strong>Vai pra fila do Estoque.</strong> O aprovador padrão deste
+              <Package className="inline align-[-0.15em]" /> <strong>Vai pra fila do Estoque.</strong> O aprovador padrão deste
               fornecedor é o Estoque (fila compartilhada) — a nota não vai pro gestor
               regional; o pessoal do estoque autoriza.
             </div>
@@ -793,14 +801,14 @@ export default function NovaNota() {
       {modo === 'manual' && (
         <div className="card p-6">
           <div className="flex items-center gap-2">
-            <h2 className="text-sm font-semibold text-gray-900">
+            <h2 className="text-sm font-semibold text-[var(--texto)]">
               2. Dados da nota
             </h2>
             <span className="rounded-full bg-blue-100 px-2.5 py-0.5 text-xs font-medium text-blue-700">
               NFS-e
             </span>
           </div>
-          <p className="mt-1 text-xs text-gray-500">
+          <p className="mt-1 text-xs text-[var(--texto-2)]">
             {avisosManual.length > 0
               ? 'Dados lidos automaticamente do PDF — confira e corrija o que precisar.'
               : 'Preencha os dados manualmente.'}
@@ -883,7 +891,7 @@ export default function NovaNota() {
                 placeholder="1.234,56"
                 className={inputClasses}
               />
-              <p className="mt-1 text-xs text-gray-500">
+              <p className="mt-1 text-xs text-[var(--texto-2)]">
                 O que a empresa realmente paga — já descontadas as retenções.
               </p>
             </div>
@@ -931,7 +939,7 @@ export default function NovaNota() {
                 maxLength={8}
                 className={`${inputClasses} font-mono uppercase`}
               />
-              <p className="mt-1 text-xs text-gray-500">
+              <p className="mt-1 text-xs text-[var(--texto-2)]">
                 Preenchida sozinha quando está na descrição do serviço.
               </p>
             </div>
@@ -943,7 +951,7 @@ export default function NovaNota() {
       {mostrarFormulario && (
         <>
           <div className="card p-6">
-            <h2 className="text-sm font-semibold text-gray-900">
+            <h2 className="text-sm font-semibold text-[var(--texto)]">
               {modo === 'manual' ? '3' : '2'}. Destinatário (quem aprova)
             </h2>
 
@@ -960,7 +968,7 @@ export default function NovaNota() {
               </p>
             )}
             {analise && analise.gestor_sugerido_id && analise.origem_sugestao === 'uf' && (
-              <p className="mt-2 text-xs text-gray-500">
+              <p className="mt-2 text-xs text-[var(--texto-2)]">
                 Sugerido pela UF do emitente. Ao salvar, o sistema memoriza sua
                 escolha pra este fornecedor.
               </p>
@@ -1005,9 +1013,9 @@ export default function NovaNota() {
           </div>
 
           <div className="card p-6">
-            <h2 className="text-sm font-semibold text-gray-900">
+            <h2 className="text-sm font-semibold text-[var(--texto)]">
               {modo === 'manual' ? '4' : '3'}. Boleto{' '}
-              <span className="font-normal text-gray-500">
+              <span className="font-normal text-[var(--texto-2)]">
                 (opcional · interno — o gestor não vê)
               </span>
             </h2>
@@ -1016,14 +1024,14 @@ export default function NovaNota() {
               <div className="sm:col-span-2">
                 <Rotulo>Arquivo do boleto (PDF)</Rotulo>
                 {boleto ? (
-                  <div className="flex items-center justify-between gap-3 rounded-2xl bg-gray-50 px-4 py-3">
-                    <p className="min-w-0 truncate text-sm text-gray-800">
+                  <div className="flex items-center justify-between gap-3 rounded-2xl bg-[var(--fundo-sutil)] px-4 py-3">
+                    <p className="min-w-0 truncate text-sm text-[var(--texto)]">
                       {boleto.name}
                     </p>
                     <button
                       type="button"
                       onClick={() => receberBoleto(null)}
-                      className="shrink-0 rounded-full px-3 py-1.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-200"
+                      className="shrink-0 rounded-full px-3 py-1.5 text-xs font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil-3)]"
                     >
                       Remover
                     </button>
@@ -1033,7 +1041,7 @@ export default function NovaNota() {
                     type="file"
                     accept=".pdf"
                     onChange={(e) => receberBoleto(e.target.files?.[0] ?? null)}
-                    className="block w-full text-sm text-gray-600 file:mr-3 file:rounded-full file:border-0 file:bg-gray-100 file:px-4 file:py-2 file:text-sm file:font-medium file:text-gray-700 hover:file:bg-gray-200"
+                    className="block w-full text-sm text-[var(--texto-medio)] file:mr-3 file:rounded-full file:border-0 file:bg-[var(--fundo-sutil-2)] file:px-4 file:py-2 file:text-sm file:font-medium file:text-[var(--texto-medio)] hover:file:bg-[var(--fundo-sutil-3)]"
                   />
                 )}
                 {erroBoleto && (
@@ -1077,9 +1085,9 @@ export default function NovaNota() {
 
           {/* Categoria + conta recorrente */}
           <div className="card p-6">
-            <h2 className="text-sm font-semibold text-gray-900">
+            <h2 className="text-sm font-semibold text-[var(--texto)]">
               {modo === 'manual' ? '5' : '4'}. Conta{' '}
-              <span className="font-normal text-gray-500">(opcional)</span>
+              <span className="font-normal text-[var(--texto-2)]">(opcional)</span>
             </h2>
 
             <div className="mt-4">
@@ -1099,12 +1107,12 @@ export default function NovaNota() {
                   ✓ Categoria padrão deste fornecedor — troque se precisar.
                 </p>
               )}
-              <p className="mt-1 text-xs text-gray-500">
+              <p className="mt-1 text-xs text-[var(--texto-2)]">
                 A lista de categorias é editável em Configurações.
               </p>
             </div>
 
-            <label className="mt-4 flex cursor-pointer items-start gap-3 rounded-2xl bg-gray-50 p-4">
+            <label className="mt-4 flex cursor-pointer items-start gap-3 rounded-2xl bg-[var(--fundo-sutil)] p-4">
               <input
                 type="checkbox"
                 checked={recorrente}
@@ -1112,10 +1120,10 @@ export default function NovaNota() {
                 className="mt-0.5 h-5 w-5 shrink-0 rounded accent-blue-600"
               />
               <span className="text-sm">
-                <span className="font-medium text-gray-800">
+                <span className="font-medium text-[var(--texto)]">
                   Conta recorrente — enviar lembretes
                 </span>
-                <span className="mt-0.5 block text-xs text-gray-500">
+                <span className="mt-0.5 block text-xs text-[var(--texto-2)]">
                   Aparece na tela “Contas a pagar” com semáforo de vencimento
                   (energia, aluguel, seguro, GNRE…). Precisa do vencimento do
                   boleto informado acima.
@@ -1135,7 +1143,7 @@ export default function NovaNota() {
                 />
                 {!boletoVencimento && (
                   <p className="mt-2 text-xs text-amber-700">
-                    ⚠️ Informe o vencimento do boleto acima pra gerar os lembretes.
+                    <Warning className="inline align-[-0.15em]" /> Informe o vencimento do boleto acima pra gerar os lembretes.
                   </p>
                 )}
               </div>

@@ -71,12 +71,12 @@ export default function ModalVeiculo({
         className="card max-h-[92vh] w-full max-w-lg overflow-y-auto p-6"
         onClick={(e) => e.stopPropagation()}
       >
-        <h2 className="text-lg font-semibold text-gray-900">
+        <h2 className="text-lg font-semibold text-[var(--texto)]">
           {editando ? `Editar ${editando.placa}` : 'Novo veículo'}
         </h2>
         <div className="mt-4 grid grid-cols-2 gap-3">
           <label className="col-span-1 text-sm">
-            <span className="text-gray-600">Placa</span>
+            <span className="text-[var(--texto-medio)]">Placa</span>
             <input
               className="campo mt-1 font-mono uppercase"
               value={form.placa ?? ''}
@@ -85,7 +85,7 @@ export default function ModalVeiculo({
             />
           </label>
           <label className="col-span-1 text-sm">
-            <span className="text-gray-600">Renavam</span>
+            <span className="text-[var(--texto-medio)]">Renavam</span>
             <input
               className="campo mt-1"
               value={form.renavam ?? ''}
@@ -93,7 +93,7 @@ export default function ModalVeiculo({
             />
           </label>
           <label className="col-span-1 text-sm">
-            <span className="text-gray-600">Tipo</span>
+            <span className="text-[var(--texto-medio)]">Tipo</span>
             <input
               className="campo mt-1"
               value={form.tipo ?? ''}
@@ -102,7 +102,7 @@ export default function ModalVeiculo({
             />
           </label>
           <label className="col-span-1 text-sm">
-            <span className="text-gray-600">Marca / Modelo</span>
+            <span className="text-[var(--texto-medio)]">Marca / Modelo</span>
             <input
               className="campo mt-1"
               value={form.marca_modelo ?? ''}
@@ -110,7 +110,7 @@ export default function ModalVeiculo({
             />
           </label>
           <label className="col-span-1 text-sm">
-            <span className="text-gray-600">Ano modelo</span>
+            <span className="text-[var(--texto-medio)]">Ano modelo</span>
             <input
               className="campo mt-1"
               inputMode="numeric"
@@ -119,7 +119,7 @@ export default function ModalVeiculo({
             />
           </label>
           <label className="col-span-1 text-sm">
-            <span className="text-gray-600">Ano fabricação</span>
+            <span className="text-[var(--texto-medio)]">Ano fabricação</span>
             <input
               className="campo mt-1"
               inputMode="numeric"
@@ -128,7 +128,7 @@ export default function ModalVeiculo({
             />
           </label>
           <label className="col-span-1 text-sm">
-            <span className="text-gray-600">Cidade</span>
+            <span className="text-[var(--texto-medio)]">Cidade</span>
             <input
               className="campo mt-1"
               value={form.cidade ?? ''}
@@ -136,7 +136,7 @@ export default function ModalVeiculo({
             />
           </label>
           <label className="col-span-1 text-sm">
-            <span className="text-gray-600">Tipo carreta</span>
+            <span className="text-[var(--texto-medio)]">Tipo carreta</span>
             <input
               className="campo mt-1"
               value={form.tipo_carreta ?? ''}
@@ -144,7 +144,7 @@ export default function ModalVeiculo({
             />
           </label>
           <label className="col-span-2 text-sm">
-            <span className="text-gray-600">Chassi</span>
+            <span className="text-[var(--texto-medio)]">Chassi</span>
             <input
               className="campo mt-1 font-mono"
               value={form.chassi ?? ''}

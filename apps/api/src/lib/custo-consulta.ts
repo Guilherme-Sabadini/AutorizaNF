@@ -7,6 +7,7 @@
 import {
   classificarPeca,
   limparNomeProduto,
+  normalizarModelo,
   precoUnitarioCentavos,
   unidadeCanonica,
   type CompraDePeca,
@@ -14,7 +15,7 @@ import {
   type RegraCategoriaPeca,
 } from './custo.ts';
 
-/** Uma linha crua da nota_itens + o nome do emitente (JOIN com notas). */
+/** Uma linha crua da nota_itens + dados da nota/canônico/veículo (JOINs). */
 interface LinhaItem {
   nota_id: string;
   item_canonico_id: string | null;
@@ -28,22 +29,67 @@ interface LinhaItem {
   valor_unitario_e6: number | null;
   valor_total: number | null;
   criada_em: string;
+  data_emissao: string | null;
   emitente_nome: string | null;
+  // Enriquecimento (Fatia 2): origem, veículo/modelo e categoria confirmada.
+  uf_emitente: string | null;
+  placa: string | null;
+  status: string | null;
+  categoria_peca: string | null;
+  marca_modelo: string | null;
+  ano_modelo: number | null;
+  /** Quantas chaves automáticas apontam pro mesmo canônico: 2+ = alguém fundiu. */
+  chaves_do_canonico: number | null;
 }
 
 /**
  * SELECT único do histórico de itens (usado pelo painel e pelos relatórios).
- * NOTA DESCARTADA FICA DE FORA: quando você descarta uma nota (fornecedor
- * filtrado, lançamento errado), ela sai da fila — não faz sentido ela continuar
- * pesando no preço médio, na comparação entre fornecedores nem no gasto.
+ * FICAM DE FORA, NA FONTE (pra TODA lente contar a mesma coisa):
+ *  - NOTA DESCARTADA (fornecedor filtrado, lançamento errado): saiu da fila.
+ *  - NOTA RECUSADA: a compra foi rejeitada — decisão do dono (23/07/2026) de que
+ *    recusada não pesa em preço nem em gasto. Antes, algumas lentes (alertas,
+ *    gasto por categoria, por veículo/modelo, painel) incluíam recusada e outras
+ *    não, então os totais não batiam. Excluir aqui reconcilia tudo de uma vez.
  */
 export const SQL_ITENS_HISTORICO = `
   SELECT i.nota_id, i.item_canonico_id, i.emitente_cnpj, i.ncm, i.codigo,
          i.descricao, i.descricao_base, i.unidade, i.quantidade_e4,
-         i.valor_unitario_e6, i.valor_total, i.criada_em, n.emitente_nome
+         i.valor_unitario_e6, i.valor_total, i.criada_em,
+         n.data_emissao, n.emitente_nome,
+         n.uf_emitente, n.placa, n.status,
+         c.categoria_peca,
+         v.marca_modelo, v.ano_modelo,
+         k.chaves AS chaves_do_canonico
     FROM nota_itens i
     JOIN notas n ON n.id = i.nota_id
-   WHERE n.descartada = 0`;
+    LEFT JOIN itens_canonicos c ON c.id = i.item_canonico_id
+    LEFT JOIN veiculos v ON v.placa = n.placa
+    LEFT JOIN (SELECT item_canonico_id, COUNT(*) AS chaves
+                 FROM item_canonico_chave GROUP BY item_canonico_id) k
+           ON k.item_canonico_id = i.item_canonico_id
+   WHERE n.descartada = 0 AND n.status != 'recusada'`;
+
+/**
+ * QUANDO a compra aconteceu — a data de EMISSÃO da nota, não a de cadastro.
+ *
+ * ⚠️ Decisão do Guilherme (23/07/2026). Até aqui todo o custo usava `criada_em`
+ * (quando a nota foi IMPORTADA). Como as notas entram em lotes, isso: (a) jogava
+ * nota de junho no mês de julho no gráfico; (b) fazia a "última compra" da série
+ * de preço ser a última IMPORTADA, não a mais recente; (c) inventava intervalos
+ * no "trocou antes da hora". Cai pro cadastro só quando não há emissão (NFS-e
+ * digitada à mão), e nunca aceita data de emissão FUTURA (erro de digitação
+ * jogaria o item pro fim da série pra sempre).
+ */
+export function dataDaCompra(dataEmissao: string | null, criadaEm: string): string {
+  const bruta = (dataEmissao ?? '').trim();
+  if (!bruta) return criadaEm;
+  const t = Date.parse(bruta.length === 10 ? `${bruta}T12:00:00Z` : bruta);
+  if (Number.isNaN(t)) return criadaEm;
+  const cadastro = Date.parse(criadaEm);
+  // Emissão depois do cadastro (+1 dia de folga pro fuso) é dado errado.
+  if (!Number.isNaN(cadastro) && t > cadastro + 24 * 60 * 60 * 1000) return criadaEm;
+  return bruta;
+}
 
 /**
  * Deriva as linhas cruas em `ItemHistorico` (preço unitário efetivo, nome
@@ -66,7 +112,15 @@ export function derivarItens(linhas: LinhaItem[]): ItemHistorico[] {
       unidade: unidadeCanonica(l.unidade),
       quantidade: l.quantidade_e4 != null && l.quantidade_e4 > 0 ? l.quantidade_e4 / 10000 : 0,
       preco,
-      data: l.criada_em,
+      data: dataDaCompra(l.data_emissao, l.criada_em),
+      uf: l.uf_emitente,
+      placa: l.placa,
+      status: l.status,
+      modelo: normalizarModelo(l.marca_modelo) || null,
+      ano: l.ano_modelo,
+      categoria_confirmada: l.categoria_peca,
+      // Duas chaves automáticas no mesmo canônico só acontece por MERGE manual.
+      identidade_confirmada: (l.chaves_do_canonico ?? 0) > 1,
     });
   }
   return itens;
@@ -105,7 +159,7 @@ export async function carregarComprasDePeca(db: D1Database): Promise<CompraDePec
   const [itensRes, categoriasRes] = await db.batch<Record<string, unknown>>([
     db.prepare(
       `SELECT i.nota_id, i.item_canonico_id, i.descricao, i.descricao_base, i.ncm, i.unidade,
-              i.valor_total, i.criada_em,
+              i.valor_total, i.criada_em, n.data_emissao,
               n.placa, n.placas, n.numero,
               c.nome AS canonico_nome, c.categoria_peca
          FROM nota_itens i
@@ -133,6 +187,7 @@ export async function carregarComprasDePeca(db: D1Database): Promise<CompraDePec
     ncm: string | null;
     valor_total: number | null;
     criada_em: string;
+    data_emissao: string | null;
     placa: string | null;
     placas: string | null;
     numero: string | null;
@@ -169,7 +224,9 @@ export async function carregarComprasDePeca(db: D1Database): Promise<CompraDePec
       categoria_confirmada: confirmada,
       nota_id: l.nota_id,
       numero: l.numero,
-      data: l.criada_em,
+      // Intervalo entre trocas medido pela EMISSÃO — com a data de cadastro,
+      // duas notas do mesmo lote de importação viravam "trocou 2 dias depois".
+      data: dataDaCompra(l.data_emissao, l.criada_em),
       valor: l.valor_total ?? 0,
     });
   }

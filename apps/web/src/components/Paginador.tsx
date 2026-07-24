@@ -4,6 +4,8 @@
 // o tamanho da página em todas as telas (a preferência persiste por navegador
 // via stores/preferencias).
 
+import SelectBonito from './SelectBonito'
+
 /** Opções padrão do seletor (30–100). */
 export const OPCOES_POR_PAGINA = [30, 40, 50, 60, 70, 80, 90, 100]
 /** Opções da lente de veículos do Custo (a partir de 10). */
@@ -43,31 +45,29 @@ export default function Paginador({
   }
 
   const btn =
-    'rounded-full border border-gray-200 bg-white px-4 text-sm font-medium text-gray-700 ' +
-    'transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40 ' +
+    'rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] px-4 text-sm font-medium text-[var(--texto-medio)] ' +
+    'transition-colors hover:bg-[var(--fundo-sutil)] disabled:cursor-not-allowed disabled:opacity-40 ' +
     'min-h-[40px] inline-flex items-center'
 
   return (
     <div className={`flex flex-wrap items-center justify-between gap-3 ${className}`}>
       <div className="flex flex-wrap items-center gap-3">
-        <p className="text-xs text-gray-500">
+        <p className="text-xs text-[var(--texto-2)]">
           {total.toLocaleString('pt-BR')} {total === 1 ? rotulo.singular : rotulo.plural}
         </p>
         {porPagina !== undefined && onPorPagina && (
-          <label className="flex items-center gap-1.5 text-xs text-gray-500">
+          <div className="flex items-center gap-1.5 text-xs text-[var(--texto-2)]">
             por página:
-            <select
-              value={porPagina}
-              onChange={(e) => onPorPagina(Number(e.target.value))}
-              className="rounded-full border border-gray-200 bg-white px-2 py-1 text-xs font-medium text-gray-700"
-            >
-              {opcoesPorPagina.map((n) => (
-                <option key={n} value={n}>
-                  {n}
-                </option>
-              ))}
-            </select>
-          </label>
+            {/* mesmo seletor arredondado do resto do sistema — nada de caixa
+                quadrada do sistema operacional */}
+            <SelectBonito
+              rotulo="Itens por página"
+              valor={String(porPagina)}
+              aoMudar={(v) => onPorPagina(Number(v))}
+              opcoes={opcoesPorPagina.map((n) => ({ valor: String(n), label: String(n) }))}
+              classeGatilho="h-9 px-3 text-xs"
+            />
+          </div>
         )}
       </div>
 
@@ -82,7 +82,7 @@ export default function Paginador({
           >
             ‹ Anterior
           </button>
-          <span className="px-1 text-xs font-medium text-gray-600" aria-live="polite">
+          <span className="px-1 text-xs font-medium text-[var(--texto-medio)]" aria-live="polite">
             Página {pagina} de {totalPaginas}
           </span>
           <button

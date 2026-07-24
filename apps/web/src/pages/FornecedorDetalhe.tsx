@@ -5,6 +5,19 @@
 //   Notas      histórico de todas as notas do CNPJ + mini-gráfico de gasto
 //   Desempenho score 0–100 detalhado + ressalvas e recusas
 // A edição usa o PUT parcial: campo vazio no formulário vira null = LIMPA.
+import {
+  CreditCard,
+  DownloadSimple,
+  FileText,
+  NotePencil,
+  Package,
+  Prohibit,
+  Receipt,
+  Truck,
+  Warning,
+  X,
+  XCircle,
+} from '@phosphor-icons/react'
 import { useEffect, useMemo, useState } from 'react'
 import SelectBonito from '../components/SelectBonito'
 import Colapsavel from '../components/Colapsavel'
@@ -51,7 +64,7 @@ const ABAS: { id: Aba; label: string }[] = [
 
 const ESTADO_INFO: Record<EstadoFornecedor, { label: string; cor: string }> = {
   ativo: { label: 'Ativo', cor: 'bg-green-100 text-green-700' },
-  inativo: { label: 'Inativo', cor: 'bg-gray-200 text-gray-600' },
+  inativo: { label: 'Inativo', cor: 'bg-[var(--fundo-sutil-3)] text-[var(--texto-medio)]' },
   bloqueado: { label: 'Bloqueado', cor: 'bg-red-100 text-red-700' },
 }
 
@@ -74,7 +87,7 @@ function rotuloDestinatario(g: Gestor): string {
 }
 
 function Rotulo({ children }: { children: React.ReactNode }) {
-  return <label className="mb-1.5 block text-sm font-medium text-gray-700">{children}</label>
+  return <label className="mb-1.5 block text-sm font-medium text-[var(--texto-medio)]">{children}</label>
 }
 
 // Campo de texto com botão "limpar" (✕) — apagar e salvar ZERA o campo no banco
@@ -103,9 +116,9 @@ function CampoLimpavel({
           type="button"
           onClick={() => aoMudar('')}
           title="Limpar este campo (zera ao salvar)"
-          className="absolute right-2 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full text-gray-400 transition-colors hover:bg-gray-100 hover:text-red-600"
+          className="absolute right-2 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full text-[var(--texto-3)] transition-colors hover:bg-[var(--fundo-sutil-2)] hover:text-red-600"
         >
-          ✕
+          <X className="inline align-[-0.15em]" /> 
         </button>
       )}
     </div>
@@ -129,8 +142,8 @@ function GraficoGasto({ notas }: { notas: NotaDoFornecedor[] }) {
   const larguraBarra = 100 / meses.length
 
   return (
-    <div className="rounded-2xl bg-gray-50 p-4">
-      <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">
+    <div className="rounded-2xl bg-[var(--fundo-sutil)] p-4">
+      <p className="text-xs font-semibold uppercase tracking-wide text-[var(--texto-2)]">
         Gasto por mês <span className="font-normal normal-case">(sem as recusadas)</span>
       </p>
       <svg viewBox="0 0 100 34" className="mt-3 h-24 w-full" preserveAspectRatio="none">
@@ -151,7 +164,7 @@ function GraficoGasto({ notas }: { notas: NotaDoFornecedor[] }) {
           )
         })}
       </svg>
-      <div className="mt-1 flex justify-between text-[10px] text-gray-500">
+      <div className="mt-1 flex justify-between text-[10px] text-[var(--texto-2)]">
         {meses.map(([mes]) => (
           <span key={mes} className="flex-1 text-center">
             {mes.slice(5)}/{mes.slice(2, 4)}
@@ -168,7 +181,7 @@ function PainelScore({ score }: { score: ScoreFornecedor | null }) {
     return (
       <div className="card p-6 text-center">
         <p className="text-3xl">📊</p>
-        <p className="mt-2 text-sm text-gray-500">
+        <p className="mt-2 text-sm text-[var(--texto-2)]">
           Ainda sem histórico suficiente — o score aparece a partir de 3 notas decididas.
         </p>
       </div>
@@ -188,11 +201,11 @@ function PainelScore({ score }: { score: ScoreFornecedor | null }) {
   return (
     <div className="card p-6">
       <div className="flex items-baseline gap-3">
-        <p className="text-4xl font-semibold tracking-tight text-gray-900">{score.score}</p>
+        <p className="text-4xl font-semibold tracking-tight text-[var(--texto)]">{score.score}</p>
         <p className={`text-sm font-semibold ${FAIXA[score.faixa].cor}`}>
           {FAIXA[score.faixa].label}
         </p>
-        <p className="ml-auto text-xs text-gray-500">
+        <p className="ml-auto text-xs text-[var(--texto-2)]">
           baseado em {score.decididas} nota{score.decididas > 1 ? 's' : ''} decidida
           {score.decididas > 1 ? 's' : ''}
         </p>
@@ -200,16 +213,16 @@ function PainelScore({ score }: { score: ScoreFornecedor | null }) {
       <div className="mt-4 space-y-2">
         {linhas.map((l) => (
           <div key={l.rotulo} className="flex items-center justify-between gap-3 text-sm">
-            <span className="text-gray-600">
-              {l.rotulo}: <span className="font-medium text-gray-800">{l.valor}</span>
+            <span className="text-[var(--texto-medio)]">
+              {l.rotulo}: <span className="font-medium text-[var(--texto)]">{l.valor}</span>
             </span>
-            <span className={l.penal > 0 ? 'font-medium text-red-600' : 'text-gray-500'}>
+            <span className={l.penal > 0 ? 'font-medium text-red-600' : 'text-[var(--texto-2)]'}>
               {l.penal > 0 ? `−${l.penal} pts` : '—'}
             </span>
           </div>
         ))}
       </div>
-      <p className="mt-4 text-xs text-gray-500">
+      <p className="mt-4 text-xs text-[var(--texto-2)]">
         Começa em 100 e desconta por recusas, ressalvas, cobranças repetidas de algo já
         recusado e valores muito fora do padrão deste fornecedor.
       </p>
@@ -290,7 +303,14 @@ function GuiaAvulsa({ fornecedor }: { fornecedor: Fornecedor }) {
   }
 
   return (
-    <Colapsavel titulo="🧾 Guia de pagamento avulsa (sem NF)" id="fornecedor-guia-avulsa">
+    <Colapsavel
+      titulo={
+        <span className="flex items-center gap-1.5">
+          <Receipt /> Guia de pagamento avulsa (sem NF)
+        </span>
+      }
+      id="fornecedor-guia-avulsa"
+    >
       {!temPagamento && (
         <p className="rounded-xl bg-amber-50 px-4 py-2 text-xs text-amber-800">
           Este fornecedor ainda não tem Pix nem conta no cadastro — preencha os dados de
@@ -334,10 +354,10 @@ function GuiaAvulsa({ fornecedor }: { fornecedor: Fornecedor }) {
           type="file"
           accept=".pdf,image/jpeg,image/png"
           onChange={(e) => setAnexo(e.target.files?.[0] ?? null)}
-          className="block w-full text-sm text-gray-600 file:mr-3 file:rounded-full file:border-0 file:bg-gray-100 file:px-4 file:py-2 file:text-sm file:font-medium file:text-gray-700 hover:file:bg-gray-200"
+          className="block w-full text-sm text-[var(--texto-medio)] file:mr-3 file:rounded-full file:border-0 file:bg-[var(--fundo-sutil-2)] file:px-4 file:py-2 file:text-sm file:font-medium file:text-[var(--texto-medio)] hover:file:bg-[var(--fundo-sutil-3)]"
         />
         {anexo && (
-          <p className="mt-1 text-xs text-gray-500">
+          <p className="mt-1 text-xs text-[var(--texto-2)]">
             {anexo.name} — vira página extra da guia.
           </p>
         )}
@@ -355,29 +375,29 @@ function GuiaAvulsa({ fornecedor }: { fornecedor: Fornecedor }) {
 
       {guias.length > 0 && (
         <div className="mt-2">
-          <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-gray-500">
+          <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-[var(--texto-2)]">
             Guias deste fornecedor
           </p>
           <ul className="space-y-1.5">
             {guias.map((g) => (
               <li
                 key={g.id}
-                className="flex items-center justify-between gap-3 rounded-xl bg-gray-50 px-4 py-2 text-sm"
+                className="flex items-center justify-between gap-3 rounded-xl bg-[var(--fundo-sutil)] px-4 py-2 text-sm"
               >
-                <span className="min-w-0 truncate text-gray-700">
+                <span className="min-w-0 truncate text-[var(--texto-medio)]">
                   <strong>{g.numero}</strong>
                   {g.avulsa ? ' · avulsa' : ` · ${g.num_notas} nota(s)`} · venc. {dataBr(g.vencimento)} ·{' '}
                   {dinheiro(g.valor_total)}
                   {g.status === 'substituida' && (
-                    <span className="ml-1 text-xs text-gray-400">(substituída)</span>
+                    <span className="ml-1 text-xs text-[var(--texto-3)]">(substituída)</span>
                   )}
                 </span>
                 <button
                   type="button"
                   onClick={() => baixarArquivoProtegido(caminhoGuiaPdf(g.id), `${g.numero}.pdf`)}
-                  className="shrink-0 rounded-full border border-gray-200 bg-white px-3 py-1 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-100"
+                  className="shrink-0 rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] px-3 py-1 text-xs font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
                 >
-                  ⬇ Baixar
+                  <DownloadSimple className="inline align-[-0.15em]" /> Baixar
                 </button>
               </li>
             ))}
@@ -582,7 +602,7 @@ export default function FornecedorDetalhe() {
           ← Fornecedores
         </Link>
         <div className="mt-2 flex flex-wrap items-center gap-2">
-          <h1 className="text-2xl font-semibold tracking-tight text-gray-900">
+          <h1 className="text-2xl font-semibold tracking-tight text-[var(--texto)]">
             {fornecedor.apelido ?? fornecedor.nome ?? '(sem nome)'}
           </h1>
           <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${estadoInfo.cor}`}>
@@ -590,20 +610,20 @@ export default function FornecedorDetalhe() {
           </span>
         </div>
         {fornecedor.apelido && fornecedor.nome && (
-          <p className="mt-0.5 text-sm text-gray-500">{fornecedor.nome}</p>
+          <p className="mt-0.5 text-sm text-[var(--texto-2)]">{fornecedor.nome}</p>
         )}
-        <p className="mt-0.5 font-mono text-sm text-gray-500">{formatarCnpj(fornecedor.cnpj)}</p>
+        <p className="mt-0.5 font-mono text-sm text-[var(--texto-2)]">{formatarCnpj(fornecedor.cnpj)}</p>
       </div>
 
       {/* Abas */}
-      <div className="flex gap-1 overflow-x-auto rounded-full bg-gray-100 p-1">
+      <div className="flex gap-1 overflow-x-auto rounded-full bg-[var(--fundo-sutil-2)] p-1">
         {ABAS.map((a) => (
           <button
             key={a.id}
             type="button"
             onClick={() => setAba(a.id)}
             className={`flex-1 whitespace-nowrap rounded-full px-4 py-2 text-sm font-medium transition-colors ${
-              aba === a.id ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500 hover:text-gray-700'
+              aba === a.id ? 'bg-[var(--fundo-elevado)] text-[var(--texto)] shadow-sm' : 'text-[var(--texto-2)] hover:text-[var(--texto-medio)]'
             }`}
           >
             {a.label}
@@ -652,7 +672,7 @@ export default function FornecedorDetalhe() {
           </div>
 
           <div>
-            <Rotulo>📝 Resumo padrão (aparece pro gestor em toda nota)</Rotulo>
+            <Rotulo><NotePencil className="inline align-[-0.15em]" /> Resumo padrão (aparece pro gestor em toda nota)</Rotulo>
             <textarea
               value={resumoPadrao}
               onChange={(e) => setResumoPadrao(e.target.value)}
@@ -661,22 +681,22 @@ export default function FornecedorDetalhe() {
               placeholder="Ex.: Checklist mensal da frota"
               className="campo min-h-16"
             />
-            <p className="mt-1 text-xs text-gray-500">
+            <p className="mt-1 text-xs text-[var(--texto-2)]">
               Para fornecedor de serviço fixo/periódico: toda nota nova dele já entra com este
               resumo no topo do card do gestor (você ainda pode ajustar por nota). Vazio = a IA
               gera o resumo normalmente.
             </p>
           </div>
 
-          <div className="rounded-2xl bg-gray-50 p-4">
+          <div className="rounded-2xl bg-[var(--fundo-sutil)] p-4">
             <Colapsavel
               variante="nu"
               id="fornecedor-pagamento"
               titulo={
-                <span className="text-xs font-semibold uppercase tracking-wide text-gray-500">
-                  💳 Dados de pagamento{' '}
+                <span className="text-xs font-semibold uppercase tracking-wide text-[var(--texto-2)]">
+                  <CreditCard className="inline align-[-0.15em]" /> Dados de pagamento{' '}
                   <span className="font-normal normal-case">
-                    (o ✕ limpa o campo — salvar com ele vazio APAGA do cadastro)
+                    (o <X className="inline align-[-0.15em]" /> limpa o campo — salvar com ele vazio APAGA do cadastro)
                   </span>
                 </span>
               }
@@ -720,7 +740,7 @@ export default function FornecedorDetalhe() {
       {/* ---- Aba Padrões ---- */}
       {aba === 'padroes' && (
         <div className="card space-y-5 p-6">
-          <p className="text-sm text-gray-500">
+          <p className="text-sm text-[var(--texto-2)]">
             As "regras internas" deste fornecedor — aplicadas automaticamente quando uma
             nota deste CNPJ chega (sempre editáveis na hora do cadastro).
           </p>
@@ -738,7 +758,7 @@ export default function FornecedorDetalhe() {
                   ...categorias.map((c) => ({ valor: c.nome, label: rotuloCategoria(c.nome) })),
                 ]}
               />
-              <p className="mt-1 text-xs text-gray-500">Nota nova já entra classificada assim.</p>
+              <p className="mt-1 text-xs text-[var(--texto-2)]">Nota nova já entra classificada assim.</p>
             </div>
             <div>
               <Rotulo>Destinatário padrão (quem aprova)</Rotulo>
@@ -761,7 +781,7 @@ export default function FornecedorDetalhe() {
                   ...gestores.map((g) => ({ valor: g.id, label: rotuloDestinatario(g) })),
                 ]}
               />
-              <p className="mt-1 text-xs text-gray-500">
+              <p className="mt-1 text-xs text-[var(--texto-2)]">
                 {rotaEstoque
                   ? 'As notas deste fornecedor caem na fila do Estoque (não vão pro gestor regional).'
                   : 'Quem aprova as notas deste fornecedor por padrão.'}
@@ -779,7 +799,7 @@ export default function FornecedorDetalhe() {
                 placeholder="Ex.: 28"
                 className="campo"
               />
-              <p className="mt-1 text-xs text-gray-500">
+              <p className="mt-1 text-xs text-[var(--texto-2)]">
                 Sugere o vencimento (emissão + prazo) quando o documento não traz um explícito.
               </p>
             </div>
@@ -800,7 +820,7 @@ export default function FornecedorDetalhe() {
             </div>
           </div>
 
-          <label className="flex cursor-pointer items-start gap-3 rounded-2xl bg-gray-50 p-4">
+          <label className="flex cursor-pointer items-start gap-3 rounded-2xl bg-[var(--fundo-sutil)] p-4">
             <input
               type="checkbox"
               checked={placaDispensada}
@@ -808,8 +828,11 @@ export default function FornecedorDetalhe() {
               className="mt-0.5 h-5 w-5 shrink-0 rounded accent-blue-600"
             />
             <span className="text-sm">
-              <span className="font-medium text-gray-800">🚫🚚 Placa NÃO obrigatória</span>
-              <span className="mt-0.5 block text-xs text-gray-500">
+              <span className="font-medium text-[var(--texto)]">
+                <Prohibit className="inline align-[-0.15em]" />
+                <Truck className="inline align-[-0.15em]" /> Placa NÃO obrigatória
+              </span>
+              <span className="mt-0.5 block text-xs text-[var(--texto-2)]">
                 Marque quando este fornecedor não envolve veículo. O gestor não vê "⚠ sem
                 placa" nem o campo de preencher, e aqui no admin aparece só "placa não
                 obrigatória". A placa nunca trava nada — mesmo sem marcar, o gestor pode
@@ -818,7 +841,7 @@ export default function FornecedorDetalhe() {
             </span>
           </label>
 
-          <label className="flex cursor-pointer items-start gap-3 rounded-2xl bg-gray-50 p-4">
+          <label className="flex cursor-pointer items-start gap-3 rounded-2xl bg-[var(--fundo-sutil)] p-4">
             <input
               type="checkbox"
               checked={estoque}
@@ -826,8 +849,10 @@ export default function FornecedorDetalhe() {
               className="mt-0.5 h-5 w-5 shrink-0 rounded accent-blue-600"
             />
             <span className="text-sm">
-              <span className="font-medium text-gray-800">📦 Pedir códigos de estoque</span>
-              <span className="mt-0.5 block text-xs text-gray-500">
+              <span className="font-medium text-[var(--texto)]">
+                <Package className="inline align-[-0.15em]" /> Pedir códigos de estoque
+              </span>
+              <span className="mt-0.5 block text-xs text-[var(--texto-2)]">
                 Quem aprovar (gestor OU estoque) digita os códigos dos itens. Isso é só o
                 pedido de código — pra rotear as notas pro Estoque, escolha "📦 Estoque"
                 no destinatário padrão acima.
@@ -835,7 +860,7 @@ export default function FornecedorDetalhe() {
             </span>
           </label>
 
-          <label className="flex cursor-pointer items-start gap-3 rounded-2xl bg-gray-50 p-4">
+          <label className="flex cursor-pointer items-start gap-3 rounded-2xl bg-[var(--fundo-sutil)] p-4">
             <input
               type="checkbox"
               checked={descartarImport}
@@ -843,8 +868,10 @@ export default function FornecedorDetalhe() {
               className="mt-0.5 h-5 w-5 shrink-0 rounded accent-amber-600"
             />
             <span className="text-sm">
-              <span className="font-medium text-gray-800">🚫 Descartar automaticamente</span>
-              <span className="mt-0.5 block text-xs text-gray-500">
+              <span className="font-medium text-[var(--texto)]">
+                <Prohibit className="inline align-[-0.15em]" /> Descartar automaticamente
+              </span>
+              <span className="mt-0.5 block text-xs text-[var(--texto-2)]">
                 As NFS-e novas deste fornecedor entram JÁ ARQUIVADAS (fora da fila
                 principal), pra cortar ruído de quem não interessa (estacionamento,
                 descarga, pedágio…). Nada é apagado — dá pra ver e recuperar em
@@ -867,17 +894,17 @@ export default function FornecedorDetalhe() {
           <GraficoGasto notas={notas} />
           {notas.length === 0 ? (
             <div className="card p-10 text-center">
-              <p className="text-sm text-gray-500">Nenhuma nota deste CNPJ ainda.</p>
+              <p className="text-sm text-[var(--texto-2)]">Nenhuma nota deste CNPJ ainda.</p>
             </div>
           ) : (
-            <div className="card divide-y divide-gray-100 overflow-hidden">
+            <div className="card divide-y divide-[var(--separador)] overflow-hidden">
               {notas.map((n) => (
                 <div key={n.id} className="flex flex-wrap items-center gap-3 p-4">
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <Link
                         to={`/notas/${n.id}`}
-                        className="text-sm font-medium text-gray-900 hover:text-blue-700 hover:underline"
+                        className="text-sm font-medium text-[var(--texto)] hover:text-blue-700 hover:underline"
                       >
                         NF {n.numero ?? 'sem número'}
                         {n.serie ? `/${n.serie}` : ''}
@@ -896,7 +923,7 @@ export default function FornecedorDetalhe() {
                         </span>
                       )}
                     </div>
-                    <p className="mt-0.5 text-xs text-gray-500">
+                    <p className="mt-0.5 text-xs text-[var(--texto-2)]">
                       {dataBr(n.data_emissao ?? n.criada_em)}
                       {n.categoria ? ` · ${rotuloCategoria(n.categoria)}` : ''}
                       {n.placa ? ` · 🚚 ${n.placa}` : ''}
@@ -910,14 +937,14 @@ export default function FornecedorDetalhe() {
                       <p className="mt-0.5 text-xs text-red-600">Motivo: “{n.motivo_recusa}”</p>
                     )}
                   </div>
-                  <p className="shrink-0 text-sm font-semibold text-gray-900">{dinheiro(n.valor)}</p>
+                  <p className="shrink-0 text-sm font-semibold text-[var(--texto)]">{dinheiro(n.valor)}</p>
                   {n.tem_arquivo === 1 && (
                     <button
                       type="button"
                       onClick={() => verDocumento(n)}
-                      className="shrink-0 rounded-full border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-50"
+                      className="shrink-0 rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] px-3 py-1.5 text-xs font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil)]"
                     >
-                      📄 Ver documento
+                      <FileText className="inline align-[-0.15em]" /> Ver documento
                     </button>
                   )}
                 </div>
@@ -934,7 +961,7 @@ export default function FornecedorDetalhe() {
 
           {(recusadas.length > 0 || comRessalva.length > 0) && (
             <div className="card p-6">
-              <h2 className="text-sm font-semibold text-gray-900">
+              <h2 className="text-sm font-semibold text-[var(--texto)]">
                 Histórico de ressalvas e recusas
               </h2>
               <div className="mt-3 space-y-3">
@@ -942,7 +969,7 @@ export default function FornecedorDetalhe() {
                   <div key={n.id} className="rounded-2xl border border-red-100 bg-red-50 p-3 text-sm">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <Link to={`/notas/${n.id}`} className="font-medium text-red-800 hover:underline">
-                        ❌ NF {n.numero ?? 'sem número'} · {dinheiro(n.valor)}
+                        <XCircle className="inline align-[-0.15em]" /> NF {n.numero ?? 'sem número'} · {dinheiro(n.valor)}
                       </Link>
                       <span className="text-xs text-red-700">
                         {n.respondida_em ? dataBr(n.respondida_em) : dataBr(n.criada_em)}
@@ -956,7 +983,7 @@ export default function FornecedorDetalhe() {
                   <div key={n.id} className="rounded-2xl border border-amber-100 bg-amber-50 p-3 text-sm">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <Link to={`/notas/${n.id}`} className="font-medium text-amber-800 hover:underline">
-                        ⚠️ NF {n.numero ?? 'sem número'} · {dinheiro(n.valor)}
+                        <Warning className="inline align-[-0.15em]" /> NF {n.numero ?? 'sem número'} · {dinheiro(n.valor)}
                       </Link>
                       <span className="text-xs text-amber-700">
                         {n.respondida_em ? dataBr(n.respondida_em) : dataBr(n.criada_em)}

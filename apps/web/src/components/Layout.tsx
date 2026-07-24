@@ -1,5 +1,6 @@
 import { useEffect, useState, type MouseEvent } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
+import { MagnifyingGlass, Plus, List, X } from '@phosphor-icons/react'
 import { useQueryClient, type QueryClient } from '@tanstack/react-query'
 import {
   API_URL,
@@ -31,9 +32,10 @@ const LINKS: { to: string; label: string; end?: boolean; mostrar?: (p: Papel) =>
   { to: '/contas', label: 'Contas' },
   { to: '/lembretes', label: 'Lembretes' },
   { to: '/fornecedores', label: 'Fornecedores' },
-  { to: '/veiculos', label: 'Veículos' },
+  // Veículos e Itens agora vivem DENTRO de Custo (grupos da própria área), pra
+  // enxugar este menu. As rotas /veiculos e /itens-canonicos seguem existindo
+  // (deep-links, ficha do veículo, links do emitente) — só saíram daqui.
   { to: '/custo', label: 'Custo' },
-  { to: '/itens-canonicos', label: 'Itens' },
   { to: '/desempenho', label: 'Desempenho' },
   { to: '/regras', label: 'Regras', mostrar: podeEscreverConfig },
   { to: '/configuracoes', label: 'Configurações', mostrar: podeEscreverConfig },
@@ -143,7 +145,7 @@ function SininhoAvisos({ aoNavegar }: { aoNavegar?: () => void }) {
         `relative flex shrink-0 items-center rounded-full px-3 py-1.5 text-sm font-medium transition-colors ${
           isActive
             ? 'bg-blue-500 text-white'
-            : 'text-gray-600 hover:bg-gray-100 hover:text-gray-900'
+            : 'text-[var(--texto-medio)] hover:bg-[var(--fundo-sutil-2)] hover:text-[var(--texto)]'
         }`
       }
     >
@@ -292,7 +294,7 @@ export default function Layout() {
 
   const corPontinho =
     statusApi === 'carregando'
-      ? 'bg-gray-300 animate-pulse'
+      ? 'bg-[var(--fundo-sutil-3)] animate-pulse'
       : statusApi === 'ok'
         ? 'bg-green-500'
         : 'bg-red-500'
@@ -308,16 +310,16 @@ export default function Layout() {
     `whitespace-nowrap rounded-full px-3.5 py-1.5 text-sm font-medium transition-colors ${
       isActive
         ? 'bg-blue-500 text-white'
-        : 'text-gray-600 hover:bg-gray-100 hover:text-gray-900'
+        : 'text-[var(--texto-medio)] hover:bg-[var(--fundo-sutil-2)] hover:text-[var(--texto)]'
     }`
 
   return (
-    <div className="flex min-h-screen flex-col bg-gray-100 font-sans antialiased">
-      <header className="sticky top-0 z-20 border-b border-gray-200/70 bg-white/90 backdrop-blur">
+    <div className="flex min-h-screen flex-col bg-[var(--fundo)] font-sans antialiased">
+      <header className="barra-topo sticky top-0 z-20 border-b border-[var(--separador)]">
         <div className="mx-auto flex h-14 w-full max-w-[var(--largura-app)] items-center justify-between gap-3 px-4">
           <Link
             to="/"
-            className="flex shrink-0 items-center gap-2.5 text-base font-semibold tracking-tight text-gray-900"
+            className="flex shrink-0 items-center gap-2.5 text-base font-semibold tracking-tight text-[var(--texto)]"
           >
             <img src="/blue-logo.png" alt="Blue" className="h-7 w-auto object-contain" />
             AutorizaNF
@@ -329,21 +331,9 @@ export default function Layout() {
             onClick={() => setBuscaAberta(true)}
             aria-label="Buscar (Ctrl+K)"
             title="Buscar áreas, notas e fornecedores (Ctrl+K)"
-            className="-ml-1 mr-auto flex h-9 w-9 items-center justify-center rounded-full text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-900"
+            className="-ml-1 mr-auto flex h-9 w-9 items-center justify-center rounded-full text-[var(--texto-2)] transition-colors hover:bg-[var(--fundo-sutil-2)] hover:text-[var(--texto)]"
           >
-            <svg
-              aria-hidden="true"
-              className="h-5 w-5"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <circle cx="11" cy="11" r="7" />
-              <line x1="21" y1="21" x2="16.65" y2="16.65" />
-            </svg>
+            <MagnifyingGlass size={20} aria-hidden />
           </button>
 
           {/* Navegação desktop (lg+) — sem quebra de linha */}
@@ -378,7 +368,7 @@ export default function Layout() {
               <button
                 type="button"
                 onClick={() => setTrocarSenhaAberto(true)}
-                className="ml-1 max-w-[10rem] truncate rounded-full px-3 py-1.5 text-sm text-gray-600 transition-colors hover:bg-gray-100"
+                className="ml-1 max-w-[10rem] truncate rounded-full px-3 py-1.5 text-sm text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
                 title={`${usuario.nome} · ${PAPEL_LABEL[usuario.papel]} — clique pra trocar a senha`}
               >
                 {usuario.nome}
@@ -387,7 +377,7 @@ export default function Layout() {
             <button
               type="button"
               onClick={handleSair}
-              className="whitespace-nowrap rounded-full px-3.5 py-1.5 text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-900"
+              className="whitespace-nowrap rounded-full px-3.5 py-1.5 text-sm font-medium text-[var(--texto-2)] transition-colors hover:bg-[var(--fundo-sutil-2)] hover:text-[var(--texto)]"
             >
               Sair
             </button>
@@ -406,19 +396,7 @@ export default function Layout() {
                 }`
               }
             >
-              <svg
-                aria-hidden="true"
-                className="h-5 w-5"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <line x1="12" y1="5" x2="12" y2="19" />
-                <line x1="5" y1="12" x2="19" y2="12" />
-              </svg>
+              <Plus size={20} aria-hidden />
             </NavLink>
             )}
             <button
@@ -426,38 +404,16 @@ export default function Layout() {
               onClick={() => setMenuAberto((v) => !v)}
               aria-label="Menu"
               aria-expanded={menuAberto}
-              className="flex h-9 w-9 items-center justify-center rounded-full text-gray-600 transition-colors hover:bg-gray-100"
+              className="flex h-9 w-9 items-center justify-center rounded-full text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
             >
-              <svg
-                aria-hidden="true"
-                className="h-6 w-6"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                {menuAberto ? (
-                  <>
-                    <line x1="18" y1="6" x2="6" y2="18" />
-                    <line x1="6" y1="6" x2="18" y2="18" />
-                  </>
-                ) : (
-                  <>
-                    <line x1="3" y1="12" x2="21" y2="12" />
-                    <line x1="3" y1="6" x2="21" y2="6" />
-                    <line x1="3" y1="18" x2="21" y2="18" />
-                  </>
-                )}
-              </svg>
+              {menuAberto ? <X size={24} aria-hidden /> : <List size={24} aria-hidden />}
             </button>
           </div>
         </div>
 
         {/* Painel do menu mobile */}
         {menuAberto && (
-          <nav className="animate-fade-in border-t border-gray-100 bg-white px-4 py-3 lg:hidden">
+          <nav className="animate-fade-in border-t border-[var(--separador)] bg-[var(--fundo-elevado)] px-4 py-3 lg:hidden">
             <div className="mx-auto grid max-w-[var(--largura-app)] grid-cols-2 gap-2">
               {linksVisiveis.map((l) => (
                 <NavLink
@@ -469,7 +425,7 @@ export default function Layout() {
                     `rounded-2xl px-4 py-2.5 text-sm font-medium transition-colors ${
                       isActive
                         ? 'bg-blue-500 text-white'
-                        : 'bg-gray-50 text-gray-700 hover:bg-gray-100'
+                        : 'bg-[var(--fundo-sutil)] text-[var(--texto-medio)] hover:bg-[var(--fundo-sutil-2)]'
                     }`
                   }
                 >
@@ -480,7 +436,7 @@ export default function Layout() {
                 to="/avisos"
                 className={({ isActive }) =>
                   `rounded-2xl px-4 py-2.5 text-sm font-medium transition-colors ${
-                    isActive ? 'bg-blue-500 text-white' : 'bg-gray-50 text-gray-700 hover:bg-gray-100'
+                    isActive ? 'bg-blue-500 text-white' : 'bg-[var(--fundo-sutil)] text-[var(--texto-medio)] hover:bg-[var(--fundo-sutil-2)]'
                   }`
                 }
               >
@@ -492,14 +448,14 @@ export default function Layout() {
                   setMenuAberto(false)
                   setTrocarSenhaAberto(true)
                 }}
-                className="rounded-2xl bg-gray-50 px-4 py-2.5 text-left text-sm font-medium text-gray-700 transition-colors hover:bg-gray-100"
+                className="rounded-2xl bg-[var(--fundo-sutil)] px-4 py-2.5 text-left text-sm font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
               >
                 Trocar senha
               </button>
               <button
                 type="button"
                 onClick={handleSair}
-                className="rounded-2xl bg-gray-50 px-4 py-2.5 text-left text-sm font-medium text-red-600 transition-colors hover:bg-red-50"
+                className="rounded-2xl bg-[var(--fundo-sutil)] px-4 py-2.5 text-left text-sm font-medium text-red-600 transition-colors hover:bg-red-50"
               >
                 Sair
               </button>
@@ -525,7 +481,7 @@ export default function Layout() {
         </div>
       </main>
 
-      <footer className="mx-auto flex w-full max-w-[var(--largura-app)] items-center justify-center gap-2 px-4 pb-6 text-xs text-gray-500">
+      <footer className="pb-segura mx-auto flex w-full max-w-[var(--largura-app)] items-center justify-center gap-2 px-4 pt-2 pb-6 text-xs text-[var(--texto-2)]">
         <span>Uso interno · Barbieri Transportes</span>
         <span title={tituloPontinho} className={`h-2 w-2 rounded-full ${corPontinho}`} />
       </footer>

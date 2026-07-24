@@ -2,6 +2,9 @@
 // renderizado no Layout raiz, então os post-its persistem visíveis ao trocar
 // de aba/tela. Arrastáveis (posição em % da janela, salva no D1 por usuário),
 // texto editável inline (salva ao sair do campo), cor e fechar/arquivar.
+import {
+  X,
+} from '@phosphor-icons/react'
 import { useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { listarPostits, editarPostit, arquivarPostit, type Postit } from '../lib/api'
@@ -111,9 +114,9 @@ function Cartao({ p, aoMudar }: { p: Postit; aoMudar: () => void }) {
           title="Fechar (arquivar)"
           onPointerDown={(e) => e.stopPropagation()}
           onClick={() => void arquivarPostit(p.id).then(aoMudar)}
-          className="rounded-full px-1.5 text-sm leading-none text-gray-500 hover:bg-black/10"
+          className="rounded-full px-1.5 text-sm leading-none text-[var(--texto-2)] hover:bg-black/10"
         >
-          ✕
+          <X className="inline align-[-0.15em]" /> 
         </button>
       </div>
       <textarea
@@ -129,7 +132,7 @@ function Cartao({ p, aoMudar }: { p: Postit; aoMudar: () => void }) {
         spellCheck={false}
         autoCorrect="off"
         autoCapitalize="off"
-        className="w-full resize-none bg-transparent px-2.5 pb-2 text-sm text-gray-800 outline-none placeholder:text-gray-400"
+        className="w-full resize-none bg-transparent px-2.5 pb-2 text-sm text-[var(--texto)] outline-none placeholder:text-[var(--texto-3)]"
       />
     </div>
   )

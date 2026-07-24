@@ -2,6 +2,12 @@
 // é toda no cliente, reusando as rotas que já existem — /analisar (lê cada
 // arquivo, IA nas NFS-e) e POST /notas (cadastra). Concorrência limitada pra
 // não sobrecarregar a IA. Revisão em lista antes de confirmar em bloco.
+import {
+  Package,
+  Prohibit,
+  Truck,
+  Warning,
+} from '@phosphor-icons/react'
 import { useEffect, useRef, useState, type DragEvent } from 'react'
 import SelectBonito from '../components/SelectBonito'
 import { Link, useNavigate } from 'react-router-dom'
@@ -96,7 +102,7 @@ function rotuloDestinatario(g: Gestor): string {
 }
 
 const STATUS_INFO: Record<StatusItem, { label: string; cor: string }> = {
-  analisando: { label: 'Lendo…', cor: 'bg-gray-100 text-gray-500' },
+  analisando: { label: 'Lendo…', cor: 'bg-[var(--fundo-sutil-2)] text-[var(--texto-2)]' },
   pronta: { label: 'Pronta', cor: 'bg-green-100 text-green-700' },
   duplicada: { label: 'Já cadastrada', cor: 'bg-yellow-100 text-yellow-800' },
   erro: { label: 'Não lida', cor: 'bg-red-100 text-red-700' },
@@ -278,10 +284,10 @@ export default function ImportarLote() {
     <div className="mx-auto max-w-4xl space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-gray-900">
+          <h1 className="text-2xl font-semibold tracking-tight text-[var(--texto)]">
             Importar em lote
           </h1>
-          <p className="mt-1 text-sm text-gray-500">
+          <p className="mt-1 text-sm text-[var(--texto-2)]">
             Solte vários XML ou PDF de uma vez. O sistema lê cada um e você
             confirma em bloco.{' '}
             <Link to="/nova" className="font-medium text-blue-600 hover:underline">
@@ -303,13 +309,13 @@ export default function ImportarLote() {
         className={`flex cursor-pointer flex-col items-center justify-center rounded-3xl border-2 border-dashed px-6 py-10 text-center transition-colors ${
           arrastando
             ? 'border-blue-400 bg-blue-50'
-            : 'border-gray-200 bg-gray-50 hover:border-blue-300 hover:bg-blue-50/50'
+            : 'border-[var(--separador)] bg-[var(--fundo-sutil)] hover:border-blue-300 hover:bg-blue-50/50'
         }`}
       >
-        <p className="text-sm font-medium text-gray-700">
+        <p className="text-sm font-medium text-[var(--texto-medio)]">
           Arraste os arquivos aqui ou clique para escolher
         </p>
-        <p className="mt-1 text-xs text-gray-500">
+        <p className="mt-1 text-xs text-[var(--texto-2)]">
           XML (NF-e/CT-e) ou PDF (DANFE ou NFS-e) · até 10 MB cada
         </p>
         <input
@@ -329,9 +335,9 @@ export default function ImportarLote() {
         <>
           {/* Resumo + ação */}
           <div className="card flex flex-wrap items-center justify-between gap-3 p-4">
-            <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-gray-600">
+            <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-[var(--texto-medio)]">
               <span>{itens.length} arquivo{itens.length > 1 ? 's' : ''}</span>
-              {analisando > 0 && <span className="text-gray-500">· {analisando} lendo…</span>}
+              {analisando > 0 && <span className="text-[var(--texto-2)]">· {analisando} lendo…</span>}
               {prontas > 0 && <span className="text-green-700">· {prontas} pronta{prontas > 1 ? 's' : ''}</span>}
               {duplicadas > 0 && <span className="text-yellow-700">· {duplicadas} duplicada{duplicadas > 1 ? 's' : ''}</span>}
               {erros > 0 && <span className="text-red-600">· {erros} com erro</span>}
@@ -357,7 +363,7 @@ export default function ImportarLote() {
           )}
 
           {/* Lista de itens */}
-          <div className="card divide-y divide-gray-100 overflow-hidden">
+          <div className="card divide-y divide-[var(--separador)] overflow-hidden">
             {itens.map((item) => {
               const info = STATUS_INFO[item.status]
               const editavel = item.status === 'pronta' || item.status === 'duplicada'
@@ -376,12 +382,12 @@ export default function ImportarLote() {
                           {TIPO_LABEL[item.dados.tipo]}
                         </span>
                       )}
-                      <p className="truncate text-sm font-medium text-gray-900">
+                      <p className="truncate text-sm font-medium text-[var(--texto)]">
                         {item.dados?.emitente_nome ?? item.nomeArquivo}
                       </p>
                       {item.placa && (
-                        <span className="shrink-0 rounded-full bg-gray-100 px-2 py-0.5 font-mono text-xs font-medium text-gray-700">
-                          🚚 {item.placa}
+                        <span className="shrink-0 rounded-full bg-[var(--fundo-sutil-2)] px-2 py-0.5 font-mono text-xs font-medium text-[var(--texto-medio)]">
+                          <Truck className="inline align-[-0.15em]" /> {item.placa}
                         </span>
                       )}
                       {item.placaForaFrota && (
@@ -389,16 +395,16 @@ export default function ImportarLote() {
                           className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800"
                           title="Essa placa não está no cadastro de veículos — confira."
                         >
-                          ⚠ fora da frota
+                          <Warning className="inline align-[-0.15em]" /> fora da frota
                         </span>
                       )}
                       {semPlaca && (
                         <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800">
-                          ⚠ sem placa
+                          <Warning className="inline align-[-0.15em]" /> sem placa
                         </span>
                       )}
                     </div>
-                    <p className="mt-0.5 truncate text-xs text-gray-500">
+                    <p className="mt-0.5 truncate text-xs text-[var(--texto-2)]">
                       {item.dados ? (
                         <>
                           {dinheiro(item.dados.valor)}
@@ -428,14 +434,14 @@ export default function ImportarLote() {
                     )}
                     {item.bloqueado && (
                       <p className="mt-0.5 text-xs font-semibold text-red-700">
-                        🚫 Fornecedor BLOQUEADO
+                        <Prohibit className="inline align-[-0.15em]" /> Fornecedor BLOQUEADO
                         {item.bloqueado.nome ? ` — ${item.bloqueado.nome}` : ''} — confira
                         antes de cadastrar.
                       </p>
                     )}
                     {item.rotaEstoque && item.status !== 'duplicada' && (
                       <p className="mt-0.5 text-xs font-medium text-purple-700">
-                        📦 Vai pra fila do Estoque (aprovador padrão do fornecedor) — não
+                        <Package className="inline align-[-0.15em]" /> Vai pra fila do Estoque (aprovador padrão do fornecedor) — não
                         vai pro gestor regional.
                       </p>
                     )}
@@ -448,7 +454,7 @@ export default function ImportarLote() {
                     )}
                     {item.alertaRecusa && (
                       <p className="mt-0.5 text-xs font-medium text-orange-700">
-                        ⚠ Fornecedor já teve uma nota parecida recusada
+                        <Warning className="inline align-[-0.15em]" /> Fornecedor já teve uma nota parecida recusada
                         {item.alertaRecusa.data ? ` em ${dataBr(item.alertaRecusa.data)}` : ''}
                         {item.alertaRecusa.motivo ? ` — “${item.alertaRecusa.motivo}”` : ''}
                       </p>

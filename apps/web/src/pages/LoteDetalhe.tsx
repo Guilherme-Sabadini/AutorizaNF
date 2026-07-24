@@ -1,6 +1,11 @@
 // Detalhamento de um lote enviado por link (Estágio 8): o que o gestor
 // autorizou / recusou / autorizou com ressalva, com os motivos. Aberto ao
 // clicar na notificação do sino.
+import {
+  CheckCircle,
+  Hourglass,
+  XCircle,
+} from '@phosphor-icons/react'
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { obterLote, type DecisaoLote, type LoteDetalhe } from '../lib/api'
@@ -15,7 +20,7 @@ const DECISAO_INFO: Record<DecisaoLote, { label: string; cor: string; emoji: str
     emoji: '📝',
   },
   recusada: { label: 'Recusada', cor: 'bg-red-100 text-red-700', emoji: '❌' },
-  pendente: { label: 'Ainda pendente', cor: 'bg-gray-100 text-gray-600', emoji: '⏳' },
+  pendente: { label: 'Ainda pendente', cor: 'bg-[var(--fundo-sutil-2)] text-[var(--texto-medio)]', emoji: '⏳' },
 }
 
 export default function LoteDetalhe() {
@@ -72,23 +77,23 @@ export default function LoteDetalhe() {
         <Link to="/avisos" className="text-sm font-medium text-blue-600 hover:underline">
           ← Voltar aos avisos
         </Link>
-        <h1 className="mt-2 text-2xl font-semibold tracking-tight text-gray-900">
+        <h1 className="mt-2 text-2xl font-semibold tracking-tight text-[var(--texto)]">
           Lote conferido por {lote.gestor_nome ?? 'gestor'}
         </h1>
-        <p className="mt-1 text-sm text-gray-500">
+        <p className="mt-1 text-sm text-[var(--texto-2)]">
           {lote.total_notas} nota(s) · enviado em {dataHoraBr(lote.criado_em)}
           {lote.concluido_em && ` · concluído em ${dataHoraBr(lote.concluido_em)}`}
         </p>
         <div className="mt-3 flex flex-wrap gap-2 text-xs font-medium">
           <span className="rounded-full bg-green-100 px-3 py-1 text-green-700">
-            ✅ {autorizadas} autorizada(s)
+            <CheckCircle className="inline align-[-0.15em]" /> {autorizadas} autorizada(s)
           </span>
           <span className="rounded-full bg-red-100 px-3 py-1 text-red-700">
-            ❌ {recusadas} recusada(s)
+            <XCircle className="inline align-[-0.15em]" /> {recusadas} recusada(s)
           </span>
           {pendentes > 0 && (
-            <span className="rounded-full bg-gray-100 px-3 py-1 text-gray-600">
-              ⏳ {pendentes} pendente(s)
+            <span className="rounded-full bg-[var(--fundo-sutil-2)] px-3 py-1 text-[var(--texto-medio)]">
+              <Hourglass className="inline align-[-0.15em]" /> {pendentes} pendente(s)
             </span>
           )}
         </div>
@@ -101,10 +106,10 @@ export default function LoteDetalhe() {
             <div key={n.id} className="card p-5">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <p className="truncate font-medium text-gray-900">
+                  <p className="truncate font-medium text-[var(--texto)]">
                     {n.emitente_nome ?? 'Emitente não informado'}
                   </p>
-                  <p className="mt-0.5 text-sm text-gray-500">
+                  <p className="mt-0.5 text-sm text-[var(--texto-2)]">
                     {n.numero ? `NF ${n.numero}` : 'sem número'} · {dinheiro(n.valor)}
                     {n.respondida_em && ` · ${dataHoraBr(n.respondida_em)}`}
                   </p>

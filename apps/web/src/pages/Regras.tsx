@@ -5,6 +5,11 @@
 //   3. Formulário de criar/editar (QUANDO: fornecedor/categoria/valor;
 //      ENTÃO: aprovador/categoria/vencimento/estoque/auto-aprovação com TETO);
 //   4. Relatório do que foi auto-aprovado no período (freio 5).
+import {
+  Lightning,
+  Package,
+  Ruler,
+} from '@phosphor-icons/react'
 import { useEffect, useState } from 'react'
 import SelectBonito from '../components/SelectBonito'
 import { toast } from 'sonner'
@@ -319,8 +324,8 @@ export default function Regras() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-gray-900">Regras</h1>
-          <p className="mt-1 text-sm text-gray-500">
+          <h1 className="text-2xl font-semibold tracking-tight text-[var(--texto)]">Regras</h1>
+          <p className="mt-1 text-sm text-[var(--texto-2)]">
             Padrões que classificam, roteiam e (se você ligar) auto-aprovam notas.
             A primeira regra que casa é aplicada — menor prioridade roda primeiro.
           </p>
@@ -338,15 +343,15 @@ export default function Regras() {
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0">
-            <h2 className="text-sm font-semibold text-gray-900">
+            <h2 className="text-sm font-semibold text-[var(--texto)]">
               Auto-aprovação {config?.auto_aprovacao_ativa ? 'LIGADA' : 'desligada'}
             </h2>
-            <p className="mt-1 text-sm text-gray-500">
+            <p className="mt-1 text-sm text-[var(--texto-2)]">
               {config?.auto_aprovacao_ativa
                 ? 'Regras com auto-aprovação estão valendo (dentro do teto de cada uma). Desligar aqui PARA TUDO na hora.'
                 : 'Chave geral de segurança: enquanto estiver desligada, NENHUMA regra auto-aprova — mesmo as marcadas. As demais ações (classificar, rotear, vencimento) funcionam normalmente.'}
             </p>
-            <p className="mt-1 text-xs text-gray-500">
+            <p className="mt-1 text-xs text-[var(--texto-2)]">
               Fornecedor bloqueado e nota parecida com uma já recusada NUNCA são auto-aprovados.
             </p>
           </div>
@@ -367,7 +372,7 @@ export default function Regras() {
               <button
                 type="button"
                 onClick={() => setConfirmandoSwitch(false)}
-                className="rounded-full px-4 py-2 text-sm font-medium text-gray-500 hover:bg-gray-100"
+                className="rounded-full px-4 py-2 text-sm font-medium text-[var(--texto-2)] hover:bg-[var(--fundo-sutil-2)]"
               >
                 Cancelar
               </button>
@@ -388,13 +393,13 @@ export default function Regras() {
       {/* Formulário criar/editar */}
       {editandoId !== null && (
         <div className="card p-6">
-          <h2 className="text-sm font-semibold text-gray-900">
+          <h2 className="text-sm font-semibold text-[var(--texto)]">
             {editandoId === '' ? 'Nova regra' : 'Editar regra'}
           </h2>
 
           <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <label className="mb-1.5 block text-sm font-medium text-gray-700">Nome</label>
+              <label className="mb-1.5 block text-sm font-medium text-[var(--texto-medio)]">Nome</label>
               <input
                 value={form.nome}
                 onChange={(e) => setForm((f) => ({ ...f, nome: e.target.value }))}
@@ -404,7 +409,7 @@ export default function Regras() {
               />
             </div>
             <div>
-              <label className="mb-1.5 block text-sm font-medium text-gray-700">
+              <label className="mb-1.5 block text-sm font-medium text-[var(--texto-medio)]">
                 Prioridade (menor roda primeiro)
               </label>
               <input
@@ -416,12 +421,12 @@ export default function Regras() {
             </div>
           </div>
 
-          <h3 className="mt-6 text-xs font-semibold uppercase tracking-wide text-gray-500">
+          <h3 className="mt-6 text-xs font-semibold uppercase tracking-wide text-[var(--texto-2)]">
             Quando (condições — todas as preenchidas precisam bater)
           </h3>
           <div className="mt-2 grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <label className="mb-1.5 block text-sm font-medium text-gray-700">Fornecedor</label>
+              <label className="mb-1.5 block text-sm font-medium text-[var(--texto-medio)]">Fornecedor</label>
               <SelectBonito
                 rotulo="Fornecedor"
                 valor={form.quando_cnpj}
@@ -437,7 +442,7 @@ export default function Regras() {
               />
             </div>
             <div>
-              <label className="mb-1.5 block text-sm font-medium text-gray-700">Categoria</label>
+              <label className="mb-1.5 block text-sm font-medium text-[var(--texto-medio)]">Categoria</label>
               <SelectBonito
                 rotulo="Categoria"
                 valor={form.quando_categoria}
@@ -451,7 +456,7 @@ export default function Regras() {
             </div>
             {/* Etapa 6: regra por palavra-chave na descrição/itens da nota */}
             <div className="sm:col-span-2">
-              <label className="mb-1.5 block text-sm font-medium text-gray-700">
+              <label className="mb-1.5 block text-sm font-medium text-[var(--texto-medio)]">
                 Descrição contém
               </label>
               <input
@@ -463,7 +468,7 @@ export default function Regras() {
               />
             </div>
             <div className="sm:col-span-2">
-              <label className="mb-1.5 block text-sm font-medium text-gray-700">Valor</label>
+              <label className="mb-1.5 block text-sm font-medium text-[var(--texto-medio)]">Valor</label>
               <div className="flex flex-wrap items-center gap-2">
                 <SelectBonito
                   rotulo="Modo do valor"
@@ -509,12 +514,12 @@ export default function Regras() {
             </div>
           </div>
 
-          <h3 className="mt-6 text-xs font-semibold uppercase tracking-wide text-gray-500">
+          <h3 className="mt-6 text-xs font-semibold uppercase tracking-wide text-[var(--texto-2)]">
             Então (ações — pelo menos uma)
           </h3>
           <div className="mt-2 grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <label className="mb-1.5 block text-sm font-medium text-gray-700">
+              <label className="mb-1.5 block text-sm font-medium text-[var(--texto-medio)]">
                 Enviar pro aprovador
               </label>
               <SelectBonito
@@ -529,7 +534,7 @@ export default function Regras() {
               />
             </div>
             <div>
-              <label className="mb-1.5 block text-sm font-medium text-gray-700">
+              <label className="mb-1.5 block text-sm font-medium text-[var(--texto-medio)]">
                 Classificar como
               </label>
               <SelectBonito
@@ -544,7 +549,7 @@ export default function Regras() {
               />
             </div>
             <div>
-              <label className="mb-1.5 block text-sm font-medium text-gray-700">
+              <label className="mb-1.5 block text-sm font-medium text-[var(--texto-medio)]">
                 Vencimento (dias após a emissão)
               </label>
               <input
@@ -556,14 +561,14 @@ export default function Regras() {
               />
             </div>
             <div className="flex items-end pb-2">
-              <label className="flex min-h-11 items-center gap-2 text-sm text-gray-700">
+              <label className="flex min-h-11 items-center gap-2 text-sm text-[var(--texto-medio)]">
                 <input
                   type="checkbox"
                   checked={form.entao_estoque}
                   onChange={(e) => setForm((f) => ({ ...f, entao_estoque: e.target.checked }))}
-                  className="h-4 w-4 rounded border-gray-300"
+                  className="h-4 w-4 rounded border-[var(--separador-forte)]"
                 />
-                📦 Pedir código de estoque na aprovação
+                <Package className="inline align-[-0.15em]" /> Pedir código de estoque na aprovação
               </label>
             </div>
           </div>
@@ -571,17 +576,17 @@ export default function Regras() {
           {/* Auto-aprovação: destaque + teto obrigatório */}
           <div
             className={`mt-4 rounded-2xl border p-4 ${
-              form.entao_auto_aprovar ? 'border-amber-300 bg-amber-50' : 'border-gray-200 bg-gray-50'
+              form.entao_auto_aprovar ? 'border-amber-300 bg-amber-50' : 'border-[var(--separador)] bg-[var(--fundo-sutil)]'
             }`}
           >
-            <label className="flex min-h-11 items-center gap-2 text-sm font-medium text-gray-800">
+            <label className="flex min-h-11 items-center gap-2 text-sm font-medium text-[var(--texto)]">
               <input
                 type="checkbox"
                 checked={form.entao_auto_aprovar}
                 onChange={(e) => setForm((f) => ({ ...f, entao_auto_aprovar: e.target.checked }))}
-                className="h-4 w-4 rounded border-gray-300"
+                className="h-4 w-4 rounded border-[var(--separador-forte)]"
               />
-              ⚡ AUTO-aprovar a nota (sem passar pelo gestor)
+              <Lightning className="inline align-[-0.15em]" /> AUTO-aprovar a nota (sem passar pelo gestor)
             </label>
             {form.entao_auto_aprovar && (
               <div className="mt-2 space-y-2">
@@ -597,7 +602,7 @@ export default function Regras() {
                   no formulário não dispara auto-aprovação (só as demais ações).
                 </p>
                 <div className="flex items-center gap-2">
-                  <label className="text-sm font-medium text-gray-700">Teto (obrigatório):</label>
+                  <label className="text-sm font-medium text-[var(--texto-medio)]">Teto (obrigatório):</label>
                   <input
                     value={form.entao_auto_teto}
                     onChange={(e) => setForm((f) => ({ ...f, entao_auto_teto: e.target.value }))}
@@ -618,7 +623,7 @@ export default function Regras() {
               type="button"
               onClick={() => setEditandoId(null)}
               disabled={emAcao}
-              className="rounded-full px-4 py-2 text-sm font-medium text-gray-500 hover:bg-gray-100"
+              className="rounded-full px-4 py-2 text-sm font-medium text-[var(--texto-2)] hover:bg-[var(--fundo-sutil-2)]"
             >
               Cancelar
             </button>
@@ -634,9 +639,11 @@ export default function Regras() {
         </div>
       ) : regras.length === 0 ? (
         <div className="card p-8 text-center">
-          <p className="text-3xl">📐</p>
-          <h2 className="mt-2 text-base font-semibold text-gray-900">Nenhuma regra ainda</h2>
-          <p className="mt-1 text-sm text-gray-500">
+          <p className="text-3xl text-[var(--texto-2)]">
+            <Ruler className="mx-auto" weight="light" />
+          </p>
+          <h2 className="mt-2 text-base font-semibold text-[var(--texto)]">Nenhuma regra ainda</h2>
+          <p className="mt-1 text-sm text-[var(--texto-2)]">
             Crie a primeira — ex.: “toda nota da categoria energia até R$ 2.000 vai
             pro Fulano” ou “conta de valor exato R$ 350,00 classifica como aluguel”.
           </p>
@@ -648,12 +655,12 @@ export default function Regras() {
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0">
                   <p className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-semibold text-gray-900">{r.nome}</span>
-                    <span className="rounded-full bg-gray-100 px-2 py-0.5 text-[11px] font-medium text-gray-600">
+                    <span className="text-sm font-semibold text-[var(--texto)]">{r.nome}</span>
+                    <span className="rounded-full bg-[var(--fundo-sutil-2)] px-2 py-0.5 text-[11px] font-medium text-[var(--texto-medio)]">
                       prioridade {r.prioridade}
                     </span>
                     {r.ativa !== 1 && (
-                      <span className="rounded-full bg-gray-200 px-2 py-0.5 text-[11px] font-medium text-gray-600">
+                      <span className="rounded-full bg-[var(--fundo-sutil-3)] px-2 py-0.5 text-[11px] font-medium text-[var(--texto-medio)]">
                         desligada
                       </span>
                     )}
@@ -663,12 +670,12 @@ export default function Regras() {
                       </span>
                     )}
                   </p>
-                  <p className="mt-1.5 text-sm text-gray-600">
-                    <span className="font-medium text-gray-500">QUANDO</span>{' '}
+                  <p className="mt-1.5 text-sm text-[var(--texto-medio)]">
+                    <span className="font-medium text-[var(--texto-2)]">QUANDO</span>{' '}
                     {resumoQuando(r, nomeFornecedor) || '—'}
                   </p>
-                  <p className="mt-0.5 text-sm text-gray-600">
-                    <span className="font-medium text-gray-500">ENTÃO</span>{' '}
+                  <p className="mt-0.5 text-sm text-[var(--texto-medio)]">
+                    <span className="font-medium text-[var(--texto-2)]">ENTÃO</span>{' '}
                     {resumoEntao(r, nomeGestor) || '—'}
                   </p>
                 </div>
@@ -677,14 +684,14 @@ export default function Regras() {
                     type="button"
                     onClick={() => alternar(r)}
                     disabled={emAcao}
-                    className="rounded-full border border-gray-200 bg-white px-4 py-1.5 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-100 disabled:opacity-50"
+                    className="rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] px-4 py-1.5 text-xs font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil-2)] disabled:opacity-50"
                   >
                     {r.ativa === 1 ? 'Desligar' : 'Ligar'}
                   </button>
                   <button
                     type="button"
                     onClick={() => abrirEditar(r)}
-                    className="rounded-full border border-gray-200 bg-white px-4 py-1.5 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-100"
+                    className="rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] px-4 py-1.5 text-xs font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
                   >
                     Editar
                   </button>
@@ -701,7 +708,7 @@ export default function Regras() {
                       <button
                         type="button"
                         onClick={() => setConfirmandoExcluir(null)}
-                        className="rounded-full px-3 py-1.5 text-xs font-medium text-gray-500 hover:bg-gray-100"
+                        className="rounded-full px-3 py-1.5 text-xs font-medium text-[var(--texto-2)] hover:bg-[var(--fundo-sutil-2)]"
                       >
                         Cancelar
                       </button>
@@ -710,7 +717,7 @@ export default function Regras() {
                     <button
                       type="button"
                       onClick={() => setConfirmandoExcluir(r.id)}
-                      className="rounded-full px-3 py-1.5 text-xs font-medium text-gray-500 transition-colors hover:bg-red-50 hover:text-red-600"
+                      className="rounded-full px-3 py-1.5 text-xs font-medium text-[var(--texto-2)] transition-colors hover:bg-red-50 hover:text-red-600"
                     >
                       excluir
                     </button>
@@ -724,13 +731,13 @@ export default function Regras() {
 
       {/* Relatório: o que foi auto-aprovado (freio 5) */}
       <div className="card p-6">
-        <h2 className="text-sm font-semibold text-gray-900">
+        <h2 className="text-sm font-semibold text-[var(--texto)]">
           Auto-aprovadas nos últimos 30 dias
         </h2>
         {relatorio.length === 0 ? (
-          <p className="mt-2 text-sm text-gray-500">Nenhuma nota foi auto-aprovada no período.</p>
+          <p className="mt-2 text-sm text-[var(--texto-2)]">Nenhuma nota foi auto-aprovada no período.</p>
         ) : (
-          <ul className="mt-3 divide-y divide-gray-100">
+          <ul className="mt-3 divide-y divide-[var(--separador)]">
             {relatorio.map((item) => (
               <li key={`${item.nota_id}-${item.autorizada_em}`} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
                 <div className="min-w-0">
@@ -740,15 +747,15 @@ export default function Regras() {
                   >
                     {item.emitente_nome ?? '(sem emitente)'}
                   </a>
-                  <span className="ml-2 text-gray-500">
+                  <span className="ml-2 text-[var(--texto-2)]">
                     {item.regra_nome ? `regra “${item.regra_nome}”` : ''}
                   </span>
                 </div>
                 <div className="flex items-center gap-3">
-                  <span className="font-medium text-gray-900">
+                  <span className="font-medium text-[var(--texto)]">
                     {item.valor !== null ? dinheiro(item.valor) : '—'}
                   </span>
-                  <span className="text-xs text-gray-500">{dataHoraBr(item.autorizada_em)}</span>
+                  <span className="text-xs text-[var(--texto-2)]">{dataHoraBr(item.autorizada_em)}</span>
                 </div>
               </li>
             ))}

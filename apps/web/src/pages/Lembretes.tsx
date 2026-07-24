@@ -5,6 +5,12 @@
 // Fatia 2, reusando os campos data/dia_mes/dias_antes.
 // Fatia 3: o lembrete pode apontar pra um FORNECEDOR — aí o card mostra se a
 // nota dele já chegou no mês. É só aviso: quem marca "pago" é você.
+import SelectBonito from '../components/SelectBonito'
+import {
+  CheckCircle,
+  Note,
+  Repeat,
+} from '@phosphor-icons/react'
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
@@ -165,8 +171,8 @@ export default function Lembretes() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-gray-900">Lembretes</h1>
-          <p className="mt-1 text-sm text-gray-500">
+          <h1 className="text-2xl font-semibold tracking-tight text-[var(--texto)]">Lembretes</h1>
+          <p className="mt-1 text-sm text-[var(--texto-2)]">
             Sua agenda pessoal — só você vê. Anote uma tarefa solta ou uma fatura
             que se repete todo mês.
           </p>
@@ -185,13 +191,13 @@ export default function Lembretes() {
           }}
           className="btn-secondary"
         >
-          🟨 Bloco de anotações
+          <Note className="inline align-[-0.15em]" /> Bloco de anotações
         </button>
       </div>
 
       {/* Formulário de criar/editar */}
       <div className="card space-y-4 p-6">
-        <h2 className="text-lg font-semibold text-gray-900">
+        <h2 className="text-lg font-semibold text-[var(--texto)]">
           {editandoId ? 'Editar lembrete' : 'Novo lembrete'}
         </h2>
 
@@ -206,7 +212,7 @@ export default function Lembretes() {
           }}
         />
 
-        <label className="flex cursor-pointer items-center gap-3 text-sm text-gray-700">
+        <label className="flex cursor-pointer items-center gap-3 text-sm text-[var(--texto-medio)]">
           <input
             type="checkbox"
             className="h-5 w-5 rounded"
@@ -218,20 +224,21 @@ export default function Lembretes() {
 
         <div className="flex flex-wrap items-end gap-4">
           {rascunho.repete_mensal ? (
-            <label className="text-sm text-gray-700">
+            <label className="text-sm text-[var(--texto-medio)]">
               <span className="mb-1 block">Dia do mês</span>
-              <select
-                className="campo w-28"
-                value={rascunho.dia_mes}
-                onChange={(e) => setRascunho({ ...rascunho, dia_mes: e.target.value })}
-              >
-                {Array.from({ length: 31 }, (_, i) => i + 1).map((d) => (
-                  <option key={d} value={d}>{d}</option>
-                ))}
-              </select>
+              <SelectBonito
+                rotulo="Dia do mês"
+                classeGatilho="w-28"
+                valor={String(rascunho.dia_mes)}
+                aoMudar={(v) => setRascunho({ ...rascunho, dia_mes: v })}
+                opcoes={Array.from({ length: 31 }, (_, i) => ({
+                  valor: String(i + 1),
+                  label: String(i + 1),
+                }))}
+              />
             </label>
           ) : (
-            <label className="text-sm text-gray-700">
+            <label className="text-sm text-[var(--texto-medio)]">
               <span className="mb-1 block">Data (opcional)</span>
               <input
                 type="date"
@@ -242,7 +249,7 @@ export default function Lembretes() {
             </label>
           )}
 
-          <label className="text-sm text-gray-700">
+          <label className="text-sm text-[var(--texto-medio)]">
             <span className="mb-1 block">Avisar dias antes</span>
             <input
               type="number"
@@ -257,8 +264,8 @@ export default function Lembretes() {
           {/* Etapa 4: alerta recorrente — repete o aviso a cada N dias após a
               data, até você dar o OK (concluir). Só faz sentido com data. */}
           {!rascunho.repete_mensal && rascunho.data && (
-            <label className="text-sm text-gray-700">
-              <span className="mb-1 block">🔁 Repetir aviso a cada (dias)</span>
+            <label className="text-sm text-[var(--texto-medio)]">
+              <span className="mb-1 block"><Repeat className="inline align-[-0.15em]" /> Repetir aviso a cada (dias)</span>
               <input
                 type="number"
                 min={1}
@@ -274,21 +281,22 @@ export default function Lembretes() {
 
         {/* Fatia 3: vincular a um fornecedor. O sistema não paga nem resolve
             nada sozinho — só avisa no card quando a nota dele chega no mês. */}
-        <label className="block text-sm text-gray-700">
+        <label className="block text-sm text-[var(--texto-medio)]">
           <span className="mb-1 block">Fornecedor (opcional)</span>
-          <select
-            className="campo w-full max-w-md"
-            value={rascunho.fornecedor_cnpj}
-            onChange={(e) => setRascunho({ ...rascunho, fornecedor_cnpj: e.target.value })}
-          >
-            <option value="">Nenhum — lembrete solto</option>
-            {(fornecedores ?? []).map((f) => (
-              <option key={f.id} value={f.cnpj}>
-                {f.apelido || f.nome}
-              </option>
-            ))}
-          </select>
-          <span className="mt-1 block text-xs text-gray-500">
+          <SelectBonito
+            rotulo="Fornecedor do lembrete"
+            classeGatilho="w-full max-w-md"
+            valor={rascunho.fornecedor_cnpj}
+            aoMudar={(v) => setRascunho({ ...rascunho, fornecedor_cnpj: v })}
+            opcoes={[
+              { valor: '', label: 'Nenhum — lembrete solto' },
+              ...(fornecedores ?? []).map((f) => ({
+                valor: f.cnpj,
+                label: f.apelido || f.nome || f.cnpj,
+              })),
+            ]}
+          />
+          <span className="mt-1 block text-xs text-[var(--texto-2)]">
             Vinculando, o lembrete avisa quando a nota desse fornecedor chega no
             mês. Marcar como pago continua sendo você.
           </span>
@@ -306,7 +314,7 @@ export default function Lembretes() {
           {editandoId && (
             <button
               type="button"
-              className="rounded-full px-4 py-2 text-sm font-medium text-gray-600 hover:bg-gray-100"
+              className="rounded-full px-4 py-2 text-sm font-medium text-[var(--texto-medio)] hover:bg-[var(--fundo-sutil-2)]"
               onClick={limpar}
             >
               Cancelar
@@ -317,9 +325,9 @@ export default function Lembretes() {
 
       {/* Lista */}
       {isLoading ? (
-        <div className="card p-6 text-sm text-gray-500">Carregando…</div>
+        <div className="card p-6 text-sm text-[var(--texto-2)]">Carregando…</div>
       ) : abertos.length === 0 && resolvidos.length === 0 ? (
-        <div className="card p-8 text-center text-sm text-gray-500">
+        <div className="card p-8 text-center text-sm text-[var(--texto-2)]">
           Nenhum lembrete ainda. Crie o primeiro acima.
         </div>
       ) : (
@@ -342,7 +350,7 @@ export default function Lembretes() {
 
           {resolvidos.length > 0 && (
             <div className="space-y-3">
-              <h3 className="text-sm font-medium text-gray-500">Concluídos</h3>
+              <h3 className="text-sm font-medium text-[var(--texto-2)]">Concluídos</h3>
               {resolvidos.map((l) => (
                 <LinhaLembrete
                   key={l.id}
@@ -396,17 +404,17 @@ function LinhaLembrete({
         className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full border-2 text-sm ${
           resolvido
             ? 'border-blue-500 bg-blue-500 text-white'
-            : 'border-gray-300 text-transparent hover:border-blue-400'
+            : 'border-[var(--separador-forte)] text-transparent hover:border-blue-400'
         }`}
       >
         ✓
       </button>
 
       <div className="min-w-0 flex-1">
-        <p className={`truncate text-gray-900 ${resolvido ? 'line-through' : ''}`}>
+        <p className={`truncate text-[var(--texto)] ${resolvido ? 'line-through' : ''}`}>
           {lembrete.texto}
         </p>
-        <p className={`text-xs ${chegando ? 'font-medium text-amber-700' : 'text-gray-500'}`}>
+        <p className={`text-xs ${chegando ? 'font-medium text-amber-700' : 'text-[var(--texto-2)]'}`}>
           {chegando ? '⏰ ' : lembrete.repete_mensal && !resolvido ? '🔁 ' : ''}
           {prazo}
           {lembrete.dias_antes > 0 && !resolvido ? ` · avisar ${lembrete.dias_antes}d antes` : ''}
@@ -426,7 +434,7 @@ function LinhaLembrete({
             title="Abrir a nota"
           >
             <span className="truncate">
-              ✅ Nota chegou
+              <CheckCircle className="inline align-[-0.15em]" /> Nota chegou
               {lembrete.nota_do_mes.numero ? ` — NF ${lembrete.nota_do_mes.numero}` : ''}
               {lembrete.nota_do_mes.valor != null ? ` · ${dinheiro(lembrete.nota_do_mes.valor)}` : ''}
             </span>
@@ -435,7 +443,7 @@ function LinhaLembrete({
         )}
       </div>
 
-      <button type="button" className="text-sm text-gray-500 hover:text-gray-800" onClick={onEditar}>
+      <button type="button" className="text-sm text-[var(--texto-2)] hover:text-[var(--texto)]" onClick={onEditar}>
         Editar
       </button>
       <button type="button" className="text-sm text-red-500 hover:text-red-700" onClick={onExcluir}>

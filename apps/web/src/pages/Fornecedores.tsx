@@ -1,6 +1,14 @@
 // Fornecedores (Etapa 5): o "histórico" que liga cada CNPJ ao destinatário
 // padrão. Preenche sozinho ao salvar notas (aprende pelo CNPJ) e é editável
 // aqui — trocar o destinatário, adicionar ou remover.
+import {
+  Buildings,
+  CreditCard,
+  LinkSimple,
+  Package,
+  Prohibit,
+  Scales,
+} from '@phosphor-icons/react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import SelectBonito from '../components/SelectBonito'
 import { Link } from 'react-router-dom'
@@ -98,10 +106,10 @@ function FormPagamento({
   }
 
   return (
-    <div className="mt-3 rounded-2xl bg-gray-50 p-4">
-      <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">
-        💳 Dados de pagamento{' '}
-        <span className="font-normal normal-case text-gray-500">
+    <div className="mt-3 rounded-2xl bg-[var(--fundo-sutil)] p-4">
+      <p className="text-xs font-semibold uppercase tracking-wide text-[var(--texto-2)]">
+        <CreditCard className="inline align-[-0.15em]" /> Dados de pagamento{' '}
+        <span className="font-normal normal-case text-[var(--texto-2)]">
           (usados na Guia de Pagamento — tudo opcional)
         </span>
       </p>
@@ -244,10 +252,10 @@ function ModalFundir({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4">
       <div className="max-h-[90vh] w-full max-w-xl animate-sheet-in overflow-y-auto card p-6 shadow-2xl">
-        <h2 className="text-lg font-semibold tracking-tight text-gray-900">
-          🔗 Fundir cadastros duplicados
+        <h2 className="text-lg font-semibold tracking-tight text-[var(--texto)]">
+          <LinkSimple className="inline align-[-0.15em]" /> Fundir cadastros duplicados
         </h2>
-        <p className="mt-1 text-sm text-gray-500">
+        <p className="mt-1 text-sm text-[var(--texto-2)]">
           Escolha qual cadastro FICA (vencedor). Ele herda os dados que não tem; o outro é
           apagado. Tudo vai pra trilha de auditoria.
         </p>
@@ -265,7 +273,7 @@ function ModalFundir({
             <label
               key={f.id}
               className={`flex cursor-pointer flex-col gap-1 rounded-2xl border-2 p-3 text-sm transition-colors ${
-                vencedorId === f.id ? 'border-blue-400 bg-blue-50' : 'border-gray-200 bg-white'
+                vencedorId === f.id ? 'border-blue-400 bg-blue-50' : 'border-[var(--separador)] bg-[var(--fundo-elevado)]'
               }`}
             >
               <span className="flex items-center gap-2">
@@ -276,19 +284,19 @@ function ModalFundir({
                   onChange={() => setVencedorId(f.id)}
                   className="h-4 w-4 accent-blue-600"
                 />
-                <span className="font-medium text-gray-900">
+                <span className="font-medium text-[var(--texto)]">
                   {vencedorId === f.id ? 'FICA' : 'sai'}
                 </span>
               </span>
-              <span className="truncate text-gray-800">{f.apelido ?? f.nome ?? '(sem nome)'}</span>
-              <span className="font-mono text-xs text-gray-500">{formatarCnpj(f.cnpj)}</span>
+              <span className="truncate text-[var(--texto)]">{f.apelido ?? f.nome ?? '(sem nome)'}</span>
+              <span className="font-mono text-xs text-[var(--texto-2)]">{formatarCnpj(f.cnpj)}</span>
             </label>
           ))}
         </div>
 
         {/* Comparação lado a lado */}
-        <div className="mt-4 overflow-hidden rounded-2xl border border-gray-200">
-          <div className="grid grid-cols-[minmax(0,130px)_1fr_1fr] bg-gray-50 text-xs font-semibold uppercase tracking-wide text-gray-500">
+        <div className="mt-4 overflow-hidden rounded-2xl border border-[var(--separador)]">
+          <div className="grid grid-cols-[minmax(0,130px)_1fr_1fr] bg-[var(--fundo-sutil)] text-xs font-semibold uppercase tracking-wide text-[var(--texto-2)]">
             <div className="px-3 py-2">Campo</div>
             <div className="px-3 py-2">{vencedorId === a.id ? '✓ Fica' : 'Sai'}</div>
             <div className="px-3 py-2">{vencedorId === b.id ? '✓ Fica' : 'Sai'}</div>
@@ -298,19 +306,19 @@ function ModalFundir({
             return (
               <div
                 key={i}
-                className={`grid grid-cols-[minmax(0,130px)_1fr_1fr] border-t border-gray-100 text-sm ${
+                className={`grid grid-cols-[minmax(0,130px)_1fr_1fr] border-t border-[var(--separador)] text-sm ${
                   difere ? 'bg-amber-50' : ''
                 }`}
               >
-                <div className="px-3 py-2 text-gray-500">{l.campo}</div>
-                <div className="truncate px-3 py-2 text-gray-800">{l.va ?? '—'}</div>
-                <div className="truncate px-3 py-2 text-gray-800">{l.vb ?? '—'}</div>
+                <div className="px-3 py-2 text-[var(--texto-2)]">{l.campo}</div>
+                <div className="truncate px-3 py-2 text-[var(--texto)]">{l.va ?? '—'}</div>
+                <div className="truncate px-3 py-2 text-[var(--texto)]">{l.vb ?? '—'}</div>
               </div>
             )
           })}
         </div>
 
-        <p className="mt-3 text-xs text-gray-500">
+        <p className="mt-3 text-xs text-[var(--texto-2)]">
           {a.cnpj === b.cnpj || a.cnpj.replace(/\D/g, '') === b.cnpj.replace(/\D/g, '')
             ? 'Mesmo CNPJ com grafia diferente: as notas do lado que sai passam pra grafia do vencedor.'
             : 'Matriz/filial: as notas NÃO mudam de CNPJ (dado fiscal do documento) — só o cadastro é unificado.'}
@@ -321,7 +329,7 @@ function ModalFundir({
             type="button"
             onClick={onFechar}
             disabled={fundindo}
-            className="flex-1 rounded-full px-4 py-2.5 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-100"
+            className="flex-1 rounded-full px-4 py-2.5 text-sm font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
           >
             Cancelar
           </button>
@@ -340,7 +348,7 @@ function ModalFundir({
               onClick={() => setConfirmando(true)}
               className="btn-primary flex-1"
             >
-              🔗 Fundir cadastros
+              <LinkSimple className="inline align-[-0.15em]" /> Fundir cadastros
             </button>
           )}
         </div>
@@ -374,7 +382,7 @@ function ChipScore({
   if (!score) {
     return (
       <span
-        className="shrink-0 rounded-full bg-gray-100 px-2 py-0.5 text-[11px] font-medium text-gray-500"
+        className="shrink-0 rounded-full bg-[var(--fundo-sutil-2)] px-2 py-0.5 text-[11px] font-medium text-[var(--texto-2)]"
         title="Menos de 3 notas decididas — ainda sem histórico pra calcular o score"
       >
         sem histórico
@@ -403,24 +411,24 @@ function BreakdownScore({ score }: { score: ScoreFornecedor }) {
     { rotulo: 'Valores fora do padrão', valor: score.outliers, penal: score.penalidades.outlier },
   ]
   return (
-    <div className="mt-3 rounded-2xl bg-gray-50 p-4 text-sm">
-      <p className="text-xs text-gray-500">
+    <div className="mt-3 rounded-2xl bg-[var(--fundo-sutil)] p-4 text-sm">
+      <p className="text-xs text-[var(--texto-2)]">
         Score {score.score}/100 · baseado em {score.decididas} nota
         {score.decididas > 1 ? 's' : ''} decidida{score.decididas > 1 ? 's' : ''}
       </p>
       <div className="mt-3 space-y-1.5">
         {linhas.map((l) => (
           <div key={l.rotulo} className="flex items-center justify-between gap-3">
-            <span className="text-gray-600">
-              {l.rotulo}: <span className="font-medium text-gray-800">{l.valor}</span>
+            <span className="text-[var(--texto-medio)]">
+              {l.rotulo}: <span className="font-medium text-[var(--texto)]">{l.valor}</span>
             </span>
-            <span className={l.penal > 0 ? 'font-medium text-red-600' : 'text-gray-500'}>
+            <span className={l.penal > 0 ? 'font-medium text-red-600' : 'text-[var(--texto-2)]'}>
               {l.penal > 0 ? `−${l.penal} pts` : '—'}
             </span>
           </div>
         ))}
       </div>
-      <p className="mt-3 text-xs text-gray-500">
+      <p className="mt-3 text-xs text-[var(--texto-2)]">
         Começa em 100 e desconta por recusas, ressalvas, cobranças repetidas de
         algo já recusado e valores muito fora do padrão do fornecedor.
       </p>
@@ -633,10 +641,10 @@ export default function Fornecedores() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-gray-900">
+        <h1 className="text-2xl font-semibold tracking-tight text-[var(--texto)]">
           Fornecedores
         </h1>
-        <p className="mt-1 text-sm text-gray-500">
+        <p className="mt-1 text-sm text-[var(--texto-2)]">
           Cada CNPJ manda pra um destinatário. O sistema preenche isto sozinho
           ao salvar notas — e você pode ajustar aqui.
         </p>
@@ -645,10 +653,10 @@ export default function Fornecedores() {
       {/* Adicionar fornecedor (escrita — escondido pro visualizador) */}
       {!somenteLeitura && (
       <form onSubmit={adicionar} className="card p-6">
-        <h2 className="text-sm font-semibold text-gray-900">Adicionar fornecedor</h2>
+        <h2 className="text-sm font-semibold text-[var(--texto)]">Adicionar fornecedor</h2>
         <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
-            <label className="mb-1.5 block text-sm font-medium text-gray-700">CNPJ</label>
+            <label className="mb-1.5 block text-sm font-medium text-[var(--texto-medio)]">CNPJ</label>
             <input
               type="text"
               inputMode="numeric"
@@ -659,8 +667,8 @@ export default function Fornecedores() {
             />
           </div>
           <div>
-            <label className="mb-1.5 block text-sm font-medium text-gray-700">
-              Nome <span className="font-normal text-gray-500">(opcional)</span>
+            <label className="mb-1.5 block text-sm font-medium text-[var(--texto-medio)]">
+              Nome <span className="font-normal text-[var(--texto-2)]">(opcional)</span>
             </label>
             <input
               type="text"
@@ -671,7 +679,7 @@ export default function Fornecedores() {
             />
           </div>
           <div className="sm:col-span-2">
-            <label className="mb-1.5 block text-sm font-medium text-gray-700">
+            <label className="mb-1.5 block text-sm font-medium text-[var(--texto-medio)]">
               Destinatário
             </label>
             <SelectBonito
@@ -733,11 +741,11 @@ export default function Fornecedores() {
               className={`shrink-0 rounded-full px-4 py-2.5 text-sm font-medium transition-colors ${
                 modoFusao
                   ? 'bg-blue-600 text-white'
-                  : 'border border-gray-200 bg-white text-gray-700 hover:bg-gray-50'
+                  : 'border border-[var(--separador)] bg-[var(--fundo-elevado)] text-[var(--texto-medio)] hover:bg-[var(--fundo-sutil)]'
               }`}
               title="Escolha 2 cadastros duplicados (mesmo CNPJ ou mesmo grupo) pra fundir num só"
             >
-              🔗 {modoFusao ? 'Cancelar fusão' : 'Fundir duplicados'}
+              <LinkSimple className="inline align-[-0.15em]" /> {modoFusao ? 'Cancelar fusão' : 'Fundir duplicados'}
             </button>
           )}
         </div>
@@ -755,7 +763,7 @@ export default function Fornecedores() {
             disabled={selecaoFusao.length !== 2}
             className="btn-primary px-5 disabled:opacity-50"
           >
-            ⚖️ Comparar e fundir
+            <Scales className="inline align-[-0.15em]" /> Comparar e fundir
           </button>
         </div>
       )}
@@ -777,7 +785,7 @@ export default function Fornecedores() {
         </div>
       ) : fornecedores.length === 0 ? (
         <div className="card p-10 text-center">
-          <p className="text-sm text-gray-500">
+          <p className="text-sm text-[var(--texto-2)]">
             {buscaDebounced
               ? `Nenhum fornecedor encontrado pra “${busca}”.`
               : 'Nenhum fornecedor no histórico ainda. Eles aparecem aqui conforme você cadastra notas — ou adicione um acima.'}
@@ -785,7 +793,7 @@ export default function Fornecedores() {
         </div>
       ) : (
         <>
-        <div className="card divide-y divide-gray-100 overflow-hidden">
+        <div className="card divide-y divide-[var(--separador)] overflow-hidden">
           {modalFusao && selecaoFusao.length === 2 && (() => {
             const fa = fornecedores.find((f) => f.id === selecaoFusao[0])
             const fb = fornecedores.find((f) => f.id === selecaoFusao[1])
@@ -811,15 +819,15 @@ export default function Fornecedores() {
               // Grupo com filiais (mesma raiz de CNPJ): cabeçalho + unidades aninhadas
               <div key={grupo.raiz}>
                 <div className="flex flex-wrap items-baseline gap-2 bg-blue-50/60 px-4 py-2.5">
-                  <span aria-hidden>🏢</span>
-                  <p className="text-sm font-semibold text-gray-900">
+                  <span aria-hidden><Buildings className="inline align-[-0.15em]" /> </span>
+                  <p className="text-sm font-semibold text-[var(--texto)]">
                     {grupo.nome ?? `Grupo ${grupo.raiz}`}
                   </p>
-                  <span className="text-xs text-gray-500">
+                  <span className="text-xs text-[var(--texto-2)]">
                     {grupo.unidades.length} unidades · raiz {grupo.raiz}
                   </span>
                 </div>
-                <div className="divide-y divide-gray-100">
+                <div className="divide-y divide-[var(--separador)]">
                   {grupo.unidades.map((u) => (
                     <div key={u.id} className="pl-4">
                       {linhaFornecedor(u, rotuloUnidade(u))}
@@ -880,7 +888,7 @@ export default function Fornecedores() {
                   className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${
                     unidade === 'Matriz'
                       ? 'bg-blue-100 text-blue-700'
-                      : 'bg-gray-100 text-gray-600'
+                      : 'bg-[var(--fundo-sutil-2)] text-[var(--texto-medio)]'
                   }`}
                 >
                   {unidade}
@@ -889,18 +897,18 @@ export default function Fornecedores() {
               <NomeCompleto
                 texto={f.apelido ?? f.nome}
                 vazio="(sem nome)"
-                className="text-sm font-medium text-gray-900"
+                className="text-sm font-medium text-[var(--texto)]"
               />
               {f.apelido && f.nome && (
-                <span className="hidden truncate text-xs text-gray-500 sm:inline">{f.nome}</span>
+                <span className="hidden truncate text-xs text-[var(--texto-2)] sm:inline">{f.nome}</span>
               )}
               {f.estado === 'bloqueado' && (
                 <span className="shrink-0 rounded-full bg-red-100 px-2 py-0.5 text-[11px] font-medium text-red-700">
-                  🚫 bloqueado
+                  <Prohibit className="inline align-[-0.15em]" /> bloqueado
                 </span>
               )}
               {f.estado === 'inativo' && (
-                <span className="shrink-0 rounded-full bg-gray-200 px-2 py-0.5 text-[11px] font-medium text-gray-600">
+                <span className="shrink-0 rounded-full bg-[var(--fundo-sutil-3)] px-2 py-0.5 text-[11px] font-medium text-[var(--texto-medio)]">
                   inativo
                 </span>
               )}
@@ -912,11 +920,17 @@ export default function Fornecedores() {
                 }
               />
             </div>
-            <p className="font-mono text-xs text-gray-500">{formatarCnpj(f.cnpj)}</p>
+            <p className="font-mono text-xs text-[var(--texto-2)]">{formatarCnpj(f.cnpj)}</p>
           </div>
           {somenteLeitura ? (
-            <span className="shrink-0 text-xs text-gray-500">
-              {f.rota_estoque === 1 ? '📦 Estoque' : f.destinatario_nome ?? 'Sem destinatário'}
+            <span className="shrink-0 text-xs text-[var(--texto-2)]">
+              {f.rota_estoque === 1 ? (
+                <>
+                  <Package className="inline align-[-0.15em]" /> Estoque
+                </>
+              ) : (
+                (f.destinatario_nome ?? 'Sem destinatário')
+              )}
             </span>
           ) : (
           <>
@@ -937,7 +951,7 @@ export default function Fornecedores() {
             onClick={() => alternarEstoque(f)}
             disabled={salvandoId === f.id}
             className={`shrink-0 rounded-full px-3 py-2 text-xs font-medium transition-colors disabled:opacity-50 ${
-              f.estoque === 1 ? 'text-blue-700 hover:bg-blue-50' : 'text-gray-500 hover:bg-gray-100'
+              f.estoque === 1 ? 'text-blue-700 hover:bg-blue-50' : 'text-[var(--texto-2)] hover:bg-[var(--fundo-sutil-2)]'
             }`}
             title={
               f.estoque === 1
@@ -945,7 +959,7 @@ export default function Fornecedores() {
                 : 'Ligar: o gestor digita os códigos de estoque ao aprovar as notas deste fornecedor'
             }
           >
-            📦 {f.estoque === 1 ? 'Estoque ✓' : 'Estoque'}
+            <Package className="inline align-[-0.15em]" /> {f.estoque === 1 ? 'Estoque ✓' : 'Estoque'}
           </button>
           <button
             type="button"
@@ -955,7 +969,7 @@ export default function Fornecedores() {
             className={`shrink-0 rounded-full px-3 py-2 text-xs font-medium transition-colors ${
               (f.pix_tipo && f.pix_chave) || f.banco_conta
                 ? 'text-green-700 hover:bg-green-50'
-                : 'text-gray-500 hover:bg-gray-100'
+                : 'text-[var(--texto-2)] hover:bg-[var(--fundo-sutil-2)]'
             }`}
             title={
               (f.pix_tipo && f.pix_chave) || f.banco_conta
@@ -963,7 +977,8 @@ export default function Fornecedores() {
                 : 'Sem dados de pagamento — clique pra cadastrar'
             }
           >
-            💳 {(f.pix_tipo && f.pix_chave) || f.banco_conta ? 'Pagamento ✓' : 'Pagamento'}
+            <CreditCard className="inline align-[-0.15em]" />{' '}
+            {(f.pix_tipo && f.pix_chave) || f.banco_conta ? 'Pagamento ✓' : 'Pagamento'}
           </button>
           <button
             type="button"
@@ -979,7 +994,7 @@ export default function Fornecedores() {
             to={`/fornecedores/${f.id}`}
             title="Ver detalhes do fornecedor"
             aria-label={`Ver detalhes de ${f.apelido ?? f.nome ?? f.cnpj}`}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xl leading-none text-gray-400 transition-colors hover:bg-blue-50 hover:text-blue-600"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xl leading-none text-[var(--texto-3)] transition-colors hover:bg-blue-50 hover:text-blue-600"
           >
             ›
           </Link>

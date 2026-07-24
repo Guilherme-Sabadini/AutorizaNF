@@ -47,6 +47,16 @@ export interface AnalisePreco {
 // Quanto de variação já conta como movimento de verdade (abaixo é ruído).
 const LIMIAR_PCT = 8;
 
+// Acima desta diferença entre fornecedores, "o mesmo item" quase sempre NÃO é o
+// mesmo item (peça de outro modelo/tamanho com nome parecido). A linha continua
+// aparecendo, marcada — mas fora da conta da economia. Ver LinhaProduto.
+const LIMIAR_SUSPEITA_PCT = 100;
+
+/** Centavos → "R$ 1.234,56" (só pras frases prontas em pt-BR desta camada). */
+function reaisBr(centavos: number): string {
+  return (centavos / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+}
+
 /**
  * Preço por unidade em CENTAVOS a partir do que a nota_itens guarda. Usa o
  * EFETIVO (valor_total ÷ quantidade) — o que você realmente pagou por unidade,
@@ -323,10 +333,25 @@ export interface AchadoCusto {
   contestacao: string;
 }
 
-/** Estima o volume anual (unidades) a partir das compras anteriores. */
+/** Dias distintos de compra (a prova de que existe REPETIÇÃO, não uma nota só). */
+function diasDistintos(compras: CompraItem[]): number {
+  return new Set(compras.map((c) => (c.data ?? '').slice(0, 10)).filter(Boolean)).size;
+}
+
+/**
+ * Estima o volume anual (unidades) a partir das compras anteriores.
+ *
+ * ⚠️ REGRA DE HONESTIDADE (decisão do Guilherme, 23/07/2026): com UMA compra só
+ * (ou várias no mesmo dia — que é a mesma manutenção) o sistema devolve **0** e
+ * quem chama trata como "sem base pra projetar o ano". Antes, uma compra única
+ * de 1 peça virava "12 por ano" e uma nota de 10.000 L de diesel virava
+ * "120.000 L/ano" — números inventados que dominavam a ordenação da tela e o
+ * ranking de fornecedores. Projeção só com repetição comprovada.
+ */
 function volumeAnual(compras: CompraItem[]): number {
   const qtdTotal = compras.reduce((s, c) => s + (c.quantidade > 0 ? c.quantidade : 0), 0);
   if (compras.length === 0 || qtdTotal <= 0) return 0;
+  if (diasDistintos(compras) < 2) return 0; // compra única: não se projeta o ano
   const tempos = compras.map((c) => tempo(c.data)).filter((t): t is number => t != null);
   if (tempos.length >= 2) {
     const spanDias = (Math.max(...tempos) - Math.min(...tempos)) / MS_DIA;
@@ -336,6 +361,17 @@ function volumeAnual(compras: CompraItem[]): number {
   }
   // Pouco tempo coberto: média por compra, assumindo ~1 compra/mês.
   return Math.round((qtdTotal / compras.length) * 12);
+}
+
+/**
+ * RAIZ do CNPJ (os 8 primeiros caracteres) — matriz e filial da MESMA empresa
+ * compartilham a raiz. A área Custo agrupa por ela porque comparar "ALIS matriz"
+ * com "ALIS filial" produzia oportunidade fantasma ("economize trocando de ALIS
+ * para ALIS"). O resto do sistema (tela Fornecedores) já agrupava assim.
+ */
+export function raizCnpj(cnpj: string | null | undefined): string {
+  const limpo = (cnpj ?? '').replace(/[^0-9A-Za-z]/g, '').toUpperCase();
+  return limpo.slice(0, 8) || limpo;
 }
 
 /**
@@ -459,6 +495,29 @@ export interface ItemHistorico {
   preco: number;
   /** criada_em (ISO) — pra série temporal e volume anual. */
   data: string;
+  // --- Enriquecimento (Fatia 2 do lote de melhorias) ---
+  // Campos OPCIONAIS: os consumidores antigos (série/ranking/comparar/painel)
+  // simplesmente os ignoram; quem precisa (filtros, melhor-por-categoria,
+  // comparar-por-modelo) lê daqui sem uma 2ª viagem ao banco.
+  /** UF do emitente (de onde vem o produto) — F4. Pode ser null. */
+  uf?: string | null;
+  /** Placa da nota (liga a nota ao veículo/modelo). Pode ser null. */
+  placa?: string | null;
+  /** Status da nota — pra deixar 'recusada' fora da comparação de preço. */
+  status?: string | null;
+  /** Modelo já NORMALIZADO do veículo da placa (normalizarModelo) — F5. */
+  modelo?: string | null;
+  /** Ano-modelo do veículo — F5 (compatibilidade entre anos). */
+  ano?: number | null;
+  /** Categoria CONFIRMADA no item canônico; null = usar a sugestão por nome. */
+  categoria_confirmada?: string | null;
+  /**
+   * O item canônico deste item foi FUNDIDO À MÃO por uma pessoa (na tela
+   * "Itens"), e não só criado automaticamente pela chave ncm|nome|unidade.
+   * É a única prova de que alguém olhou e disse "é a mesma peça" — usada pra
+   * desligar o alerta de "confira se é a mesma peça".
+   */
+  identidade_confirmada?: boolean;
 }
 
 function nomeMaisComum(nomes: string[]): string {
@@ -472,14 +531,19 @@ function nomeMaisComum(nomes: string[]): string {
 
 /** Preço típico de um produto NUM fornecedor (pra comparar entre eles). */
 export interface PrecoDeFornecedor {
+  /** CNPJ representativo (a unidade que mais forneceu, quando há matriz+filial). */
   cnpj: string;
+  /** Raiz do CNPJ — a EMPRESA (matriz e filiais juntas). */
+  raiz: string;
   fornecedor: string;
   /** Nome do produto COMO ESTE fornecedor chama (pra você conferir se é o mesmo). */
   descricao: string;
   /** Mediana do preço unitário em centavos (já sem artefatos de escala). */
   preco: number;
   compras: number;
-  /** Unidades/ano estimadas deste fornecedor. */
+  /** Quantas unidades (matriz/filiais) desta empresa forneceram o item. */
+  unidades: number;
+  /** Unidades/ano estimadas deste fornecedor. 0 = sem base pra projetar. */
   volume_anual: number;
 }
 
@@ -535,6 +599,178 @@ function agruparPorProduto(itens: ItemHistorico[]): Map<string, ItemHistorico[]>
   return mapa;
 }
 
+/** Em que pé está a comparação de um produto entre fornecedores. */
+export type EstadoComparacao =
+  /** 2+ fornecedores vendem e um é mais barato — dá pra economizar. */
+  | 'oportunidade'
+  /** 2+ fornecedores vendem e custa igual — comparado, sem diferença. */
+  | 'empate'
+  /** Só um fornecedor vende isso — não existe com quem comparar. */
+  | 'sem_comparacao';
+
+/**
+ * Uma linha do PANORAMA de produtos: o mesmo grupo que vira "oportunidade",
+ * mas SEM esconder nada — inclusive o que empatou e o que só tem um
+ * fornecedor. É o que sustenta o modo "Tudo" da tela: em vez de sumir, o
+ * produto aparece com o estado e o MOTIVO escrito em português.
+ */
+export interface LinhaProduto extends OportunidadeEconomia {
+  estado: EstadoComparacao;
+  /** Frase pronta explicando por que está nesse estado. */
+  motivo: string;
+  /** Total de compras (linhas de nota) somadas no grupo. */
+  compras: number;
+  /** Notas fiscais distintas no grupo (repetição de verdade). */
+  notas: number;
+  /** Quantas linhas foram ignoradas por quantidade suspeita (artefato de escala). */
+  artefatos_ignorados: number;
+  /**
+   * Diferença grande demais pra ser o mesmo item (≥ LIMIAR_SUSPEITA_PCT). Quase
+   * sempre é peça de modelo/tamanho diferente com nome parecido. A linha aparece
+   * marcada e FICA DE FORA da soma de economia até alguém confirmar (juntar os
+   * itens na tela "Itens" — aí a chave vira canônica e a suspeita cai sozinha).
+   */
+  suspeita_item_diferente: boolean;
+  /** True quando a economia anual foi projetada em cima de repetição real. */
+  projecao_confiavel: boolean;
+}
+
+/**
+ * Varre TODOS os grupos de produto e diz em que pé cada um está — inclusive os
+ * que não rendem economia. Nada é descartado em silêncio: o que antes sumia
+ * (empate, um fornecedor só) agora volta com `estado` + `motivo`.
+ *
+ * Blindagens que continuam valendo (nunca comparar coisa diferente):
+ *  - só compara itens com a MESMA unidade canônica (não mistura litro com peça);
+ *  - descarta artefato de escala (quantidade 10×/100× errada) por fornecedor,
+ *    mas agora CONTA quantos foram, pra tela poder mostrar.
+ */
+export function panoramaProdutos(itens: ItemHistorico[]): LinhaProduto[] {
+  const porProduto = agruparPorProduto(itens);
+
+  const linhas: LinhaProduto[] = [];
+  for (const [chave, grupo] of porProduto) {
+    const ncm = grupo.find((g) => g.ncm)?.ncm ?? '';
+    const unidadeDom = nomeMaisComum(grupo.map((g) => g.unidade ?? '')) || null;
+    const doGrupo = grupo.filter((g) => (g.unidade ?? '') === (unidadeDom ?? ''));
+
+    // Agrupa por EMPRESA (raiz do CNPJ), não por CNPJ: matriz e filial são a
+    // mesma negociação — separá-las inventava "economia" trocando de A pra A.
+    const porEmpresa = new Map<string, ItemHistorico[]>();
+    for (const it of doGrupo) {
+      if (!it.cnpj) continue;
+      const raiz = raizCnpj(it.cnpj);
+      const lista = porEmpresa.get(raiz) ?? [];
+      lista.push(it);
+      porEmpresa.set(raiz, lista);
+    }
+
+    const fornecedores: PrecoDeFornecedor[] = [];
+    let artefatos = 0;
+    for (const [raiz, its] of porEmpresa) {
+      const precos = filtrarArtefatosDeEscala(its.map((i) => i.preco));
+      artefatos += its.length - precos.length;
+      if (precos.length === 0) continue;
+      const compras: CompraItem[] = its.map((i) => ({
+        data: i.data,
+        preco: i.preco,
+        quantidade: i.quantidade,
+      }));
+      const cnpjs = its.map((i) => i.cnpj ?? '').filter(Boolean);
+      fornecedores.push({
+        cnpj: nomeMaisComum(cnpjs) || cnpjs[0] || raiz,
+        raiz,
+        fornecedor: its.find((i) => i.fornecedor)?.fornecedor ?? raiz,
+        descricao: nomeMaisComum(its.map((i) => i.descricao)),
+        preco: mediana(precos),
+        compras: its.length,
+        unidades: new Set(cnpjs).size,
+        volume_anual: volumeAnual(compras),
+      });
+    }
+    if (fornecedores.length === 0) continue; // sem preço nenhum: não há o que dizer
+    fornecedores.sort((a, b) => a.preco - b.preco);
+
+    const mais_barato = fornecedores[0];
+    const mais_caro = fornecedores[fornecedores.length - 1];
+    const numero_peca =
+      doGrupo.map((g) => extrairNumeroPeca(g.descricao)).find((n): n is string => !!n) ?? null;
+    const compras = doGrupo.length;
+    const notas = new Set(doGrupo.map((g) => g.nota_id ?? '').filter(Boolean)).size;
+
+    const diferenca_pct =
+      mais_barato.preco > 0 ? Math.round((mais_caro.preco / mais_barato.preco - 1) * 100) : 0;
+    // Só dispensa a suspeita quando uma PESSOA fundiu os itens à mão. O item
+    // canônico sozinho não vale: ele é criado automaticamente pela chave
+    // ncm|nome|unidade — que é exatamente o casamento que pode estar errado.
+    const confirmadoPorPessoa = chave.startsWith('c:') && doGrupo.some((g) => g.identidade_confirmada);
+    const suspeita_item_diferente =
+      !confirmadoPorPessoa && fornecedores.length >= 2 && diferenca_pct >= LIMIAR_SUSPEITA_PCT;
+
+    let estado: EstadoComparacao;
+    let motivo: string;
+    if (fornecedores.length < 2) {
+      estado = 'sem_comparacao';
+      motivo = `Só ${mais_barato.fornecedor} forneceu este item — não há com quem comparar preço.`;
+    } else if (mais_barato.preco >= mais_caro.preco) {
+      estado = 'empate';
+      motivo = `${fornecedores.length} fornecedores cobram o mesmo preço por este item — comparado, sem diferença.`;
+    } else {
+      estado = 'oportunidade';
+      motivo = suspeita_item_diferente
+        ? `Diferença de ${diferenca_pct}% entre ${mais_barato.fornecedor} e ${mais_caro.fornecedor} — grande demais pro mesmo item. Confira se não é peça de outro modelo com nome parecido; até confirmar, não entra na conta da economia.`
+        : `${mais_barato.fornecedor} é o mais barato entre ${fornecedores.length} fornecedores.`;
+    }
+
+    // Projeção só com repetição comprovada (volume_anual > 0) e sem suspeita.
+    const podeProjetar =
+      estado === 'oportunidade' &&
+      !suspeita_item_diferente &&
+      fornecedores.some((f) => f.preco > mais_barato.preco && f.volume_anual > 0);
+
+    const economia_anual = podeProjetar
+      ? Math.round(
+          fornecedores.reduce(
+            (soma, f) =>
+              soma + (f.preco > mais_barato.preco ? (f.preco - mais_barato.preco) * f.volume_anual : 0),
+            0
+          )
+        )
+      : 0;
+
+    linhas.push({
+      chave,
+      ncm,
+      numero_peca,
+      descricao: nomeMaisComum(doGrupo.map((g) => g.descricao)),
+      unidade: unidadeDom,
+      fornecedores,
+      mais_barato,
+      economia_pct: estado === 'oportunidade' ? diferenca_pct : 0,
+      economia_por_unidade: estado === 'oportunidade' ? Math.round(mais_caro.preco - mais_barato.preco) : 0,
+      economia_anual,
+      estado,
+      motivo,
+      compras,
+      notas,
+      artefatos_ignorados: artefatos,
+      suspeita_item_diferente,
+      projecao_confiavel: podeProjetar,
+    });
+  }
+
+  // Oportunidade primeiro (maior economia), depois o resto por nº de compras —
+  // no modo "Tudo" o que urge continua no topo.
+  const peso: Record<EstadoComparacao, number> = { oportunidade: 0, empate: 1, sem_comparacao: 2 };
+  return linhas.sort(
+    (a, b) =>
+      peso[a.estado] - peso[b.estado] ||
+      b.economia_anual - a.economia_anual ||
+      b.economia_pct - a.economia_pct ||
+      b.compras - a.compras
+  );
+}
+
 /**
  * Compara o MESMO tipo de produto (agrupado por NCM) entre fornecedores e acha
  * onde dá pra economizar. Blindagens contra mentira em cima de dinheiro:
@@ -543,73 +779,27 @@ function agruparPorProduto(itens: ItemHistorico[]): Map<string, ItemHistorico[]>
  *  - devolve o NOME de cada fornecedor pro produto → dá pra CONFERIR se é o
  *    mesmo item de verdade (NCM agrupa famílias, ex.: pneu 295 e 275).
  * Precisa de ≥2 fornecedores com preço válido; se todos custam igual, ignora.
+ *
+ * É a lente "só o que importa" de `panoramaProdutos` — quem quiser ver o que
+ * empatou ou só tem um fornecedor usa o panorama.
  */
 export function compararProdutosEntreFornecedores(itens: ItemHistorico[]): OportunidadeEconomia[] {
-  const porProduto = agruparPorProduto(itens);
-
-  const oportunidades: OportunidadeEconomia[] = [];
-  for (const [chave, grupo] of porProduto) {
-    const ncm = grupo.find((g) => g.ncm)?.ncm ?? '';
-    // Unidade dominante do grupo: só compara itens com a MESMA unidade.
-    const unidadeDom = nomeMaisComum(grupo.map((g) => g.unidade ?? '')) || null;
-    const doGrupo = grupo.filter((g) => (g.unidade ?? '') === (unidadeDom ?? ''));
-
-    const porCnpj = new Map<string, ItemHistorico[]>();
-    for (const it of doGrupo) {
-      if (!it.cnpj) continue;
-      const lista = porCnpj.get(it.cnpj) ?? [];
-      lista.push(it);
-      porCnpj.set(it.cnpj, lista);
-    }
-    if (porCnpj.size < 2) continue;
-
-    const fornecedores: PrecoDeFornecedor[] = [];
-    for (const [cnpj, its] of porCnpj) {
-      const precos = filtrarArtefatosDeEscala(its.map((i) => i.preco));
-      if (precos.length === 0) continue;
-      const compras: CompraItem[] = its.map((i) => ({ data: i.data, preco: i.preco, quantidade: i.quantidade }));
-      fornecedores.push({
-        cnpj,
-        fornecedor: its.find((i) => i.fornecedor)?.fornecedor ?? cnpj,
-        descricao: nomeMaisComum(its.map((i) => i.descricao)),
-        preco: mediana(precos),
-        compras: its.length,
-        volume_anual: volumeAnual(compras),
-      });
-    }
-    if (fornecedores.length < 2) continue;
-    fornecedores.sort((a, b) => a.preco - b.preco);
-
-    const mais_barato = fornecedores[0];
-    const mais_caro = fornecedores[fornecedores.length - 1];
-    if (mais_barato.preco >= mais_caro.preco) continue; // todos iguais → sem oportunidade
-
-    const economia_anual = Math.round(
-      fornecedores.reduce(
-        (soma, f) => soma + (f.preco > mais_barato.preco ? (f.preco - mais_barato.preco) * f.volume_anual : 0),
-        0
-      )
+  // Uma implementação só (o panorama) — assim a lente enxuta e a lente 'Tudo'
+  // NUNCA discordam sobre o mesmo produto.
+  return panoramaProdutos(itens)
+    .filter((l) => l.estado === 'oportunidade' && !l.suspeita_item_diferente)
+    .map(
+      ({
+        estado,
+        motivo,
+        compras,
+        notas,
+        artefatos_ignorados,
+        suspeita_item_diferente,
+        projecao_confiavel,
+        ...op
+      }) => op
     );
-    // Nº de peça compartilhado (confirmação forte de "é o mesmo item").
-    const numero_peca =
-      doGrupo.map((g) => extrairNumeroPeca(g.descricao)).find((n): n is string => !!n) ?? null;
-
-    oportunidades.push({
-      chave,
-      ncm,
-      numero_peca,
-      descricao: nomeMaisComum(doGrupo.map((g) => g.descricao)),
-      unidade: unidadeDom,
-      fornecedores,
-      mais_barato,
-      economia_pct: Math.round((mais_caro.preco / mais_barato.preco - 1) * 100),
-      economia_por_unidade: Math.round(mais_caro.preco - mais_barato.preco),
-      economia_anual,
-    });
-  }
-
-  oportunidades.sort((a, b) => b.economia_anual - a.economia_anual || b.economia_pct - a.economia_pct);
-  return oportunidades;
 }
 
 /** Um produto que MEXEU de preço no tempo (mesmo fornecedor, mesmo código). */
@@ -631,52 +821,269 @@ export interface MudancaPreco {
   impacto_anual: number;
 }
 
+/** Em que pé está o preço de um produto no MESMO fornecedor, ao longo do tempo. */
+export type EstadoMovimento =
+  /** Subiu acima do limiar — é o que a lente "Subiu" mostra. */
+  | 'subiu'
+  /** Caiu acima do limiar — boa notícia, é a lente "Melhorou". */
+  | 'caiu'
+  /** Tem histórico e o preço se manteve (ou mexeu abaixo do limiar). */
+  | 'neutro'
+  /** Só uma compra: dá pra saber o preço, não dá pra saber se mudou. */
+  | 'historico_curto'
+  /**
+   * O fornecedor usa o MESMO código pra produtos diferentes (ex.: uma nota com
+   * 19 peças distintas, todas com cProd '0001'). Não dá pra acompanhar preço por
+   * esse código — o sistema avisa em vez de inventar uma variação.
+   */
+  | 'codigo_reutilizado'
+
+/**
+ * Uma linha do PANORAMA de preço no tempo. Mesmo conteúdo do `MudancaPreco`,
+ * mas sem esconder o que não subiu: `variacao_pct` vem COM SINAL (negativo =
+ * caiu) e `estado` diz em que pé está, com o motivo escrito.
+ */
+export interface LinhaMovimento {
+  chave: string
+  cnpj: string | null
+  fornecedor: string | null
+  descricao: string
+  unidade: string | null
+  /** Baseline (o que era normal), centavos/unidade. null sem histórico. */
+  preco_anterior: number | null
+  /** Preço mais recente, centavos/unidade. */
+  preco_atual: number
+  /** COM SINAL: positivo subiu, negativo caiu, 0 parado. */
+  variacao_pct: number
+  /** pico × degrau × estavel; null quando não deu pra analisar. */
+  classificacao: ClassePreco | null
+  /** Impacto em 12 meses no seu volume (centavos). Negativo = você economiza. */
+  impacto_anual: number
+  estado: EstadoMovimento
+  motivo: string
+  /** Quantas compras sustentam a leitura — NOTAS distintas, não linhas. */
+  compras: number
+  /** Linhas de item somadas (uma nota pode trazer o produto em várias linhas). */
+  linhas: number
+  /** Linhas ignoradas por quantidade suspeita (artefato de escala). */
+  artefatos_ignorados: number
+  /** Data da compra mais recente (AAAA-MM-DD). */
+  ultima_compra: string
+}
+
+/**
+ * Varre TODO produto (fornecedor + código) e diz o que aconteceu com o preço —
+ * subiu, caiu, ficou parado ou ainda não dá pra saber. Nada é descartado em
+ * silêncio: o que antes sumia (estável e queda) volta com estado e motivo.
+ *
+ * O `limiarPct` só decide o RÓTULO (o que conta como movimento de verdade);
+ * a linha aparece de qualquer jeito.
+ */
+export function panoramaMovimento(itens: ItemHistorico[], limiarPct = LIMIAR_PCT): LinhaMovimento[] {
+  const porProduto = new Map<string, ItemHistorico[]>()
+  for (const it of itens) {
+    if (!it.codigo || !it.cnpj || !(it.preco > 0)) continue
+    const chave = `${it.cnpj}::${it.codigo}`
+    const lista = porProduto.get(chave) ?? []
+    lista.push(it)
+    porProduto.set(chave, lista)
+  }
+
+  const linhas: LinhaMovimento[] = []
+  for (const [chave, its] of porProduto) {
+    // Tira artefato de escala mantendo a data de cada ponto (pra série temporal).
+    const ref = mediana(its.map((i) => i.preco))
+    const limpos =
+      ref > 0 ? its.filter((i) => i.preco / ref < FATOR_ARTEFATO && i.preco / ref > 1 / FATOR_ARTEFATO) : its
+    const usados = limpos.length > 0 ? limpos : its
+    const artefatos = its.length - usados.length
+
+    // ── UMA NOTA = UM PONTO na série ──────────────────────────────────────
+    // Duas linhas da MESMA nota não são "o preço mudando no tempo" — é a mesma
+    // compra. Tratá-las como pontos distintos era o que fazia a tela gritar
+    // "subiu 757%" em cima de duas linhas da mesma nota fiscal (e "caiu 31%"
+    // comparando bomba de óleo com trava-rosca numa nota de 19 peças).
+    const porNota = new Map<string, ItemHistorico[]>()
+    for (const i of usados) {
+      const k = i.nota_id ?? `${i.data}|${i.preco}`
+      const l = porNota.get(k) ?? []
+      l.push(i)
+      porNota.set(k, l)
+    }
+
+    // Mesma nota trazendo NOMES diferentes sob o mesmo código = o código não
+    // identifica produto nenhum. Não dá pra acompanhar preço; o sistema avisa.
+    // Olha as linhas ORIGINAIS (`its`), não as filtradas: quando os produtos são
+    // muito diferentes entre si, o filtro de artefato de escala derruba parte
+    // deles e a bagunça passaria despercebida.
+    const linhasPorNotaCrua = new Map<string, ItemHistorico[]>()
+    for (const i of its) {
+      const k = i.nota_id ?? `${i.data}|${i.preco}`
+      const l = linhasPorNotaCrua.get(k) ?? []
+      l.push(i)
+      linhasPorNotaCrua.set(k, l)
+    }
+    let codigoReutilizado = false
+    for (const doNota of linhasPorNotaCrua.values()) {
+      if (doNota.length > 1 && new Set(doNota.map((i) => normalizarNomeProduto(i.descricao))).size > 1) {
+        codigoReutilizado = true
+        break
+      }
+    }
+
+    const pontos: ItemHistorico[] = [...porNota.values()].map((doNota) => ({
+      ...doNota[0],
+      preco: mediana(doNota.map((i) => i.preco)),
+      quantidade: doNota.reduce((s, i) => s + (i.quantidade > 0 ? i.quantidade : 0), 0),
+    }))
+
+    const ordenados = [...pontos].sort((a, b) => (a.data < b.data ? -1 : 1))
+    const recente = ordenados[ordenados.length - 1]
+    const base = {
+      chave: `f:${chave}`,
+      cnpj: recente.cnpj,
+      fornecedor: recente.fornecedor,
+      descricao: nomeMaisComum(usados.map((i) => i.descricao)),
+      unidade: recente.unidade,
+      compras: pontos.length,
+      linhas: usados.length,
+      artefatos_ignorados: artefatos,
+      ultima_compra: recente.data,
+    }
+
+    if (codigoReutilizado) {
+      linhas.push({
+        ...base,
+        preco_anterior: null,
+        preco_atual: Math.round(recente.preco),
+        variacao_pct: 0,
+        classificacao: null,
+        impacto_anual: 0,
+        estado: 'codigo_reutilizado',
+        motivo:
+          `${recente.fornecedor ?? 'O fornecedor'} usa o mesmo código (${chave.split('::')[1] || '—'}) ` +
+          `pra produtos diferentes na mesma nota — não dá pra acompanhar o preço por esse código. ` +
+          `Compare esses itens pela lente de preço entre fornecedores.`,
+      })
+      continue
+    }
+
+    // Uma compra só: dá pra dizer o preço, não dá pra dizer se mudou.
+    if (pontos.length < 2) {
+      linhas.push({
+        ...base,
+        preco_anterior: null,
+        preco_atual: Math.round(recente.preco),
+        variacao_pct: 0,
+        classificacao: null,
+        impacto_anual: 0,
+        estado: 'historico_curto',
+        motivo:
+          usados.length > 1
+            ? `Todas as ${usados.length} linhas vieram na MESMA nota — é uma compra só, ainda não dá pra comparar preço.`
+            : 'Só uma compra registrada — falta uma segunda pra comparar preço.',
+      })
+      continue
+    }
+
+    const analise = analisarSeriePreco(pontos.map((i) => ({ data: i.data, preco: i.preco })))
+    const compras: CompraItem[] = pontos.map((i) => ({
+      data: i.data,
+      preco: i.preco,
+      quantidade: i.quantidade,
+    }))
+    if (!analise) {
+      linhas.push({
+        ...base,
+        preco_anterior: null,
+        preco_atual: Math.round(recente.preco),
+        variacao_pct: 0,
+        classificacao: null,
+        impacto_anual: 0,
+        estado: 'historico_curto',
+        motivo: 'Histórico curto demais pra afirmar movimento de preço.',
+      })
+      continue
+    }
+
+    const variacao = analise.variacao_pct
+    const impacto = Math.round((analise.atual - analise.baseline) * volumeAnual(compras))
+    let estado: EstadoMovimento
+    let motivo: string
+    if (variacao >= limiarPct) {
+      estado = 'subiu'
+      motivo =
+        analise.classificacao === 'degrau'
+          ? `Subiu ${variacao}% e ficou nesse patamar (degrau).`
+          : `Subiu ${variacao}% na última compra (pico — confira se veio pra ficar).`
+    } else if (variacao <= -limiarPct) {
+      estado = 'caiu'
+      motivo =
+        impacto < 0
+          ? `Caiu ${Math.abs(variacao)}% — no seu volume, isso economiza ${reaisBr(Math.abs(impacto))} no ano.`
+          : `Caiu ${Math.abs(variacao)}%.`
+    } else {
+      estado = 'neutro'
+      motivo =
+        variacao === 0
+          ? `Mesmo preço nas ${pontos.length} compras — sem mudança.`
+          : `Mexeu só ${Math.abs(variacao)}% em ${pontos.length} compras — dentro do normal (limiar de ${limiarPct}%).`
+    }
+
+    linhas.push({
+      ...base,
+      preco_anterior: Math.round(analise.baseline),
+      preco_atual: Math.round(analise.atual),
+      variacao_pct: variacao,
+      classificacao: analise.classificacao,
+      impacto_anual: impacto,
+      estado,
+      motivo,
+    })
+  }
+
+  // Quem custa mais caro no ano primeiro; depois quem mais economiza; neutro e
+  // histórico curto por último (mas presentes).
+  const peso: Record<EstadoMovimento, number> = {
+    subiu: 0,
+    caiu: 1,
+    neutro: 2,
+    historico_curto: 3,
+    codigo_reutilizado: 4,
+  }
+  return linhas.sort(
+    (a, b) =>
+      peso[a.estado] - peso[b.estado] ||
+      (a.estado === 'caiu' ? a.impacto_anual - b.impacto_anual : b.impacto_anual - a.impacto_anual) ||
+      b.compras - a.compras
+  )
+}
+
 /**
  * "O que mudou de preço": pra cada produto (fornecedor + código) com histórico,
  * detecta SUBIDA (pico × degrau) e projeta o impacto anual. Descarta artefato de
  * escala antes de analisar. Só subidas (foco em custo pra cima); ordenado pelo
  * impacto no ano.
+ *
+ * É a lente "só o que importa" de `panoramaMovimento` — queda, preço parado e
+ * histórico curto saem por lá.
  */
 export function mudancasDePreco(itens: ItemHistorico[]): MudancaPreco[] {
-  const porProduto = new Map<string, ItemHistorico[]>();
-  for (const it of itens) {
-    if (!it.codigo || !it.cnpj || !(it.preco > 0)) continue;
-    const chave = `${it.cnpj}::${it.codigo}`;
-    const lista = porProduto.get(chave) ?? [];
-    lista.push(it);
-    porProduto.set(chave, lista);
-  }
-
-  const mudancas: MudancaPreco[] = [];
-  for (const [chave, its] of porProduto) {
-    if (its.length < 2) continue;
-    // Tira artefato de escala mantendo a data de cada ponto (pro série temporal).
-    const ref = mediana(its.map((i) => i.preco));
-    const limpos =
-      ref > 0 ? its.filter((i) => i.preco / ref < FATOR_ARTEFATO && i.preco / ref > 1 / FATOR_ARTEFATO) : its;
-    if (limpos.length < 2) continue;
-
-    const analise = analisarSeriePreco(limpos.map((i) => ({ data: i.data, preco: i.preco })));
-    if (!analise || analise.classificacao === 'estavel' || analise.variacao_pct <= 0) continue;
-
-    const recente = [...limpos].sort((a, b) => (a.data < b.data ? -1 : 1))[limpos.length - 1];
-    const compras: CompraItem[] = limpos.map((i) => ({ data: i.data, preco: i.preco, quantidade: i.quantidade }));
-    mudancas.push({
-      chave: `f:${chave}`,
-      cnpj: recente.cnpj,
-      fornecedor: recente.fornecedor,
-      descricao: nomeMaisComum(limpos.map((i) => i.descricao)),
-      unidade: recente.unidade,
-      preco_anterior: Math.round(analise.baseline),
-      preco_atual: Math.round(analise.atual),
-      variacao_pct: analise.variacao_pct,
-      classificacao: analise.classificacao,
-      impacto_anual: Math.round((analise.atual - analise.baseline) * volumeAnual(compras)),
-    });
-  }
-
-  mudancas.sort((a, b) => b.impacto_anual - a.impacto_anual);
-  return mudancas;
+  return panoramaMovimento(itens)
+    .filter((l) => l.estado === 'subiu' && l.classificacao && l.classificacao !== 'estavel')
+    .map((l) => ({
+      chave: l.chave,
+      cnpj: l.cnpj,
+      fornecedor: l.fornecedor,
+      descricao: l.descricao,
+      unidade: l.unidade,
+      preco_anterior: l.preco_anterior ?? 0,
+      preco_atual: l.preco_atual,
+      variacao_pct: l.variacao_pct,
+      classificacao: l.classificacao as ClassePreco,
+      impacto_anual: l.impacto_anual,
+    }))
+    .sort((a, b) => b.impacto_anual - a.impacto_anual)
 }
 
 // ===========================================================================
@@ -926,7 +1333,12 @@ export function fichaVeiculo(
 
 /** Como um fornecedor se sai nos produtos que dá pra comparar com outros. */
 export interface RankingFornecedor {
+  /** CNPJ representativo da empresa (a unidade que mais forneceu). */
   cnpj: string;
+  /** Raiz do CNPJ — a chave de verdade: matriz e filiais contam como UMA empresa. */
+  raiz: string;
+  /** Quantas unidades (matriz/filiais) desta empresa aparecem no histórico. */
+  unidades: number;
   fornecedor: string;
   /** Quanto você comprou dele (soma preço × quantidade), centavos. */
   gasto_total: number;
@@ -958,6 +1370,8 @@ export interface RankingFornecedor {
 export function rankingFornecedores(itens: ItemHistorico[]): RankingFornecedor[] {
   type Acc = {
     fornecedor: string;
+    /** CNPJ → quantas linhas (pra escolher a unidade representativa). */
+    cnpjs: Map<string, number>;
     gasto: number;
     produtos: Set<string>;
     comparados: number;
@@ -968,11 +1382,12 @@ export function rankingFornecedores(itens: ItemHistorico[]): RankingFornecedor[]
     nRazao: number;
   };
   const acc = new Map<string, Acc>();
-  const de = (cnpj: string, nome: string | null): Acc => {
-    let a = acc.get(cnpj);
+  const de = (raiz: string, nome: string | null): Acc => {
+    let a = acc.get(raiz);
     if (!a) {
       a = {
-        fornecedor: nome ?? cnpj,
+        fornecedor: nome ?? raiz,
+        cnpjs: new Map(),
         gasto: 0,
         produtos: new Set(),
         comparados: 0,
@@ -982,30 +1397,39 @@ export function rankingFornecedores(itens: ItemHistorico[]): RankingFornecedor[]
         somaRazao: 0,
         nRazao: 0,
       };
-      acc.set(cnpj, a);
+      acc.set(raiz, a);
     }
-    if (nome && a.fornecedor === cnpj) a.fornecedor = nome;
+    if (nome && a.fornecedor === raiz) a.fornecedor = nome;
     return a;
   };
 
   // Gasto e nº de produtos: conta TODO item com preço, comparável ou não.
   for (const it of itens) {
     if (!it.cnpj || !(it.preco > 0)) continue;
-    const a = de(it.cnpj, it.fornecedor);
+    const a = de(raizCnpj(it.cnpj), it.fornecedor);
     a.gasto += it.preco * (it.quantidade > 0 ? it.quantidade : 0);
+    a.cnpjs.set(it.cnpj, (a.cnpjs.get(it.cnpj) ?? 0) + 1);
     const chave = chaveProduto(it);
     if (chave) a.produtos.add(chave);
   }
 
-  // Comparação: reusa as oportunidades (já higienizadas).
-  for (const o of compararProdutosEntreFornecedores(itens)) {
+  // Comparação: usa o PANORAMA e conta também o EMPATE como comparado — dois
+  // fornecedores que cobram igual FORAM comparados; tratar isso como "não deu
+  // pra comparar" faria o fornecedor honesto parecer desconhecido. Grupo com um
+  // fornecedor só continua de fora (aí realmente não há comparação).
+  // Grupo com SUSPEITA de item diferente também fica de fora: pontuar um
+  // fornecedor por "cobrar 170% a mais" numa peça que provavelmente nem é a
+  // mesma seria acusar no escuro (foi o que inflava o índice de preço).
+  for (const o of panoramaProdutos(itens).filter(
+    (l) => (l.estado === 'oportunidade' || l.estado === 'empate') && !l.suspeita_item_diferente
+  )) {
     const barato = o.mais_barato;
     const caro = o.fornecedores[o.fornecedores.length - 1];
     for (const f of o.fornecedores) {
-      const a = de(f.cnpj, f.fornecedor);
+      const a = de(f.raiz, f.fornecedor);
       a.comparados += 1;
-      if (f.cnpj === barato.cnpj) a.barato += 1;
-      if (f.cnpj === caro.cnpj && caro.preco > barato.preco) a.caro += 1;
+      if (f.raiz === barato.raiz) a.barato += 1;
+      if (f.raiz === caro.raiz && caro.preco > barato.preco) a.caro += 1;
       if (barato.preco > 0) {
         a.somaRazao += f.preco / barato.preco;
         a.nRazao += 1;
@@ -1017,9 +1441,12 @@ export function rankingFornecedores(itens: ItemHistorico[]): RankingFornecedor[]
   }
 
   const lista: RankingFornecedor[] = [];
-  for (const [cnpj, a] of acc) {
+  for (const [raiz, a] of acc) {
+    const principal = [...a.cnpjs.entries()].sort((x, y) => y[1] - x[1])[0]?.[0] ?? raiz;
     lista.push({
-      cnpj,
+      cnpj: principal,
+      raiz,
+      unidades: a.cnpjs.size,
       fornecedor: a.fornecedor,
       gasto_total: Math.round(a.gasto),
       produtos: a.produtos.size,
@@ -1030,9 +1457,71 @@ export function rankingFornecedores(itens: ItemHistorico[]): RankingFornecedor[]
       indice_preco: a.nRazao > 0 ? Math.round((a.somaRazao / a.nRazao) * 100) : null,
     });
   }
-  // Quem tem mais dinheiro na mesa primeiro; sem sobrepreço, ordena por gasto.
-  lista.sort((x, y) => y.sobrepreco_anual - x.sobrepreco_anual || y.gasto_total - x.gasto_total);
+  // Quem tem mais dinheiro na mesa primeiro. Como a projeção anual só existe
+  // com repetição comprovada, o desempate seguinte é o ÍNDICE DE PREÇO (quanto
+  // acima do mais barato ele cobra) — que não depende de volume estimado — e só
+  // então o gasto.
+  lista.sort(
+    (x, y) =>
+      y.sobrepreco_anual - x.sobrepreco_anual ||
+      (y.indice_preco ?? 0) - (x.indice_preco ?? 0) ||
+      y.gasto_total - x.gasto_total
+  );
   return lista;
+}
+
+/** Um item em que UM fornecedor cobra mais que o mais barato (munição de negociação). */
+export interface ItemCaroFornecedor {
+  chave: string;
+  descricao: string;
+  unidade: string | null;
+  /** Preço deste fornecedor (centavos/unidade). */
+  seu_preco: number;
+  /** Menor preço entre os fornecedores comparáveis. */
+  menor_preco: number;
+  /** Quem tem o menor preço. */
+  menor_fornecedor: string;
+  /** Quanto acima do mais barato (%). */
+  diferenca_pct: number;
+  /** Sobrepreço projetado em 12 meses no volume DESTE fornecedor (centavos). 0 sem base. */
+  sobrepreco_anual: number;
+}
+
+export interface DetalheFornecedorCusto {
+  /** Itens em que ele cobra mais, do maior sobrepreço/diferença pro menor. */
+  itens: ItemCaroFornecedor[];
+  /** Soma do sobrepreço anual projetado. */
+  total_sobrepreco: number;
+}
+
+/**
+ * Onde um fornecedor (por RAIZ de CNPJ) cobra MAIS que o mais barato, item a
+ * item — é o que sustenta uma conversa de negociação ("neste filtro você cobra
+ * X, o mercado cobra Y"). Reusa `panoramaProdutos` (mesmas travas: unidade,
+ * artefato de escala, matriz/filial junta, item duvidoso de fora), então nunca
+ * discorda das lentes. Só entra o que dá pra comparar e onde ele não é o mais
+ * barato.
+ */
+export function itensCarosDoFornecedor(itens: ItemHistorico[], cnpjOuRaiz: string): DetalheFornecedorCusto {
+  const alvo = raizCnpj(cnpjOuRaiz);
+  const saida: ItemCaroFornecedor[] = [];
+  for (const l of panoramaProdutos(itens)) {
+    if (l.estado !== 'oportunidade' || l.suspeita_item_diferente) continue;
+    const seu = l.fornecedores.find((f) => f.raiz === alvo);
+    if (!seu || seu.preco <= l.mais_barato.preco) continue;
+    saida.push({
+      chave: l.chave,
+      descricao: l.descricao,
+      unidade: l.unidade,
+      seu_preco: Math.round(seu.preco),
+      menor_preco: Math.round(l.mais_barato.preco),
+      menor_fornecedor: l.mais_barato.fornecedor,
+      diferenca_pct: Math.round((seu.preco / l.mais_barato.preco - 1) * 100),
+      sobrepreco_anual: Math.round((seu.preco - l.mais_barato.preco) * seu.volume_anual),
+    });
+  }
+  saida.sort((a, b) => b.sobrepreco_anual - a.sobrepreco_anual || b.diferenca_pct - a.diferenca_pct);
+  return { itens: saida, total_sobrepreco: saida.reduce((s, i) => s + i.sobrepreco_anual, 0) };
 }
 
 /** Uma linha do comparador: o mesmo produto nos DOIS fornecedores escolhidos. */
@@ -1064,6 +1553,8 @@ export interface ComparacaoDupla {
   vitorias_b: number;
   /** True quando não existe NENHUM produto em comum (a tela precisa avisar). */
   sem_itens_em_comum: boolean;
+  /** True quando os dois CNPJs são a MESMA empresa (matriz × filial). */
+  mesma_empresa: boolean;
 }
 
 /**
@@ -1084,18 +1575,27 @@ export function compararDoisFornecedores(
     vitorias_a: 0,
     vitorias_b: 0,
     sem_itens_em_comum: true,
+    mesma_empresa: false,
   };
   if (!cnpjA || !cnpjB || cnpjA === cnpjB) return vazio;
 
-  const grupos = agruparPorProduto(itens.filter((i) => i.cnpj === cnpjA || i.cnpj === cnpjB));
+  // Comparar por EMPRESA (raiz do CNPJ): matriz × filial da mesma empresa não é
+  // comparação de fornecedor, é a mesma negociação.
+  const raizA = raizCnpj(cnpjA);
+  const raizB = raizCnpj(cnpjB);
+  if (raizA === raizB) return { ...vazio, mesma_empresa: true };
+
+  const grupos = agruparPorProduto(
+    itens.filter((i) => raizCnpj(i.cnpj) === raizA || raizCnpj(i.cnpj) === raizB)
+  );
   const linhas: LinhaComparacao[] = [];
 
   for (const [chave, grupo] of grupos) {
     // Mesma trava do resto: só compara dentro da MESMA unidade canônica.
     const unidade = nomeMaisComum(grupo.map((g) => g.unidade ?? '')) || null;
     const doGrupo = grupo.filter((g) => (g.unidade ?? '') === (unidade ?? ''));
-    const ladoA = doGrupo.filter((g) => g.cnpj === cnpjA);
-    const ladoB = doGrupo.filter((g) => g.cnpj === cnpjB);
+    const ladoA = doGrupo.filter((g) => raizCnpj(g.cnpj) === raizA);
+    const ladoB = doGrupo.filter((g) => raizCnpj(g.cnpj) === raizB);
     if (ladoA.length === 0 || ladoB.length === 0) continue;
 
     const precosA = filtrarArtefatosDeEscala(ladoA.map((i) => i.preco));
@@ -1135,6 +1635,7 @@ export function compararDoisFornecedores(
     vitorias_a: linhas.filter((l) => l.vencedor === 'a').length,
     vitorias_b: linhas.filter((l) => l.vencedor === 'b').length,
     sem_itens_em_comum: false,
+    mesma_empresa: false,
   };
 }
 
@@ -1330,6 +1831,8 @@ export interface CompraDoProduto {
   nota_id: string | null;
   cnpj: string | null;
   fornecedor: string | null;
+  /** UF do emitente (de onde veio o produto) — F4. Pode ser null. */
+  uf: string | null;
   descricao: string;
   unidade: string | null;
   quantidade: number;
@@ -1368,6 +1871,7 @@ export function comprasDoProduto(itens: ItemHistorico[], chave: string): CompraD
       nota_id: i.nota_id ?? null,
       cnpj: i.cnpj,
       fornecedor: i.fornecedor,
+      uf: i.uf ?? null,
       descricao: i.descricao,
       unidade: i.unidade,
       quantidade: i.quantidade,
@@ -1550,4 +2054,471 @@ export function classificarPeca(
     }
   }
   return melhor?.categoria ?? null;
+}
+
+/** Só as letras/números de um CNPJ (aceita o alfanumérico de 2026), maiúsculo. */
+function chaveCnpj(v: string | null | undefined): string {
+  return (v ?? '').replace(/[^0-9A-Za-z]/g, '').toUpperCase();
+}
+
+// ===========================================================================
+// SUGESTÃO DE JUNÇÃO de itens canônicos. O casamento automático é conservador
+// (ncm | nome_normalizado | unidade), então a MESMA peça fica separada quando os
+// fornecedores põem NCM diferente ou escrevem o nome de um jeito. Em produção
+// isso deixa 391 de 408 itens "sozinhos", sem comparação. Aqui o sistema APONTA
+// os prováveis pares pra uma pessoa confirmar (nunca junta sozinho — juntar
+// errado mistura preço de peça diferente, que é o pecado capital do módulo).
+// ===========================================================================
+
+/** Um item canônico do jeito que o motor de sugestão precisa. */
+export interface CanonicoParaJuntar {
+  id: string;
+  nome: string;
+  ncm: string | null;
+  unidade: string | null;
+  /** CNPJs distintos que fornecem este item (pra saber se juntar rende comparação). */
+  fornecedores: string[];
+  /** Nº de compras (pra ordenar por relevância). */
+  compras: number;
+}
+
+export type ConfiancaJuncao = 'alta' | 'media';
+
+export interface SugestaoJuncao {
+  confianca: ConfiancaJuncao;
+  /** Por que o sistema acha que é a mesma peça. */
+  motivo: string;
+  /** Nº de peça compartilhado, quando foi esse o critério. */
+  numero_peca: string | null;
+  /** Os canônicos que provavelmente são a mesma coisa. */
+  itens: CanonicoParaJuntar[];
+  /** Empresas (raízes de CNPJ) distintas que a junção passaria a comparar. */
+  empresas_apos: number;
+}
+
+/** Distância de edição (Levenshtein) — pra medir "nome quase igual". */
+function distanciaEdicao(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  let anterior = Array.from({ length: n + 1 }, (_, i) => i);
+  let atual = new Array<number>(n + 1);
+  for (let i = 1; i <= m; i++) {
+    atual[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const custo = a[i - 1] === b[j - 1] ? 0 : 1;
+      atual[j] = Math.min(atual[j - 1] + 1, anterior[j] + 1, anterior[j - 1] + custo);
+    }
+    [anterior, atual] = [atual, anterior];
+  }
+  return anterior[n];
+}
+
+/** Semelhança 0..1 entre dois nomes já normalizados (1 = idênticos). */
+function semelhanca(a: string, b: string): number {
+  if (!a && !b) return 1;
+  const maior = Math.max(a.length, b.length);
+  if (maior === 0) return 1;
+  return 1 - distanciaEdicao(a, b) / maior;
+}
+
+// Acima disso, dois nomes (mesma unidade) são "quase iguais" o bastante pra
+// sugerir junção de confiança MÉDIA.
+const SEMELHANCA_MIN = 0.86;
+
+/**
+ * Acha os prováveis pares de itens canônicos que são A MESMA PEÇA mas ficaram
+ * separados. Dois critérios, do mais forte pro mais fraco:
+ *  1. **Número de peça compartilhado** (6+ dígitos na descrição) — o mesmo código
+ *     OEM em fornecedores diferentes não tem como ser outra coisa: confiança ALTA.
+ *  2. **Nome quase igual** com a MESMA unidade — confiança MÉDIA (o NCM pode
+ *     divergir entre emissores; por isso o automático não juntou).
+ * Cada canônico entra em NO MÁXIMO uma sugestão (o critério forte ganha). Só
+ * sugere grupo cuja junção CRIA comparação (2+ empresas distintas no total) —
+ * juntar dois itens do mesmo fornecedor não ajuda a comparar preço.
+ */
+export function sugerirJuncoes(itens: CanonicoParaJuntar[]): SugestaoJuncao[] {
+  const usados = new Set<string>();
+  const sugestoes: SugestaoJuncao[] = [];
+
+  const empresasDe = (grupo: CanonicoParaJuntar[]): number =>
+    new Set(grupo.flatMap((c) => c.fornecedores.map((f) => raizCnpj(f)))).size;
+
+  // 1) Por número de peça (o sinal mais forte).
+  const porPeca = new Map<string, CanonicoParaJuntar[]>();
+  for (const it of itens) {
+    const peca = extrairNumeroPeca(it.nome);
+    if (!peca) continue;
+    const lista = porPeca.get(peca) ?? [];
+    lista.push(it);
+    porPeca.set(peca, lista);
+  }
+  for (const [peca, grupo] of porPeca) {
+    if (grupo.length < 2) continue;
+    if (empresasDe(grupo) < 2) continue;
+    for (const c of grupo) usados.add(c.id);
+    sugestoes.push({
+      confianca: 'alta',
+      motivo: `Mesmo número de peça (${peca}) em ${grupo.length} cadastros — quase certo que é a mesma peça.`,
+      numero_peca: peca,
+      itens: [...grupo].sort((a, b) => b.compras - a.compras),
+      empresas_apos: empresasDe(grupo),
+    });
+  }
+
+  // 2) Por nome quase igual (mesma unidade), entre os que sobraram.
+  const restantes = itens.filter((c) => !usados.has(c.id));
+  for (let i = 0; i < restantes.length; i++) {
+    const a = restantes[i];
+    if (usados.has(a.id)) continue;
+    const nomeA = normalizarNomeProduto(a.nome);
+    if (!nomeA) continue;
+    const grupo: CanonicoParaJuntar[] = [a];
+    for (let j = i + 1; j < restantes.length; j++) {
+      const b = restantes[j];
+      if (usados.has(b.id)) continue;
+      if ((a.unidade ?? '') !== (b.unidade ?? '')) continue;
+      if (semelhanca(nomeA, normalizarNomeProduto(b.nome)) < SEMELHANCA_MIN) continue;
+      grupo.push(b);
+    }
+    if (grupo.length < 2) continue;
+    if (empresasDe(grupo) < 2) continue;
+    for (const c of grupo) usados.add(c.id);
+    sugestoes.push({
+      confianca: 'media',
+      motivo: `Nomes quase iguais na mesma unidade (${a.unidade ?? '—'}) — confira se é a mesma peça.`,
+      numero_peca: null,
+      itens: [...grupo].sort((x, y) => y.compras - x.compras),
+      empresas_apos: empresasDe(grupo),
+    });
+  }
+
+  // Confiança alta primeiro; dentro, o que rende mais comparação.
+  const peso: Record<ConfiancaJuncao, number> = { alta: 0, media: 1 };
+  return sugestoes.sort(
+    (x, y) =>
+      peso[x.confianca] - peso[y.confianca] ||
+      y.empresas_apos - x.empresas_apos ||
+      y.itens.length - x.itens.length
+  );
+}
+
+/**
+ * A categoria de um item: a CONFIRMADA no canônico manda; senão cai na sugestão
+ * por palavra-chave (classificarPeca). É a MESMA regra que `carregarComprasDePeca`
+ * usa — extraída aqui pra não haver duas cópias. Categoria devolvida em minúsculas
+ * (como a tabela guarda a comparação).
+ */
+export function resolverCategoriaItem(
+  item: Pick<ItemHistorico, 'categoria_confirmada' | 'descricao'>,
+  regras: RegraCategoriaPeca[]
+): { categoria: string | null; confirmada: boolean } {
+  if (item.categoria_confirmada) {
+    return { categoria: item.categoria_confirmada.toLowerCase(), confirmada: true };
+  }
+  const sugerida = classificarPeca(item.descricao, regras);
+  return { categoria: sugerida ? sugerida.toLowerCase() : null, confirmada: false };
+}
+
+// ===========================================================================
+// GASTO POR CATEGORIA DE PEÇA ("onde meu dinheiro está indo"). Soma o valor das
+// LINHAS de item por categoria resolvida (confirmada > sugerida), no período, e
+// compara com o período anterior de mesmo tamanho. ⚠️ Cobre só o que é itemizado
+// (NF-e): serviço (NFS-e) não tem peça — a rota informa esse gasto por fora pra
+// a tela não fingir que isso é o gasto TOTAL.
+// ===========================================================================
+
+export interface GastoCategoria {
+  /** Categoria resolvida, ou o rótulo de "não classificado". */
+  categoria: string;
+  /** Gasto no período (soma preço×quantidade das linhas), centavos. */
+  total: number;
+  /** Gasto no período anterior de mesmo tamanho. */
+  total_anterior: number;
+  /** Variação vs anterior (%); null sem base pra comparar. */
+  variacao_pct: number | null;
+  /** Linhas de item somadas. */
+  itens: number;
+  /** % do total itemizado do período. */
+  pct: number;
+  /** % das linhas com categoria CONFIRMADA (o resto é palpite) — mostra a confiança. */
+  confirmada_pct: number;
+}
+
+export interface GastoPorCategoria {
+  categorias: GastoCategoria[];
+  /** Total itemizado no período (só o que tem peça). */
+  total: number;
+  total_anterior: number;
+}
+
+/** Rótulo de item cuja categoria ninguém confirmou nem o sistema chuta. */
+export const CATEGORIA_NAO_CLASSIFICADA = 'não classificado';
+
+/**
+ * Gasto por categoria de peça no período (por data de EMISSÃO, que já vem em
+ * `item.data`). Divide em janela atual × anterior de mesmo tamanho pra a
+ * variação. Categoria via `resolverCategoriaItem` (confirmada > sugerida);
+ * quem não cai em nada vira "não classificado" (aparece, pra você ver quanto
+ * ainda falta categorizar — nunca some em silêncio).
+ */
+export function gastoPorCategoria(
+  itens: ItemHistorico[],
+  regras: RegraCategoriaPeca[],
+  opts: { agora: number; dias: number | null }
+): GastoPorCategoria {
+  const janela = opts.dias != null ? opts.dias * MS_DIA : null;
+  const inicioAtual = janela != null ? opts.agora - janela : -Infinity;
+  const inicioPrior = janela != null ? opts.agora - 2 * janela : -Infinity;
+
+  type Acc = { total: number; prior: number; itens: number; confirmados: number };
+  const porCat = new Map<string, Acc>();
+  const de = (cat: string): Acc => {
+    let a = porCat.get(cat);
+    if (!a) {
+      a = { total: 0, prior: 0, itens: 0, confirmados: 0 };
+      porCat.set(cat, a);
+    }
+    return a;
+  };
+
+  let total = 0;
+  let total_anterior = 0;
+  for (const it of itens) {
+    if (it.status === 'recusada') continue;
+    if (!(it.preco > 0)) continue;
+    const t = tempo(it.data);
+    if (t == null) continue;
+    const noAtual = t >= inicioAtual && t <= opts.agora;
+    const noPrior = janela != null && t >= inicioPrior && t < inicioAtual;
+    if (!noAtual && !noPrior) continue;
+
+    const valor = it.preco * (it.quantidade > 0 ? it.quantidade : 0);
+    if (!(valor > 0)) continue;
+    const { categoria, confirmada } = resolverCategoriaItem(it, regras);
+    const chave = categoria ?? CATEGORIA_NAO_CLASSIFICADA;
+    const a = de(chave);
+    if (noAtual) {
+      a.total += valor;
+      a.itens += 1;
+      if (confirmada) a.confirmados += 1;
+      total += valor;
+    } else {
+      a.prior += valor;
+      total_anterior += valor;
+    }
+  }
+
+  const categorias: GastoCategoria[] = [...porCat.entries()]
+    .filter(([, a]) => a.total > 0)
+    .map(([categoria, a]) => ({
+      categoria,
+      total: Math.round(a.total),
+      total_anterior: Math.round(a.prior),
+      variacao_pct: a.prior > 0 ? Math.round((a.total / a.prior - 1) * 100) : null,
+      itens: a.itens,
+      pct: total > 0 ? Math.round((a.total / total) * 100) : 0,
+      confirmada_pct: a.itens > 0 ? Math.round((a.confirmados / a.itens) * 100) : 0,
+    }))
+    .sort((x, y) => y.total - x.total);
+
+  return { categorias, total: Math.round(total), total_anterior: Math.round(total_anterior) };
+}
+
+/** Filtros que a área Custo aceita (F2). Campo vazio/ausente = não filtra. */
+export interface FiltrosCusto {
+  /** CNPJ do fornecedor (com ou sem pontuação). */
+  cnpj?: string | null;
+  /** Nome da categoria de peça (case-insensitive). */
+  categoria?: string | null;
+  /** Modelo do veículo (será normalizado com normalizarModelo). */
+  modelo?: string | null;
+  /** Placa canônica do veículo. */
+  placa?: string | null;
+  /** Janela em dias a partir de `agora` (só itens mais novos que isso). */
+  dias?: number | null;
+  /** Incluir nota 'recusada'? Default false (fica de fora da comparação). */
+  incluirRecusada?: boolean;
+}
+
+/**
+ * Filtra o histórico de itens EM MEMÓRIA (nunca por SQL linha a linha — sem risco
+ * do limite de 100 parâmetros do D1). `agora` entra por fora pra a função ser
+ * pura e testável. Recusada fica de fora por padrão.
+ */
+export function aplicarFiltros(
+  itens: ItemHistorico[],
+  filtros: FiltrosCusto,
+  regras: RegraCategoriaPeca[],
+  agora: number
+): ItemHistorico[] {
+  const cnpj = filtros.cnpj ? chaveCnpj(filtros.cnpj) : null;
+  const categoria = filtros.categoria ? filtros.categoria.toLowerCase() : null;
+  const modelo = filtros.modelo ? normalizarModelo(filtros.modelo) : null;
+  const placa = filtros.placa ? filtros.placa.trim().toUpperCase() : null;
+  const limiteMs = filtros.dias && filtros.dias > 0 ? filtros.dias * 24 * 60 * 60 * 1000 : null;
+
+  return itens.filter((it) => {
+    if (!filtros.incluirRecusada && it.status === 'recusada') return false;
+    if (cnpj && chaveCnpj(it.cnpj) !== cnpj) return false;
+    if (placa && (it.placa ?? '').trim().toUpperCase() !== placa) return false;
+    if (modelo && (it.modelo ?? '') !== modelo) return false;
+    if (categoria && resolverCategoriaItem(it, regras).categoria !== categoria) return false;
+    if (limiteMs != null) {
+      const t = Date.parse(it.data);
+      if (!Number.isNaN(t) && agora - t > limiteMs) return false;
+    }
+    return true;
+  });
+}
+
+/** O melhor (mais barato) fornecedor de UMA categoria + o ranking dela. */
+export interface MelhorPorCategoria {
+  categoria: string;
+  /** Linhas de item na categoria e fornecedores distintos. */
+  itens: number;
+  fornecedores: number;
+  /** Fornecedores com produto que dá pra comparar (2+ vendem o mesmo). */
+  comparaveis: number;
+  /** True se algum item caiu na categoria só por SUGESTÃO (não confirmado). */
+  sugerida: boolean;
+  /** O mais barato entre os comparáveis (menor índice de preço); null se não dá pra comparar. */
+  melhor: RankingFornecedor | null;
+  /** Ranking completo da categoria (pra expandir). */
+  ranking: RankingFornecedor[];
+}
+
+/**
+ * Para cada CATEGORIA de peça, quem entrega mais barato (F1). Agrupa os itens
+ * pela categoria RESOLVIDA (confirmada > sugerida) e, dentro de cada uma, reusa
+ * `rankingFornecedores` — que compara O MESMO produto entre CNPJs (nunca média
+ * de produtos diferentes, que mentiria). O "melhor" é o de menor índice de preço
+ * entre os que dá pra comparar. Ordena as categorias por maior sobrepreço total
+ * (onde há mais a economizar primeiro).
+ */
+export function melhorFornecedorPorCategoria(
+  itens: ItemHistorico[],
+  regras: RegraCategoriaPeca[]
+): MelhorPorCategoria[] {
+  const grupos = new Map<string, { itens: ItemHistorico[]; confirmados: number }>();
+  for (const it of itens) {
+    const { categoria, confirmada } = resolverCategoriaItem(it, regras);
+    if (!categoria) continue;
+    const g = grupos.get(categoria) ?? { itens: [], confirmados: 0 };
+    g.itens.push(it);
+    if (confirmada) g.confirmados++;
+    grupos.set(categoria, g);
+  }
+
+  const saida: MelhorPorCategoria[] = [];
+  for (const [categoria, g] of grupos) {
+    const ranking = rankingFornecedores(g.itens);
+    const comparaveis = ranking.filter((f) => f.produtos_comparados > 0);
+    const melhor =
+      comparaveis
+        .filter((f) => f.indice_preco != null)
+        .sort((a, b) => (a.indice_preco as number) - (b.indice_preco as number))[0] ?? null;
+    saida.push({
+      categoria,
+      itens: g.itens.length,
+      fornecedores: ranking.length,
+      comparaveis: comparaveis.length,
+      sugerida: g.confirmados < g.itens.length,
+      melhor,
+      ranking,
+    });
+  }
+
+  return saida.sort(
+    (a, b) =>
+      b.ranking.reduce((s, f) => s + f.sobrepreco_anual, 0) -
+      a.ranking.reduce((s, f) => s + f.sobrepreco_anual, 0)
+  );
+}
+
+/** Uma peça de um modelo comparada entre fornecedores (F5). */
+export interface PecaPorFornecedor {
+  chave: string;
+  descricao: string;
+  categoria: string | null;
+  /** A categoria costuma servir entre anos da mesma geração? */
+  compativel_entre_anos: boolean;
+  /** null = pool juntando anos (serve entre anos); número = comparação de UM ano. */
+  ano: number | null;
+  unidade: string | null;
+  /** Do mais barato pro mais caro. */
+  fornecedores: PrecoDeFornecedor[];
+  mais_barato: PrecoDeFornecedor;
+  economia_pct: number;
+  economia_anual: number;
+}
+
+/**
+ * Compara o PREÇO DA MESMA PEÇA entre fornecedores, DENTRO de um modelo de
+ * veículo (F5). O pulo do gato é o `compativel_entre_anos` (que até então era
+ * carregado e nunca usado):
+ *  - peça que SERVE ENTRE ANOS (filtro, bateria, óleo, correia…): junta todos os
+ *    anos do modelo num pool só e compara os fornecedores;
+ *  - peça ESPECÍFICA por ano/motor (motor, câmbio, injeção…): compara os
+ *    fornecedores DENTRO de cada ano — comparar motor 2020 com 2022 enganaria.
+ * Peça sem categoria confirmada cai no default conservador (por ano). Reusa
+ * `compararProdutosEntreFornecedores` (mesma unidade, sem artefato de escala,
+ * ≥2 fornecedores) — nada de média de coisa diferente.
+ */
+export function compararPecasPorFornecedorNoModelo(
+  itens: ItemHistorico[],
+  regras: RegraCategoriaPeca[],
+  opcoes: { modelo: string }
+): PecaPorFornecedor[] {
+  const alvo = normalizarModelo(opcoes.modelo);
+  if (!alvo) return [];
+  const doModelo = itens.filter((it) => (it.modelo ?? '') === alvo);
+
+  // Categoria por chave de produto (pra rotular a peça no resultado).
+  const catPorChave = new Map<string, string | null>();
+  const regraDe = (categoria: string | null) =>
+    categoria ? regras.find((r) => r.categoria.toLowerCase() === categoria) : undefined;
+
+  const compat: ItemHistorico[] = [];
+  const porAno = new Map<number | null, ItemHistorico[]>();
+  for (const it of doModelo) {
+    const chave = chaveProduto(it);
+    const { categoria } = resolverCategoriaItem(it, regras);
+    if (chave && !catPorChave.has(chave)) catPorChave.set(chave, categoria);
+    const compativel = regraDe(categoria)?.compativel_entre_anos ?? false;
+    if (compativel) {
+      compat.push(it);
+    } else {
+      const ano = it.ano ?? null;
+      const arr = porAno.get(ano) ?? [];
+      arr.push(it);
+      porAno.set(ano, arr);
+    }
+  }
+
+  const pecas: PecaPorFornecedor[] = [];
+  const empacotar = (op: OportunidadeEconomia, compativel: boolean, ano: number | null) => {
+    pecas.push({
+      chave: op.chave,
+      descricao: op.descricao,
+      categoria: catPorChave.get(op.chave) ?? null,
+      compativel_entre_anos: compativel,
+      ano,
+      unidade: op.unidade,
+      fornecedores: op.fornecedores,
+      mais_barato: op.mais_barato,
+      economia_pct: op.economia_pct,
+      economia_anual: op.economia_anual,
+    });
+  };
+
+  // Serve entre anos → pool único (ano null).
+  for (const op of compararProdutosEntreFornecedores(compat)) empacotar(op, true, null);
+  // Específica por ano → uma comparação por ano.
+  for (const [ano, its] of porAno) {
+    for (const op of compararProdutosEntreFornecedores(its)) empacotar(op, false, ano);
+  }
+
+  return pecas.sort((a, b) => b.economia_anual - a.economia_anual);
 }

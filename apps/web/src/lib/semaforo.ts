@@ -42,7 +42,7 @@ export const URGENCIA_LABEL: Record<Urgencia, string> = {
 
 /** Classes Tailwind do badge (mesma linguagem visual dos badges de status) */
 export const URGENCIA_COR: Record<Urgencia, string> = {
-  vencido: 'bg-red-900 text-red-50',
+  vencido: 'bg-red-900 text-white',
   critico: 'bg-red-100 text-red-700',
   alerta: 'bg-orange-100 text-orange-700',
   atencao: 'bg-yellow-100 text-yellow-800',

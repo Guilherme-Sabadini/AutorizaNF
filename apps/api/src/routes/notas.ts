@@ -32,7 +32,7 @@ import {
   type NotaVeiculo,
   type ItemVeiculo,
 } from '../lib/custo';
-import { SQL_ITENS_HISTORICO, derivarItens } from '../lib/custo-consulta';
+import { SQL_ITENS_HISTORICO, dataDaCompra, derivarItens } from '../lib/custo-consulta';
 import { calcularSla, type EntradaDecidida, type EntradaPendente } from '../lib/sla';
 import {
   gerarToken,
@@ -3518,11 +3518,14 @@ notasRouter.get('/custo-veiculos', async (c) => {
   const diasParam = c.req.query('dias');
   const dias = diasParam === 'tudo' ? null : Math.min(Math.max(Number(diasParam) || 90, 1), 3650);
 
-  // Nota DESCARTADA não conta no gasto do veículo (saiu da fila, não é despesa).
-  const filtroPlaca = `descartada = 0 AND ((placa IS NOT NULL AND placa != '') OR (placas IS NOT NULL AND placas != '' AND placas != '[]'))`;
-  const filtroPlacaN = `n.descartada = 0 AND ((n.placa IS NOT NULL AND n.placa != '') OR (n.placas IS NOT NULL AND n.placas != '' AND n.placas != '[]'))`;
+  // Nota DESCARTADA ou RECUSADA não conta no gasto do veículo (recusada não é
+  // despesa — mesma regra da fonte SQL_ITENS_HISTORICO, pra os totais baterem).
+  const filtroPlaca = `descartada = 0 AND status != 'recusada' AND ((placa IS NOT NULL AND placa != '') OR (placas IS NOT NULL AND placas != '' AND placas != '[]'))`;
+  const filtroPlacaN = `n.descartada = 0 AND n.status != 'recusada' AND ((n.placa IS NOT NULL AND n.placa != '') OR (n.placas IS NOT NULL AND n.placas != '' AND n.placas != '[]'))`;
   const [notasRes, itensRes] = await c.env.DB.batch<Record<string, unknown>>([
-    c.env.DB.prepare(`SELECT id, valor, criada_em, placa, placas FROM notas WHERE ${filtroPlaca}`),
+    c.env.DB.prepare(
+      `SELECT id, valor, criada_em, data_emissao, placa, placas FROM notas WHERE ${filtroPlaca}`
+    ),
     c.env.DB.prepare(
       `SELECT i.nota_id, i.descricao, i.descricao_base, i.valor_total
          FROM nota_itens i JOIN notas n ON n.id = i.nota_id
@@ -3534,12 +3537,15 @@ notasRouter.get('/custo-veiculos', async (c) => {
     id: string;
     valor: number | null;
     criada_em: string;
+    data_emissao: string | null;
     placa: string | null;
     placas: string | null;
   }>).map((n) => ({
     id: n.id,
     valor: n.valor ?? 0,
-    data: n.criada_em,
+    // Período do gasto pela EMISSÃO da nota (ver dataDaCompra) — com a data de
+    // cadastro, a comparação "período atual × anterior" media importação.
+    data: dataDaCompra(n.data_emissao, n.criada_em),
     placas: lerPlacas(n.placas, n.placa),
   }));
 

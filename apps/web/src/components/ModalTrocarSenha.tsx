@@ -37,8 +37,8 @@ export default function ModalTrocarSenha({ onFechar }: { onFechar: () => void })
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4">
       <form onSubmit={salvar} className="w-full max-w-sm animate-sheet-in card p-6 shadow-2xl">
-        <h2 className="text-lg font-semibold tracking-tight text-gray-900">Trocar minha senha</h2>
-        <p className="mt-1 text-sm text-gray-500">
+        <h2 className="text-lg font-semibold tracking-tight text-[var(--texto)]">Trocar minha senha</h2>
+        <p className="mt-1 text-sm text-[var(--texto-2)]">
           A nova senha precisa ter ao menos 8 caracteres. Ao trocar, suas outras sessões
           são encerradas.
         </p>
@@ -73,7 +73,7 @@ export default function ModalTrocarSenha({ onFechar }: { onFechar: () => void })
             type="button"
             onClick={onFechar}
             disabled={salvando}
-            className="flex-1 rounded-full px-4 py-2.5 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-100"
+            className="flex-1 rounded-full px-4 py-2.5 text-sm font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
           >
             Cancelar
           </button>

@@ -1,3 +1,27 @@
+import {
+  Alarm,
+  ArrowUUpLeft,
+  CheckCircle,
+  ClipboardText,
+  CurrencyDollar,
+  DownloadSimple,
+  FileText,
+  LinkSimple,
+  Microphone,
+  Package,
+  Paperclip,
+  PencilSimple,
+  Prohibit,
+  Receipt,
+  Robot,
+  Sparkle,
+  SpeakerHigh,
+  Trash,
+  Truck,
+  Warning,
+  WhatsappLogo,
+  X,
+} from '@phosphor-icons/react'
 import { useEffect, useRef, useState } from 'react'
 import SelectBonito from '../components/SelectBonito'
 import Colapsavel from '../components/Colapsavel'
@@ -131,7 +155,7 @@ function ResumoEditavel({ notaId, resumo }: { notaId: string; resumo: string | n
             type="button"
             onClick={() => setEditando(false)}
             disabled={editar.isPending}
-            className="rounded-full px-3 py-1.5 text-sm text-gray-500 hover:text-gray-700"
+            className="rounded-full px-3 py-1.5 text-sm text-[var(--texto-2)] hover:text-[var(--texto-medio)]"
           >
             Cancelar
           </button>
@@ -153,14 +177,14 @@ function ResumoEditavel({ notaId, resumo }: { notaId: string; resumo: string | n
   return (
     <div className="group mt-2 max-w-xl">
       {resumo ? (
-        <p className="text-sm text-gray-600">
-          ✨ {resumo}{' '}
+        <p className="text-sm text-[var(--texto-medio)]">
+          <Sparkle className="inline align-[-0.15em]" /> {resumo}{' '}
           <button
             type="button"
             onClick={abrir}
             className="text-xs font-medium text-blue-600 opacity-70 transition-opacity hover:opacity-100"
           >
-            ✏️ editar
+            <PencilSimple className="inline align-[-0.15em]" /> editar
           </button>
         </p>
       ) : (
@@ -228,8 +252,8 @@ function Campo({
 }) {
   return (
     <div>
-      <dt className="text-xs text-gray-500">{rotulo}</dt>
-      <dd className="mt-0.5 text-sm text-gray-800">{children}</dd>
+      <dt className="text-xs text-[var(--texto-2)]">{rotulo}</dt>
+      <dd className="mt-0.5 text-sm text-[var(--texto)]">{children}</dd>
     </div>
   )
 }
@@ -238,18 +262,18 @@ function SkeletonDetalhe() {
   return (
     <div className="space-y-6">
       <div className="card p-6">
-        <div className="h-6 w-56 animate-pulse rounded-lg bg-gray-100" />
-        <div className="mt-3 h-9 w-36 animate-pulse rounded-lg bg-gray-100" />
+        <div className="h-6 w-56 animate-pulse rounded-lg bg-[var(--fundo-sutil-2)]" />
+        <div className="mt-3 h-9 w-36 animate-pulse rounded-lg bg-[var(--fundo-sutil-2)]" />
       </div>
       {[0, 1].map((i) => (
         <div
           key={i}
           className="card p-6"
         >
-          <div className="h-4 w-32 animate-pulse rounded bg-gray-100" />
+          <div className="h-4 w-32 animate-pulse rounded bg-[var(--fundo-sutil-2)]" />
           <div className="mt-4 space-y-3">
-            <div className="h-4 w-full animate-pulse rounded bg-gray-100" />
-            <div className="h-4 w-2/3 animate-pulse rounded bg-gray-100" />
+            <div className="h-4 w-full animate-pulse rounded bg-[var(--fundo-sutil-2)]" />
+            <div className="h-4 w-2/3 animate-pulse rounded bg-[var(--fundo-sutil-2)]" />
           </div>
         </div>
       ))}
@@ -273,7 +297,7 @@ function EditorDadosNota({
   onSalvar: () => void
   onCancelar: () => void
 }) {
-  const rotulo = 'text-xs text-gray-500'
+  const rotulo = 'text-xs text-[var(--texto-2)]'
   return (
     <div className="mt-4 space-y-4">
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -387,11 +411,11 @@ function EditorDadosNota({
           type="button"
           onClick={onCancelar}
           disabled={salvando}
-          className="rounded-full px-4 py-2 text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100"
+          className="rounded-full px-4 py-2 text-sm font-medium text-[var(--texto-2)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
         >
           Cancelar
         </button>
-        <span className="text-xs text-gray-500">
+        <span className="text-xs text-[var(--texto-2)]">
           A chave de acesso não muda (é a identidade do documento).
         </span>
       </div>
@@ -455,9 +479,15 @@ function PlayerAudioRecusa({ notaId, chave }: { notaId: string; chave: string })
       type="button"
       onClick={carregar}
       disabled={carregando}
-      className="mt-1 inline-flex items-center gap-1.5 rounded-full border border-gray-200 bg-white px-3 py-1 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-100 disabled:opacity-50"
+      className="mt-1 inline-flex items-center gap-1.5 rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] px-3 py-1 text-xs font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil-2)] disabled:opacity-50"
     >
-      {carregando ? 'Carregando…' : '🔊 Ouvir gravação'}
+      {carregando ? (
+        'Carregando…'
+      ) : (
+        <>
+          <SpeakerHigh className="inline align-[-0.15em]" /> Ouvir gravação
+        </>
+      )}
     </button>
   )
 }
@@ -469,16 +499,18 @@ function DetalheEvento({ notaId, detalhes }: { notaId: string; detalhes: unknown
   const texto = d.motivo ?? d.ressalva
   if (!texto && !d.audioKey) return null
   return (
-    <div className="mt-2 max-w-md rounded-xl bg-gray-50 p-3">
+    <div className="mt-2 max-w-md rounded-xl bg-[var(--fundo-sutil)] p-3">
       {texto && (
-        <p className="text-xs text-gray-600">
-          <span className="text-gray-500">{d.ressalva ? 'Observação' : 'Motivo'}:</span>{' '}
+        <p className="text-xs text-[var(--texto-medio)]">
+          <span className="text-[var(--texto-2)]">{d.ressalva ? 'Observação' : 'Motivo'}:</span>{' '}
           “{texto}”
         </p>
       )}
       {d.audioKey && (
         <div className={texto ? 'mt-2' : ''}>
-          <p className="text-[11px] font-medium text-gray-500">🎤 Registrado por voz</p>
+          <p className="text-[11px] font-medium text-[var(--texto-2)]">
+            <Microphone className="inline align-[-0.15em]" /> Registrado por voz
+          </p>
           <PlayerAudioRecusa notaId={notaId} chave={d.audioKey} />
         </div>
       )}
@@ -922,15 +954,15 @@ export default function DetalheNota() {
   if (naoEncontrada) {
     return (
       <div className="mx-auto max-w-md animate-fade-in card p-10 text-center">
-        <h1 className="text-lg font-semibold text-gray-900">
+        <h1 className="text-lg font-semibold text-[var(--texto)]">
           Nota não encontrada
         </h1>
-        <p className="mt-2 text-sm text-gray-500">
+        <p className="mt-2 text-sm text-[var(--texto-2)]">
           Ela pode ter sido removida ou o link está incorreto.
         </p>
         <Link
           to="/"
-          className="mt-6 inline-block rounded-full bg-gray-900 px-5 py-2 text-sm font-medium text-white transition-colors hover:bg-gray-700"
+          className="mt-6 inline-block rounded-full bg-[var(--acao-forte)] px-5 py-2 text-sm font-medium text-white transition-colors hover:bg-[var(--acao-forte-hover)]"
         >
           Voltar para as notas
         </Link>
@@ -955,7 +987,7 @@ export default function DetalheNota() {
     <div className="animate-fade-in space-y-6">
       <Link
         to="/"
-        className="inline-flex items-center gap-1 text-sm text-gray-500 transition-colors hover:text-gray-800"
+        className="inline-flex items-center gap-1 text-sm text-[var(--texto-2)] transition-colors hover:text-[var(--texto)]"
       >
         ← Voltar para as notas
       </Link>
@@ -973,7 +1005,7 @@ export default function DetalheNota() {
                   </span>
                 )
               })()}
-              <span className="rounded-full bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-600">
+              <span className="rounded-full bg-[var(--fundo-sutil-2)] px-2.5 py-1 text-xs font-medium text-[var(--texto-medio)]">
                 {TIPO_LABEL[nota.tipo]}
               </span>
               {nota.ressalva && nota.status !== 'autorizada' && (
@@ -983,22 +1015,22 @@ export default function DetalheNota() {
               )}
               {/* Etapa 6.3: dados relevantes sempre visíveis no topo */}
               {nota.placa && (
-                <span className="rounded-full bg-gray-100 px-2.5 py-1 font-mono text-xs font-medium text-gray-700">
-                  🚚 {nota.placa}
+                <span className="rounded-full bg-[var(--fundo-sutil-2)] px-2.5 py-1 font-mono text-xs font-medium text-[var(--texto-medio)]">
+                  <Truck className="inline align-[-0.15em]" /> {nota.placa}
                 </span>
               )}
               {nota.estoque && (
                 <span className="rounded-full bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700">
-                  📦 pede códigos
+                  <Package className="inline align-[-0.15em]" /> pede códigos
                 </span>
               )}
               {nota.gestor_nome && (
-                <span className="rounded-full bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-600">
+                <span className="rounded-full bg-[var(--fundo-sutil-2)] px-2.5 py-1 text-xs font-medium text-[var(--texto-medio)]">
                   → {nota.gestor_nome}
                 </span>
               )}
             </div>
-            <h1 className="mt-3 text-xl font-semibold tracking-tight text-gray-900">
+            <h1 className="mt-3 text-xl font-semibold tracking-tight text-[var(--texto)]">
               {nota.fornecedor_id ? (
                 <Link
                   to={`/fornecedores/${nota.fornecedor_id}`}
@@ -1008,7 +1040,7 @@ export default function DetalheNota() {
                   {nota.emitente_nome}
                   <span
                     aria-hidden
-                    className="text-base font-normal text-gray-400 transition-colors group-hover:text-blue-600"
+                    className="text-base font-normal text-[var(--texto-3)] transition-colors group-hover:text-blue-600"
                   >
                     ›
                   </span>
@@ -1023,16 +1055,16 @@ export default function DetalheNota() {
             {/* Com retenção (NFS-e), o número grande continua sendo o LÍQUIDO —
                 é o que a empresa paga e o que corre na fila/guia. O bruto e a
                 retenção aparecem embaixo, só pro admin (o gestor nunca vê). */}
-            <p className="text-xs uppercase tracking-wide text-gray-500">
+            <p className="text-xs uppercase tracking-wide text-[var(--texto-2)]">
               {nota.valor_bruto != null ? 'Valor a pagar (líquido)' : 'Valor'}
             </p>
-            <p className="text-3xl font-semibold tracking-tight text-gray-900">
+            <p className="text-3xl font-semibold tracking-tight text-[var(--texto)]">
               {dinheiro(nota.valor)}
             </p>
             {nota.valor_bruto != null && nota.valor != null && (
-              <p className="mt-1 text-xs text-gray-500">
+              <p className="mt-1 text-xs text-[var(--texto-2)]">
                 Bruto {dinheiro(nota.valor_bruto)} · retenção{' '}
-                <span className="font-medium text-gray-700">
+                <span className="font-medium text-[var(--texto-medio)]">
                   {dinheiro(nota.valor_bruto - nota.valor)}
                 </span>
               </p>
@@ -1063,31 +1095,31 @@ export default function DetalheNota() {
         nota.status === 'enviada_gestor' ||
         nota.status === 'recusada') && (
         <div className="card p-6">
-          <h2 className="text-sm font-semibold text-gray-900">Autorização</h2>
+          <h2 className="text-sm font-semibold text-[var(--texto)]">Autorização</h2>
 
           {nota.link && (
             <p className="mt-2 text-sm">
               {nota.link.status === 'ativo' ? (
-                <span className="text-gray-600">
-                  🔗 Link ativo — o gestor pode responder até{' '}
-                  <span className="font-medium text-gray-800">
+                <span className="text-[var(--texto-medio)]">
+                  <LinkSimple className="inline align-[-0.15em]" /> Link ativo — o gestor pode responder até{' '}
+                  <span className="font-medium text-[var(--texto)]">
                     {dataBr(nota.link.expira_em)}
                   </span>
                   .
                 </span>
               ) : nota.link.status === 'expirado' ? (
                 <span className="font-medium text-red-600">
-                  ⏰ O link expirou sem resposta — reenvie ao gestor.
+                  <Alarm className="inline align-[-0.15em]" /> O link expirou sem resposta — reenvie ao gestor.
                 </span>
               ) : (
-                <span className="text-gray-500">
+                <span className="text-[var(--texto-2)]">
                   O link anterior não vale mais — gere um novo se precisar.
                 </span>
               )}
             </p>
           )}
           {!nota.link && (
-            <p className="mt-2 text-sm text-gray-500">
+            <p className="mt-2 text-sm text-[var(--texto-2)]">
               A nota ainda não foi enviada ao gestor. Gere o link e envie pelo
               WhatsApp.
             </p>
@@ -1100,13 +1132,16 @@ export default function DetalheNota() {
               disabled={enviarWa.isPending}
               className="btn-success px-5"
             >
-              {enviarWa.isPending
-                ? 'Gerando link…'
-                : nota.link
-                  ? '📲 Reenviar por WhatsApp'
-                  : '📲 Enviar por WhatsApp'}
+              {enviarWa.isPending ? (
+                'Gerando link…'
+              ) : (
+                <>
+                  <WhatsappLogo className="inline align-[-0.15em]" />{' '}
+                  {nota.link ? 'Reenviar por WhatsApp' : 'Enviar por WhatsApp'}
+                </>
+              )}
             </button>
-            <span className="text-xs text-gray-500">
+            <span className="text-xs text-[var(--texto-2)]">
               Abre o WhatsApp de {nota.gestor_nome ?? 'gestor'} com a mensagem
               pronta.
             </span>
@@ -1114,7 +1149,7 @@ export default function DetalheNota() {
 
           {/* Adicionar ao link permanente do aprovador — sem gerar WhatsApp */}
           {(nota.status === 'recebida' || nota.status === 'enviada_gestor') && (
-            <div className="mt-4 border-t border-gray-100 pt-4">
+            <div className="mt-4 border-t border-[var(--separador)] pt-4">
               <div className="flex flex-wrap items-center gap-3">
                 <button
                   type="button"
@@ -1122,9 +1157,15 @@ export default function DetalheNota() {
                   disabled={adicionarLink.isPending}
                   className="rounded-full border border-blue-200 bg-blue-50 px-5 py-2.5 text-sm font-semibold text-blue-700 transition-colors hover:bg-blue-100 disabled:opacity-60"
                 >
-                  {adicionarLink.isPending ? 'Adicionando…' : '🔗 Adicionar ao link'}
+                  {adicionarLink.isPending ? (
+                    'Adicionando…'
+                  ) : (
+                    <>
+                      <LinkSimple className="inline align-[-0.15em]" /> Adicionar ao link
+                    </>
+                  )}
                 </button>
-                <span className="text-xs text-gray-500">
+                <span className="text-xs text-[var(--texto-2)]">
                   Coloca a nota na página fixa do aprovador, sem enviar mensagem.
                 </span>
               </div>
@@ -1139,20 +1180,18 @@ export default function DetalheNota() {
 
               {escolhendoAprovador && (
                 <div className="mt-2 flex flex-wrap items-center gap-2">
-                  <select
-                    value={aprovadorAlvo}
-                    onChange={(e) => setAprovadorAlvo(e.target.value)}
-                    className="campo max-w-xs"
-                  >
-                    <option value="">Escolha o aprovador…</option>
-                    {(gestores ?? [])
-                      .filter((g) => g.tipo === 'avulso' && g.ativo)
-                      .map((g) => (
-                        <option key={g.id} value={g.id}>
-                          {g.nome}
-                        </option>
-                      ))}
-                  </select>
+                  <SelectBonito
+                    rotulo="Escolher aprovador"
+                    valor={aprovadorAlvo}
+                    aoMudar={setAprovadorAlvo}
+                    classeGatilho="max-w-xs"
+                    opcoes={[
+                      { valor: '', label: 'Escolha o aprovador…' },
+                      ...(gestores ?? [])
+                        .filter((g) => g.tipo === 'avulso' && g.ativo)
+                        .map((g) => ({ valor: g.id, label: g.nome })),
+                    ]}
+                  />
                   <button
                     type="button"
                     disabled={!aprovadorAlvo || adicionarLink.isPending}
@@ -1176,7 +1215,7 @@ export default function DetalheNota() {
                   {linkFeedback.texto}
                   {linkFeedback.link && (
                     <div className="mt-2 flex flex-wrap items-center gap-2">
-                      <code className="min-w-0 flex-1 break-all text-xs text-gray-700">
+                      <code className="min-w-0 flex-1 break-all text-xs text-[var(--texto-medio)]">
                         {linkFeedback.link}
                       </code>
                       <button
@@ -1184,7 +1223,7 @@ export default function DetalheNota() {
                         onClick={() => {
                           if (linkFeedback.link) void navigator.clipboard?.writeText(linkFeedback.link)
                         }}
-                        className="shrink-0 rounded-full border border-gray-200 bg-white px-3 py-1 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-100"
+                        className="shrink-0 rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] px-3 py-1 text-xs font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
                       >
                         Copiar link
                       </button>
@@ -1196,18 +1235,18 @@ export default function DetalheNota() {
           )}
 
           {magicUrl && (
-            <div className="mt-4 rounded-2xl bg-gray-50 p-4">
-              <p className="text-xs text-gray-500">
+            <div className="mt-4 rounded-2xl bg-[var(--fundo-sutil)] p-4">
+              <p className="text-xs text-[var(--texto-2)]">
                 Link gerado (uso único, válido por 7 dias):
               </p>
               <div className="mt-2 flex flex-wrap items-center gap-3">
-                <code className="min-w-0 flex-1 break-all text-xs text-gray-700">
+                <code className="min-w-0 flex-1 break-all text-xs text-[var(--texto-medio)]">
                   {magicUrl}
                 </code>
                 <button
                   type="button"
                   onClick={copiarLink}
-                  className="shrink-0 rounded-full border border-gray-200 bg-white px-4 py-1.5 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-100"
+                  className="shrink-0 rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] px-4 py-1.5 text-xs font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
                 >
                   {linkCopiado ? 'Copiado ✓' : 'Copiar link'}
                 </button>
@@ -1216,10 +1255,10 @@ export default function DetalheNota() {
           )}
 
           {/* Fase 3: o admin autoriza ele mesmo, quando já tem ciência do serviço */}
-          <div className="mt-4 border-t border-gray-100 pt-4">
+          <div className="mt-4 border-t border-[var(--separador)] pt-4">
             {autorizandoAdmin ? (
               <div className="space-y-3">
-                <p className="text-sm text-gray-600">
+                <p className="text-sm text-[var(--texto-medio)]">
                   Você vai autorizar esta nota diretamente, sem passar pelo gestor.
                   Fica registrado como autorização feita por você.
                 </p>
@@ -1246,7 +1285,7 @@ export default function DetalheNota() {
                       setObsAdmin('')
                     }}
                     disabled={autorizarAdmin.isPending}
-                    className="rounded-full px-4 py-2 text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100"
+                    className="rounded-full px-4 py-2 text-sm font-medium text-[var(--texto-2)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
                   >
                     Cancelar
                   </button>
@@ -1258,7 +1297,7 @@ export default function DetalheNota() {
                 onClick={() => setAutorizandoAdmin(true)}
                 className="text-sm font-medium text-blue-600 transition-colors hover:underline"
               >
-                ✅ Autorizar direto (já estou ciente)
+                <CheckCircle className="inline align-[-0.15em]" /> Autorizar direto (já estou ciente)
               </button>
             )}
           </div>
@@ -1268,10 +1307,10 @@ export default function DetalheNota() {
       {/* Financeiro (Etapa 3): repasse e desfazer */}
       {(nota.status === 'autorizada' || nota.status === 'enviada_financeiro') && (
         <div className="card p-6">
-          <h2 className="text-sm font-semibold text-gray-900">Financeiro</h2>
+          <h2 className="text-sm font-semibold text-[var(--texto)]">Financeiro</h2>
 
           {nota.status === 'autorizada' ? (
-            <p className="mt-2 text-sm text-gray-500">
+            <p className="mt-2 text-sm text-[var(--texto-2)]">
               Nota autorizada — aparece em{' '}
               <Link to="/autorizados" className="font-medium text-blue-600 hover:underline">
                 Autorizados
@@ -1281,7 +1320,7 @@ export default function DetalheNota() {
                 : ' (sem vencimento de boleto informado).'}
             </p>
           ) : (
-            <p className="mt-2 text-sm text-gray-500">
+            <p className="mt-2 text-sm text-[var(--texto-2)]">
               Já repassada ao financeiro. Se foi engano, dá pra desfazer — a
               nota volta pra fila a pagar.
             </p>
@@ -1295,7 +1334,7 @@ export default function DetalheNota() {
                     type="button"
                     onClick={() => acaoFinanceiro('enviar')}
                     disabled={processandoFinanceiro}
-                    className="rounded-full bg-purple-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-purple-700 disabled:cursor-not-allowed disabled:bg-gray-300"
+                    className="rounded-full bg-purple-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-purple-700 disabled:cursor-not-allowed disabled:bg-[var(--desabilitado)]"
                   >
                     {processandoFinanceiro ? 'Enviando…' : 'Confirmar envio'}
                   </button>
@@ -1303,7 +1342,7 @@ export default function DetalheNota() {
                     type="button"
                     onClick={() => setConfirmandoFinanceiro(false)}
                     disabled={processandoFinanceiro}
-                    className="rounded-full px-4 py-2 text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100"
+                    className="rounded-full px-4 py-2 text-sm font-medium text-[var(--texto-2)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
                   >
                     Cancelar
                   </button>
@@ -1314,7 +1353,7 @@ export default function DetalheNota() {
                   onClick={() => setConfirmandoFinanceiro(true)}
                   className="rounded-full bg-purple-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-purple-700"
                 >
-                  💸 Marcar como enviada ao financeiro
+                  <CurrencyDollar className="inline align-[-0.15em]" /> Marcar como enviada ao financeiro
                 </button>
               )
             ) : (
@@ -1322,7 +1361,7 @@ export default function DetalheNota() {
                 type="button"
                 onClick={() => acaoFinanceiro('desfazer')}
                 disabled={processandoFinanceiro}
-                className="rounded-full border border-gray-200 bg-white px-5 py-2.5 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50"
+                className="rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] px-5 py-2.5 text-sm font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil-2)] disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {processandoFinanceiro ? 'Desfazendo…' : 'Desfazer envio ao financeiro'}
               </button>
@@ -1331,10 +1370,10 @@ export default function DetalheNota() {
 
           {/* Fase 3: reabrir/estornar uma nota autorizada por engano */}
           {nota.status === 'autorizada' && (
-            <div className="mt-4 border-t border-gray-100 pt-4">
+            <div className="mt-4 border-t border-[var(--separador)] pt-4">
               {confirmandoReabrir ? (
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-sm text-gray-600">
+                  <span className="text-sm text-[var(--texto-medio)]">
                     Reabrir desfaz a autorização e volta a nota para “recebida”, pra você
                     corrigir ou reenviar. Confirma?
                   </span>
@@ -1342,7 +1381,7 @@ export default function DetalheNota() {
                     type="button"
                     onClick={confirmarReabrir}
                     disabled={reabrir.isPending}
-                    className="rounded-full bg-amber-600 px-5 py-2 text-sm font-semibold text-white transition-colors hover:bg-amber-700 disabled:cursor-not-allowed disabled:bg-gray-300"
+                    className="rounded-full bg-amber-600 px-5 py-2 text-sm font-semibold text-white transition-colors hover:bg-amber-700 disabled:cursor-not-allowed disabled:bg-[var(--desabilitado)]"
                   >
                     {reabrir.isPending ? 'Reabrindo…' : 'Sim, reabrir'}
                   </button>
@@ -1350,7 +1389,7 @@ export default function DetalheNota() {
                     type="button"
                     onClick={() => setConfirmandoReabrir(false)}
                     disabled={reabrir.isPending}
-                    className="rounded-full px-4 py-2 text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100"
+                    className="rounded-full px-4 py-2 text-sm font-medium text-[var(--texto-2)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
                   >
                     Cancelar
                   </button>
@@ -1361,7 +1400,7 @@ export default function DetalheNota() {
                   onClick={() => setConfirmandoReabrir(true)}
                   className="text-sm font-medium text-amber-700 transition-colors hover:underline"
                 >
-                  ↩️ Reabrir / estornar (autorizada por engano)
+                  <ArrowUUpLeft className="inline align-[-0.15em]" /> Reabrir / estornar (autorizada por engano)
                 </button>
               )}
             </div>
@@ -1372,18 +1411,18 @@ export default function DetalheNota() {
       {/* Guias de pagamento (Etapa 2) — geradas na tela Notas */}
       {nota.guias.length > 0 && (
         <div className="card p-6">
-          <h2 className="text-sm font-semibold text-gray-900">Guia de pagamento</h2>
+          <h2 className="text-sm font-semibold text-[var(--texto)]">Guia de pagamento</h2>
           <div className="mt-3 space-y-2">
             {nota.guias.map((g) => (
               <div
                 key={g.id}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-gray-50 px-4 py-3"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[var(--fundo-sutil)] px-4 py-3"
               >
                 <div className="min-w-0">
-                  <p className="text-sm font-medium text-gray-900">
+                  <p className="text-sm font-medium text-[var(--texto)]">
                     {g.numero}
                     {g.status === 'substituida' && (
-                      <span className="ml-2 rounded-full bg-gray-200 px-2 py-0.5 text-[11px] font-medium text-gray-600">
+                      <span className="ml-2 rounded-full bg-[var(--fundo-sutil-3)] px-2 py-0.5 text-[11px] font-medium text-[var(--texto-medio)]">
                         substituída
                       </span>
                     )}
@@ -1393,7 +1432,7 @@ export default function DetalheNota() {
                       </span>
                     )}
                   </p>
-                  <p className="text-xs text-gray-500">
+                  <p className="text-xs text-[var(--texto-2)]">
                     vence em {dataBr(g.vencimento)} · total {dinheiro(g.valor_total)} · gerada em{' '}
                     {dataHoraBr(g.criado_em)}
                   </p>
@@ -1405,9 +1444,9 @@ export default function DetalheNota() {
                       (e: Error) => toast.error(e.message),
                     )
                   }
-                  className="shrink-0 rounded-full border border-gray-200 bg-white px-4 py-2 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-100"
+                  className="shrink-0 rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] px-4 py-2 text-xs font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
                 >
-                  ⬇️ Baixar PDF
+                  <DownloadSimple className="inline align-[-0.15em]" /> Baixar PDF
                 </button>
               </div>
             ))}
@@ -1418,27 +1457,29 @@ export default function DetalheNota() {
       {/* Códigos de estoque preenchidos pelo gestor na aprovação (Etapa 5) */}
       {nota.codigos_itens && (
         <div className="card p-6">
-          <h2 className="text-sm font-semibold text-gray-900">📦 Códigos de estoque</h2>
-          <p className="mt-1 text-xs text-gray-500">
+          <h2 className="text-sm font-semibold text-[var(--texto)]">
+            <Package className="inline align-[-0.15em]" /> Códigos de estoque
+          </h2>
+          <p className="mt-1 text-xs text-[var(--texto-2)]">
             Preenchidos por <strong>{nota.codigos_itens.por}</strong> em{' '}
             {dataHoraBr(nota.codigos_itens.em)}, na aprovação. O PDF da nota sai com uma
             página extra com esta tabela.
           </p>
-          <div className="mt-3 divide-y divide-gray-100 rounded-2xl border border-gray-100">
+          <div className="mt-3 divide-y divide-[var(--separador)] rounded-2xl border border-[var(--separador)]">
             {nota.codigos_itens.lista && nota.codigos_itens.lista.length > 0 ? (
               nota.codigos_itens.lista.map((codigo, i) => (
                 <div key={i} className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm">
-                  <span className="text-gray-700">Código {i + 1}</span>
-                  <span className="shrink-0 font-mono font-semibold text-gray-900">{codigo}</span>
+                  <span className="text-[var(--texto-medio)]">Código {i + 1}</span>
+                  <span className="shrink-0 font-mono font-semibold text-[var(--texto)]">{codigo}</span>
                 </div>
               ))
             ) : nota.codigos_itens.itens && nota.itens.length > 0 ? (
               nota.itens.map((item, i) => (
                 <div key={i} className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm">
-                  <span className="min-w-0 truncate text-gray-700">{item.descricao}</span>
+                  <span className="min-w-0 truncate text-[var(--texto-medio)]">{item.descricao}</span>
                   <span
                     className={`shrink-0 font-mono font-semibold ${
-                      nota.codigos_itens?.itens?.[i] ? 'text-gray-900' : 'text-gray-300'
+                      nota.codigos_itens?.itens?.[i] ? 'text-[var(--texto)]' : 'text-[var(--texto-3)]'
                     }`}
                   >
                     {nota.codigos_itens?.itens?.[i] ?? '—'}
@@ -1447,8 +1488,8 @@ export default function DetalheNota() {
               ))
             ) : (
               <div className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm">
-                <span className="text-gray-700">Código da nota</span>
-                <span className="shrink-0 font-mono font-semibold text-gray-900">
+                <span className="text-[var(--texto-medio)]">Código da nota</span>
+                <span className="shrink-0 font-mono font-semibold text-[var(--texto)]">
                   {nota.codigos_itens.geral ?? '—'}
                 </span>
               </div>
@@ -1460,7 +1501,7 @@ export default function DetalheNota() {
       {/* Dados da nota */}
       <div className="card p-6">
         <div className="flex items-center justify-between gap-3">
-          <h2 className="text-sm font-semibold text-gray-900">Dados da nota</h2>
+          <h2 className="text-sm font-semibold text-[var(--texto)]">Dados da nota</h2>
           <div className="flex items-center gap-2">
             {/* Flag de estoque por nota (Etapa 5): pede os códigos na aprovação */}
             {podeEditar && !editando && (
@@ -1484,7 +1525,7 @@ export default function DetalheNota() {
                 className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors disabled:opacity-50 ${
                   nota.estoque
                     ? 'border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100'
-                    : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-100'
+                    : 'border-[var(--separador)] bg-[var(--fundo-elevado)] text-[var(--texto-medio)] hover:bg-[var(--fundo-sutil-2)]'
                 }`}
               >
                 📦 {nota.estoque ? 'Pede códigos ✓' : 'Pedir códigos'}
@@ -1492,16 +1533,16 @@ export default function DetalheNota() {
             )}
             {!podeEditar && nota.estoque && (
               <span className="rounded-full bg-blue-50 px-3 py-1 text-xs font-medium text-blue-700">
-                📦 pede códigos de estoque
+                <Package className="inline align-[-0.15em]" /> pede códigos de estoque
               </span>
             )}
             {podeEditar && !editando && (
               <button
                 type="button"
                 onClick={abrirEdicao}
-                className="rounded-full border border-gray-200 bg-white px-3 py-1 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-100"
+                className="rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] px-3 py-1 text-xs font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
               >
-                ✏️ Editar
+                <PencilSimple className="inline align-[-0.15em]" /> Editar
               </button>
             )}
           </div>
@@ -1529,31 +1570,31 @@ export default function DetalheNota() {
           </Campo>
           <Campo rotulo="Gestor responsável">{nota.gestor_nome ?? '—'}</Campo>
           <div className="col-span-2 sm:col-span-3">
-            <dt className="text-xs text-gray-500">
+            <dt className="text-xs text-[var(--texto-2)]">
               {nota.placas.length > 1 ? 'Placas do veículo' : 'Placa do veículo'}
             </dt>
-            <dd className="mt-0.5 text-sm text-gray-800">
+            <dd className="mt-0.5 text-sm text-[var(--texto)]">
               {editandoPlaca ? (
                 <div className="space-y-2">
                   <div className="flex flex-wrap items-center gap-2">
                     {placasEdit.map((p) => (
                       <span
                         key={p}
-                        className="inline-flex items-center gap-1.5 rounded-full bg-gray-100 py-1 pl-3 pr-1.5 font-mono text-sm text-gray-800"
+                        className="inline-flex items-center gap-1.5 rounded-full bg-[var(--fundo-sutil-2)] py-1 pl-3 pr-1.5 font-mono text-sm text-[var(--texto)]"
                       >
                         {p}
                         <button
                           type="button"
                           onClick={() => setPlacasEdit((lista) => lista.filter((x) => x !== p))}
                           title={`Remover ${p}`}
-                          className="flex h-5 w-5 items-center justify-center rounded-full text-gray-500 transition-colors hover:bg-red-100 hover:text-red-600"
+                          className="flex h-5 w-5 items-center justify-center rounded-full text-[var(--texto-2)] transition-colors hover:bg-red-100 hover:text-red-600"
                         >
-                          ✕
+                          <X className="inline align-[-0.15em]" /> 
                         </button>
                       </span>
                     ))}
                     {placasEdit.length === 0 && (
-                      <span className="text-xs text-gray-500">Nenhuma placa.</span>
+                      <span className="text-xs text-[var(--texto-2)]">Nenhuma placa.</span>
                     )}
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -1574,7 +1615,7 @@ export default function DetalheNota() {
                     <button
                       type="button"
                       onClick={adicionarPlacaEdit}
-                      className="rounded-full border border-gray-200 bg-white px-3 py-1 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-100"
+                      className="rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] px-3 py-1 text-xs font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
                     >
                       Adicionar
                     </button>
@@ -1582,7 +1623,7 @@ export default function DetalheNota() {
                       type="button"
                       onClick={salvarPlaca}
                       disabled={salvarPlacas.isPending}
-                      className="rounded-full bg-gray-900 px-3 py-1 text-xs font-medium text-white transition-colors hover:bg-gray-700 disabled:opacity-50"
+                      className="rounded-full bg-[var(--acao-forte)] px-3 py-1 text-xs font-medium text-white transition-colors hover:bg-[var(--acao-forte-hover)] disabled:opacity-50"
                     >
                       {salvarPlacas.isPending ? 'Salvando…' : 'Salvar'}
                     </button>
@@ -1590,7 +1631,7 @@ export default function DetalheNota() {
                       type="button"
                       onClick={() => setEditandoPlaca(false)}
                       disabled={salvarPlacas.isPending}
-                      className="text-xs text-gray-500 hover:underline"
+                      className="text-xs text-[var(--texto-2)] hover:underline"
                     >
                       Cancelar
                     </button>
@@ -1606,10 +1647,10 @@ export default function DetalheNota() {
                     ))
                   ) : nota.placa_ausente ? (
                     <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium text-amber-800">
-                      ⚠ sem placa
+                      <Warning className="inline align-[-0.15em]" /> sem placa
                     </span>
                   ) : nota.fornecedor_placa_dispensada ? (
-                    <span className="rounded-full bg-gray-100 px-2.5 py-0.5 text-xs font-medium text-gray-500">
+                    <span className="rounded-full bg-[var(--fundo-sutil-2)] px-2.5 py-0.5 text-xs font-medium text-[var(--texto-2)]">
                       placa não obrigatória
                     </span>
                   ) : (
@@ -1626,7 +1667,7 @@ export default function DetalheNota() {
                       className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800"
                       title="Essa placa não está no cadastro de veículos. Pode ser digitação errada na nota, ou um caminhão novo ainda fora da frota — confira."
                     >
-                      ⚠ fora da frota
+                      <Warning className="inline align-[-0.15em]" /> fora da frota
                     </span>
                   )}
                   <button
@@ -1641,8 +1682,8 @@ export default function DetalheNota() {
             </dd>
           </div>
           <div className="col-span-2 sm:col-span-3">
-            <dt className="text-xs text-gray-500">Chave de acesso</dt>
-            <dd className="mt-0.5 break-all font-mono text-sm text-gray-800">
+            <dt className="text-xs text-[var(--texto-2)]">Chave de acesso</dt>
+            <dd className="mt-0.5 break-all font-mono text-sm text-[var(--texto)]">
               {nota.chave_acesso ?? '—'}
             </dd>
           </div>
@@ -1661,9 +1702,10 @@ export default function DetalheNota() {
             <button
               type="button"
               onClick={() => abrirArquivo(caminhoDanfe(nota.id))}
-              className="rounded-full bg-gray-900 px-5 py-2 text-sm font-medium text-white transition-colors hover:bg-gray-700"
+              className="rounded-full bg-[var(--acao-forte)] px-5 py-2 text-sm font-medium text-white transition-colors hover:bg-[var(--acao-forte-hover)]"
             >
-              {nota.tipo === 'nfse' ? '📄 Ver DANFSe' : '📄 Ver DANFE'}
+              <FileText className="inline align-[-0.15em]" />{' '}
+              {nota.tipo === 'nfse' ? 'Ver DANFSe' : 'Ver DANFE'}
             </button>
           )}
           <button
@@ -1671,8 +1713,8 @@ export default function DetalheNota() {
             onClick={() => abrirArquivo(caminhoArquivo(nota.id))}
             className={`rounded-full px-5 py-2 text-sm font-medium transition-colors ${
               nota.danfe_r2_key
-                ? 'border border-gray-200 bg-white text-gray-700 hover:bg-gray-50'
-                : 'bg-gray-900 text-white hover:bg-gray-700'
+                ? 'border border-[var(--separador)] bg-[var(--fundo-elevado)] text-[var(--texto-medio)] hover:bg-[var(--fundo-sutil)]'
+                : 'bg-[var(--acao-forte)] text-white hover:bg-[var(--acao-forte-hover)]'
             }`}
           >
             {nota.arquivo_r2_key?.endsWith('.xml') ? 'Ver XML' : 'Ver documento'}
@@ -1691,63 +1733,69 @@ export default function DetalheNota() {
               }
               className="rounded-full border border-blue-200 bg-blue-50 px-5 py-2 text-sm font-medium text-blue-700 transition-colors hover:bg-blue-100 disabled:opacity-50"
             >
-              {gerarDanfe.isPending ? 'Gerando…' : '🧾 Gerar DANFE'}
+              {gerarDanfe.isPending ? (
+                'Gerando…'
+              ) : (
+                <>
+                  <Receipt className="inline align-[-0.15em]" /> Gerar DANFE
+                </>
+              )}
             </button>
           )}
           {nota.boleto_r2_key && (
             <button
               type="button"
               onClick={() => abrirArquivo(caminhoBoleto(nota.id))}
-              className="rounded-full border border-gray-200 bg-white px-5 py-2 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-50"
+              className="rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] px-5 py-2 text-sm font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil)]"
             >
               Ver boleto
             </button>
           )}
         </div>
         {nota.boleto_r2_key && (
-          <div className="mt-4 rounded-2xl bg-gray-50 p-4 text-sm text-gray-700">
+          <div className="mt-4 rounded-2xl bg-[var(--fundo-sutil)] p-4 text-sm text-[var(--texto-medio)]">
             <p>
-              <span className="text-gray-500">Vencimento do boleto:</span>{' '}
+              <span className="text-[var(--texto-2)]">Vencimento do boleto:</span>{' '}
               {dataBr(nota.boleto_vencimento)}
-              <span className="mx-2 text-gray-300">·</span>
-              <span className="text-gray-500">Valor do boleto:</span>{' '}
+              <span className="mx-2 text-[var(--texto-3)]">·</span>
+              <span className="text-[var(--texto-2)]">Valor do boleto:</span>{' '}
               {dinheiro(nota.boleto_valor)}
             </p>
-            <p className="mt-1 text-xs text-gray-500">
+            <p className="mt-1 text-xs text-[var(--texto-2)]">
               O boleto é um dado interno — o gestor não tem acesso a ele.
             </p>
           </div>
         )}
         {nota.snapshot_hash && (
-          <div className="mt-4 rounded-2xl bg-gray-50 p-4">
-            <p className="text-xs font-medium uppercase tracking-wide text-gray-500">
+          <div className="mt-4 rounded-2xl bg-[var(--fundo-sutil)] p-4">
+            <p className="text-xs font-medium uppercase tracking-wide text-[var(--texto-2)]">
               Snapshot original (prova de auditoria)
             </p>
-            <p className="mt-2 break-all font-mono text-xs text-gray-700">
+            <p className="mt-2 break-all font-mono text-xs text-[var(--texto-medio)]">
               SHA-256: {nota.snapshot_hash}
             </p>
             <div className="mt-3 flex flex-wrap items-center gap-3">
               <button
                 type="button"
                 onClick={copiarHash}
-                className="rounded-full border border-gray-200 bg-white px-4 py-1.5 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-100"
+                className="rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] px-4 py-1.5 text-xs font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
               >
                 Copiar hash
               </button>
               <button
                 type="button"
                 onClick={baixarSnapshot}
-                className="rounded-full border border-gray-200 bg-white px-4 py-1.5 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-100"
+                className="rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] px-4 py-1.5 text-xs font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
               >
-                ⬇ Baixar original
+                <DownloadSimple className="inline align-[-0.15em]" /> Baixar original
               </button>
               {nota.snapshot_criado_em && (
-                <span className="text-xs text-gray-500">
+                <span className="text-xs text-[var(--texto-2)]">
                   gravado em {dataHoraBr(nota.snapshot_criado_em)}
                 </span>
               )}
             </div>
-            <p className="mt-2 text-xs text-gray-500">
+            <p className="mt-2 text-xs text-[var(--texto-2)]">
               Cópia imutável do arquivo exatamente como chegou — ninguém apaga
               nem sobrescreve.
             </p>
@@ -1757,7 +1805,7 @@ export default function DetalheNota() {
 
       {/* Anexos e Ordens de Serviço (Fase 3E) */}
       <Colapsavel titulo="Anexos e Ordens de Serviço" id="nota-anexos">
-        <p className="text-xs text-gray-500">
+        <p className="text-xs text-[var(--texto-2)]">
           O gestor vê estes arquivos na tela de aprovação (com resumo da IA nas
           Ordens de Serviço).
         </p>
@@ -1767,29 +1815,36 @@ export default function DetalheNota() {
             {nota.anexos.map((a) => (
               <li
                 key={a.id}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-gray-50 px-4 py-3"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[var(--fundo-sutil)] px-4 py-3"
               >
                 <div className="min-w-0 flex-1">
-                  <p className="flex flex-wrap items-center gap-2 text-sm font-medium text-gray-900">
-                    {a.tipo === 'os' ? '📋' : '📎'} {a.nome}
+                  <p className="flex flex-wrap items-center gap-2 text-sm font-medium text-[var(--texto)]">
+                    {a.tipo === 'os' ? (
+                      <ClipboardText className="inline align-[-0.15em]" />
+                    ) : (
+                      <Paperclip className="inline align-[-0.15em]" />
+                    )}{' '}
+                    {a.nome}
                     {a.tipo === 'os' && (
                       <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700">
                         Ordem de Serviço
                       </span>
                     )}
-                    <span className="text-xs font-normal text-gray-500">
+                    <span className="text-xs font-normal text-[var(--texto-2)]">
                       {(a.tamanho / 1024).toFixed(0)} KB
                     </span>
                   </p>
                   {a.resumo_ia && (
-                    <p className="mt-1 text-sm text-gray-600">🤖 {a.resumo_ia}</p>
+                    <p className="mt-1 text-sm text-[var(--texto-medio)]">
+                      <Robot className="inline align-[-0.15em]" /> {a.resumo_ia}
+                    </p>
                   )}
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
                   <button
                     type="button"
                     onClick={() => abrirArquivo(caminhoAnexo(nota.id, a.id))}
-                    className="rounded-full border border-gray-200 bg-white px-4 py-1.5 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-100"
+                    className="rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] px-4 py-1.5 text-xs font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
                   >
                     Ver
                   </button>
@@ -1797,7 +1852,7 @@ export default function DetalheNota() {
                     type="button"
                     onClick={() => removerAnexo.mutate({ id: nota.id, anexoId: a.id })}
                     disabled={removerAnexo.isPending}
-                    className="rounded-full px-3 py-1.5 text-xs font-medium text-gray-500 transition-colors hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
+                    className="rounded-full px-3 py-1.5 text-xs font-medium text-[var(--texto-2)] transition-colors hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
                   >
                     remover
                   </button>
@@ -1806,7 +1861,7 @@ export default function DetalheNota() {
             ))}
           </ul>
         ) : (
-          <p className="mt-4 text-sm text-gray-500">Nenhum anexo ainda.</p>
+          <p className="mt-4 text-sm text-[var(--texto-2)]">Nenhum anexo ainda.</p>
         )}
 
         <div className="mt-4 flex flex-wrap items-center gap-2">
@@ -1837,7 +1892,13 @@ export default function DetalheNota() {
                 disabled={enviarAnexo.isPending}
                 className="btn-primary px-5"
               >
-                {enviarAnexo.isPending ? 'Enviando…' : '✨ Anexar e ler com IA'}
+                {enviarAnexo.isPending ? (
+                  'Enviando…'
+                ) : (
+                  <>
+                    <Sparkle className="inline align-[-0.15em]" /> Anexar e ler com IA
+                  </>
+                )}
               </button>
               <button
                 type="button"
@@ -1858,10 +1919,10 @@ export default function DetalheNota() {
               {enviarAnexo.isPending ? 'Enviando…' : '＋ Anexar arquivo'}
             </button>
           )}
-          <span className="text-xs text-gray-500">PDF ou foto, até 10 MB cada — pode escolher vários.</span>
+          <span className="text-xs text-[var(--texto-2)]">PDF ou foto, até 10 MB cada — pode escolher vários.</span>
         </div>
         {tipoAnexo === 'os' && (
-          <p className="mt-2 text-xs text-gray-500">
+          <p className="mt-2 text-xs text-[var(--texto-2)]">
             "Ler com IA" gera um resumo automático da Ordem de Serviço. "Apenas anexar"
             só guarda o arquivo, sem chamar a IA.
           </p>
@@ -1870,7 +1931,7 @@ export default function DetalheNota() {
 
       {/* Rateio por veículo/centro de custo (Fase 3D) */}
       <Colapsavel titulo="Rateio por veículo / centro de custo" id="nota-rateio">
-        <p className="text-xs text-gray-500">
+        <p className="text-xs text-[var(--texto-2)]">
           Divide o custo desta nota entre caminhões ou setores. É informativo — não
           precisa somar exatamente o valor da nota.
         </p>
@@ -1905,16 +1966,16 @@ export default function DetalheNota() {
                   type="button"
                   onClick={() => setRateioEdit((l) => l.filter((_, idx) => idx !== i))}
                   title="Remover linha"
-                  className="flex h-8 w-8 items-center justify-center rounded-full text-gray-500 transition-colors hover:bg-red-100 hover:text-red-600"
+                  className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--texto-2)] transition-colors hover:bg-red-100 hover:text-red-600"
                 >
-                  ✕
+                  <X className="inline align-[-0.15em]" /> 
                 </button>
               </div>
             ))}
 
             {nota.placas.length > 0 && (
               <div className="flex flex-wrap items-center gap-2 pt-1">
-                <span className="text-xs text-gray-500">Adicionar do veículo:</span>
+                <span className="text-xs text-[var(--texto-2)]">Adicionar do veículo:</span>
                 {nota.placas.map((p) => (
                   <button
                     key={p}
@@ -1922,7 +1983,7 @@ export default function DetalheNota() {
                     onClick={() =>
                       setRateioEdit((l) => [...l, { rotulo: p, valorTexto: '' }])
                     }
-                    className="rounded-full bg-gray-100 px-3 py-1 font-mono text-xs text-gray-700 transition-colors hover:bg-gray-200"
+                    className="rounded-full bg-[var(--fundo-sutil-2)] px-3 py-1 font-mono text-xs text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil-3)]"
                   >
                     + {p}
                   </button>
@@ -1941,12 +2002,12 @@ export default function DetalheNota() {
             {(() => {
               const soma = rateioEdit.reduce((s, l) => s + (reaisParaCentavos(l.valorTexto) ?? 0), 0)
               return (
-                <p className="text-xs text-gray-500">
-                  Soma: <span className="font-medium text-gray-700">{dinheiro(soma)}</span>
+                <p className="text-xs text-[var(--texto-2)]">
+                  Soma: <span className="font-medium text-[var(--texto-medio)]">{dinheiro(soma)}</span>
                   {nota.valor != null && (
                     <>
                       {' / valor da nota '}
-                      <span className="font-medium text-gray-700">{dinheiro(nota.valor)}</span>
+                      <span className="font-medium text-[var(--texto-medio)]">{dinheiro(nota.valor)}</span>
                       {soma !== nota.valor && <span className="text-amber-700"> — não bate</span>}
                     </>
                   )}
@@ -1967,7 +2028,7 @@ export default function DetalheNota() {
                 type="button"
                 onClick={() => setEditandoRateio(false)}
                 disabled={salvarRateio.isPending}
-                className="rounded-full px-4 py-2 text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100"
+                className="rounded-full px-4 py-2 text-sm font-medium text-[var(--texto-2)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
               >
                 Cancelar
               </button>
@@ -1978,21 +2039,21 @@ export default function DetalheNota() {
             const total = nota.rateio.reduce((s, r) => s + r.valor_centavos, 0)
             return (
               <div className="mt-4">
-                <ul className="divide-y divide-gray-100">
+                <ul className="divide-y divide-[var(--separador)]">
                   {nota.rateio.map((r) => (
                     <li key={r.id} className="flex items-center justify-between py-2 text-sm">
-                      <span className="text-gray-800">{r.rotulo}</span>
-                      <span className="font-medium text-gray-900">{dinheiro(r.valor_centavos)}</span>
+                      <span className="text-[var(--texto)]">{r.rotulo}</span>
+                      <span className="font-medium text-[var(--texto)]">{dinheiro(r.valor_centavos)}</span>
                     </li>
                   ))}
                 </ul>
-                <div className="mt-1 flex items-center justify-between border-t border-gray-200 pt-2 text-sm">
-                  <span className="text-gray-500">Soma do rateio</span>
-                  <span className="font-semibold text-gray-900">{dinheiro(total)}</span>
+                <div className="mt-1 flex items-center justify-between border-t border-[var(--separador)] pt-2 text-sm">
+                  <span className="text-[var(--texto-2)]">Soma do rateio</span>
+                  <span className="font-semibold text-[var(--texto)]">{dinheiro(total)}</span>
                 </div>
                 {nota.valor != null && total !== nota.valor && (
                   <p className="mt-1 text-xs text-amber-700">
-                    ⚠ A soma ({dinheiro(total)}) é diferente do valor da nota ({dinheiro(nota.valor)}).
+                    <Warning className="inline align-[-0.15em]" /> A soma ({dinheiro(total)}) é diferente do valor da nota ({dinheiro(nota.valor)}).
                   </p>
                 )}
                 <button
@@ -2007,7 +2068,7 @@ export default function DetalheNota() {
           })()
         ) : (
           <div className="mt-4">
-            <p className="text-sm text-gray-500">Sem rateio.</p>
+            <p className="text-sm text-[var(--texto-2)]">Sem rateio.</p>
             <button
               type="button"
               onClick={abrirEdicaoRateio}
@@ -2021,13 +2082,13 @@ export default function DetalheNota() {
 
       {/* Anotações internas (Fase 3B): etiquetas + observações do time fiscal */}
       <Colapsavel titulo="Anotações internas" id="nota-anotacoes">
-        <p className="text-xs text-gray-500">
+        <p className="text-xs text-[var(--texto-2)]">
           Só o time fiscal vê — o gestor não recebe isto.
         </p>
 
         {/* Etiquetas */}
         <div className="mt-4">
-          <span className="text-xs font-medium uppercase tracking-wide text-gray-500">
+          <span className="text-xs font-medium uppercase tracking-wide text-[var(--texto-2)]">
             Etiquetas
           </span>
           <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -2044,12 +2105,12 @@ export default function DetalheNota() {
                   title={`Remover "${t}"`}
                   className="flex h-5 w-5 items-center justify-center rounded-full text-blue-400 transition-colors hover:bg-blue-100 hover:text-blue-700 disabled:opacity-50"
                 >
-                  ✕
+                  <X className="inline align-[-0.15em]" /> 
                 </button>
               </span>
             ))}
             {nota.tags.length === 0 && (
-              <span className="text-sm text-gray-500">Nenhuma etiqueta.</span>
+              <span className="text-sm text-[var(--texto-2)]">Nenhuma etiqueta.</span>
             )}
           </div>
           <div className="mt-2 flex gap-2">
@@ -2079,7 +2140,7 @@ export default function DetalheNota() {
 
         {/* Observações (thread) */}
         <div className="mt-6">
-          <span className="text-xs font-medium uppercase tracking-wide text-gray-500">
+          <span className="text-xs font-medium uppercase tracking-wide text-[var(--texto-2)]">
             Observações
           </span>
           {nota.comentarios.length > 0 ? (
@@ -2087,19 +2148,19 @@ export default function DetalheNota() {
               {nota.comentarios.map((cm) => (
                 <li
                   key={cm.id}
-                  className="flex items-start justify-between gap-3 rounded-2xl bg-gray-50 px-4 py-2.5"
+                  className="flex items-start justify-between gap-3 rounded-2xl bg-[var(--fundo-sutil)] px-4 py-2.5"
                 >
                   <div className="min-w-0">
-                    <p className="whitespace-pre-wrap break-words text-sm text-gray-800">
+                    <p className="whitespace-pre-wrap break-words text-sm text-[var(--texto)]">
                       {cm.texto}
                     </p>
-                    <p className="mt-0.5 text-xs text-gray-500">{dataHoraBr(cm.criado_em)}</p>
+                    <p className="mt-0.5 text-xs text-[var(--texto-2)]">{dataHoraBr(cm.criado_em)}</p>
                   </div>
                   <button
                     type="button"
                     onClick={() => delComentario.mutate({ id: nota.id, comentarioId: cm.id })}
                     disabled={delComentario.isPending}
-                    className="shrink-0 rounded-full px-2 py-1 text-xs font-medium text-gray-500 transition-colors hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
+                    className="shrink-0 rounded-full px-2 py-1 text-xs font-medium text-[var(--texto-2)] transition-colors hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
                   >
                     remover
                   </button>
@@ -2107,7 +2168,7 @@ export default function DetalheNota() {
               ))}
             </ul>
           ) : (
-            <p className="mt-2 text-sm text-gray-500">Nenhuma observação ainda.</p>
+            <p className="mt-2 text-sm text-[var(--texto-2)]">Nenhuma observação ainda.</p>
           )}
           <div className="mt-3">
             <textarea
@@ -2134,20 +2195,20 @@ export default function DetalheNota() {
       {/* Histórico */}
       <Colapsavel titulo="Histórico" id="nota-historico">
         {nota.eventos.length === 0 ? (
-          <p className="text-sm text-gray-500">Nenhum evento registrado.</p>
+          <p className="text-sm text-[var(--texto-2)]">Nenhum evento registrado.</p>
         ) : (
           <ol className="space-y-0">
             {nota.eventos.map((evento, i) => (
               <li key={evento.id} className="relative flex gap-3 pb-5 last:pb-0">
                 {i < nota.eventos.length - 1 && (
-                  <span className="absolute left-[5px] top-4 h-full w-px bg-gray-100" />
+                  <span className="absolute left-[5px] top-4 h-full w-px bg-[var(--fundo-sutil-2)]" />
                 )}
                 <span className="relative mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full bg-blue-500" />
                 <div className="min-w-0 flex-1">
-                  <p className="text-sm font-medium text-gray-800">
+                  <p className="text-sm font-medium text-[var(--texto)]">
                     {labelEvento(evento.tipo_evento)}
                   </p>
-                  <p className="text-xs text-gray-500">
+                  <p className="text-xs text-[var(--texto-2)]">
                     {dataHoraBr(evento.criado_em)}
                   </p>
                   <DetalheEvento notaId={nota.id} detalhes={evento.detalhes} />
@@ -2161,8 +2222,10 @@ export default function DetalheNota() {
       {/* Descarte por fornecedor (0037) */}
       {nota.descartada ? (
         <div className="card border-amber-200 bg-amber-50/40 p-6">
-          <h2 className="text-sm font-semibold text-gray-900">🚫 Nota descartada</h2>
-          <p className="mt-2 text-sm text-gray-500">
+          <h2 className="text-sm font-semibold text-[var(--texto)]">
+            <Prohibit className="inline align-[-0.15em]" /> Nota descartada
+          </h2>
+          <p className="mt-2 text-sm text-[var(--texto-2)]">
             Esta nota veio de um fornecedor marcado como “descartar” e está
             arquivada (fora da fila principal). Recupere se ela for importante.
           </p>
@@ -2177,8 +2240,8 @@ export default function DetalheNota() {
         </div>
       ) : nota.status === 'recebida' ? (
         <div className="card p-6">
-          <h2 className="text-sm font-semibold text-gray-900">Descartar fornecedor</h2>
-          <p className="mt-2 text-sm text-gray-500">
+          <h2 className="text-sm font-semibold text-[var(--texto)]">Descartar fornecedor</h2>
+          <p className="mt-2 text-sm text-[var(--texto-2)]">
             Some com esta nota e com as próximas deste fornecedor (estacionamento,
             descarga, pedágio…). Elas ficam arquivadas em “Descartadas” — nada é
             apagado, dá pra recuperar depois.
@@ -2198,7 +2261,7 @@ export default function DetalheNota() {
                   type="button"
                   onClick={() => setConfirmandoDescartar(false)}
                   disabled={descartar.isPending}
-                  className="rounded-full px-4 py-2 text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100"
+                  className="rounded-full px-4 py-2 text-sm font-medium text-[var(--texto-2)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
                 >
                   Cancelar
                 </button>
@@ -2207,9 +2270,9 @@ export default function DetalheNota() {
               <button
                 type="button"
                 onClick={() => setConfirmandoDescartar(true)}
-                className="rounded-full border border-gray-200 bg-white px-5 py-2 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-100"
+                className="rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] px-5 py-2 text-sm font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
               >
-                🚫 Descartar este fornecedor
+                <Prohibit className="inline align-[-0.15em]" /> Descartar este fornecedor
               </button>
             )}
           </div>
@@ -2219,8 +2282,8 @@ export default function DetalheNota() {
       {/* Excluir nota (só antes de autorizar) */}
       {podeEditar && (
         <div className="card border-red-100 p-6">
-          <h2 className="text-sm font-semibold text-gray-900">Excluir nota</h2>
-          <p className="mt-2 text-sm text-gray-500">
+          <h2 className="text-sm font-semibold text-[var(--texto)]">Excluir nota</h2>
+          <p className="mt-2 text-sm text-[var(--texto-2)]">
             Apaga esta nota e os arquivos dela (documento, boleto e snapshot). Use
             se ela foi cadastrada por engano. Não dá pra desfazer.
           </p>
@@ -2239,7 +2302,7 @@ export default function DetalheNota() {
                   type="button"
                   onClick={() => setConfirmandoExcluir(false)}
                   disabled={excluir.isPending}
-                  className="rounded-full px-4 py-2 text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100"
+                  className="rounded-full px-4 py-2 text-sm font-medium text-[var(--texto-2)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
                 >
                   Cancelar
                 </button>
@@ -2248,9 +2311,9 @@ export default function DetalheNota() {
               <button
                 type="button"
                 onClick={() => setConfirmandoExcluir(true)}
-                className="rounded-full border border-red-200 bg-white px-5 py-2 text-sm font-medium text-red-600 transition-colors hover:bg-red-50"
+                className="rounded-full border border-red-200 bg-[var(--fundo-elevado)] px-5 py-2 text-sm font-medium text-red-600 transition-colors hover:bg-red-50"
               >
-                🗑️ Excluir nota
+                <Trash className="inline align-[-0.15em]" /> Excluir nota
               </button>
             )}
           </div>

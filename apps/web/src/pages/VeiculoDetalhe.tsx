@@ -2,6 +2,9 @@
 // (com ▲/▼ vs o período anterior) + as notas atribuídas a ele + os itens que
 // mais pesaram. O gasto é o mesmo da lente "Por veículo" da tela Custo (valor
 // líquido rateado pela placa quando a nota tem mais de uma).
+import {
+  PencilSimple,
+} from '@phosphor-icons/react'
 import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import type { PeriodoVeiculo } from '../lib/api'
@@ -42,7 +45,7 @@ export default function VeiculoDetalhe() {
       </Link>
 
       {isError ? (
-        <div className="card p-6 text-center text-sm text-gray-500">
+        <div className="card p-6 text-center text-sm text-[var(--texto-2)]">
           Não encontrei esse veículo. Ele pode ter sido excluído.
         </div>
       ) : isLoading && !data ? (
@@ -57,23 +60,23 @@ export default function VeiculoDetalhe() {
           <div className="card p-6">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-0">
-                <h1 className="font-mono text-2xl font-bold tracking-wide text-gray-900">
+                <h1 className="font-mono text-2xl font-bold tracking-wide text-[var(--texto)]">
                   {v.placa}
                   {v.ativo !== 1 && (
-                    <span className="ml-2 rounded-full bg-gray-100 px-2 py-0.5 align-middle font-sans text-xs font-medium text-gray-500">
+                    <span className="ml-2 rounded-full bg-[var(--fundo-sutil-2)] px-2 py-0.5 align-middle font-sans text-xs font-medium text-[var(--texto-2)]">
                       inativo
                     </span>
                   )}
                 </h1>
-                {identidade && <p className="mt-1 text-sm text-gray-500">{identidade}</p>}
+                {identidade && <p className="mt-1 text-sm text-[var(--texto-2)]">{identidade}</p>}
               </div>
               <button type="button" onClick={() => setEditando(true)} className="btn-secondary">
-                ✏️ Editar
+                <PencilSimple className="inline align-[-0.15em]" /> Editar
               </button>
             </div>
 
             {/* Dados do cadastro */}
-            <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3 border-t border-gray-100 pt-4 text-sm sm:grid-cols-3">
+            <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3 border-t border-[var(--separador)] pt-4 text-sm sm:grid-cols-3">
               {([
                 ['Renavam', v.renavam],
                 ['Chassi', v.chassi],
@@ -84,15 +87,15 @@ export default function VeiculoDetalhe() {
                 .filter(([, valor]) => valor)
                 .map(([rot, valor]) => (
                   <div key={rot} className="min-w-0">
-                    <dt className="text-xs uppercase tracking-wide text-gray-400">{rot}</dt>
-                    <dd className="truncate font-medium text-gray-800">{valor}</dd>
+                    <dt className="text-xs uppercase tracking-wide text-[var(--texto-3)]">{rot}</dt>
+                    <dd className="truncate font-medium text-[var(--texto)]">{valor}</dd>
                   </div>
                 ))}
             </dl>
           </div>
 
           {/* Seletor de período */}
-          <div className="inline-flex rounded-full bg-gray-100 p-1">
+          <div className="inline-flex rounded-full bg-[var(--fundo-sutil-2)] p-1">
             {PERIODOS.map((p) => (
               <button
                 key={String(p.valor)}
@@ -100,8 +103,8 @@ export default function VeiculoDetalhe() {
                 onClick={() => setDias(p.valor)}
                 className={`rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
                   dias === p.valor
-                    ? 'bg-white text-gray-900 shadow-sm'
-                    : 'text-gray-500 hover:text-gray-700'
+                    ? 'bg-[var(--fundo-elevado)] text-[var(--texto)] shadow-sm'
+                    : 'text-[var(--texto-2)] hover:text-[var(--texto-medio)]'
                 }`}
               >
                 {p.label}
@@ -111,10 +114,10 @@ export default function VeiculoDetalhe() {
 
           {/* Gasto no período */}
           <div className="card p-6">
-            <p className="text-xs uppercase tracking-wide text-gray-500">
+            <p className="text-xs uppercase tracking-wide text-[var(--texto-2)]">
               Gasto {labelPeriodo(dias)}
             </p>
-            <p className="mt-1 text-3xl font-bold tracking-tight text-gray-900">
+            <p className="mt-1 text-3xl font-bold tracking-tight text-[var(--texto)]">
               {dinheiro(data.total)}
             </p>
             <div className="mt-1 flex flex-wrap items-center gap-x-2 text-sm">
@@ -128,9 +131,9 @@ export default function VeiculoDetalhe() {
                   anterior
                 </span>
               ) : (
-                <span className="text-gray-400">sem período anterior pra comparar</span>
+                <span className="text-[var(--texto-3)]">sem período anterior pra comparar</span>
               )}
-              <span className="text-gray-400">
+              <span className="text-[var(--texto-3)]">
                 · {data.notas_no_periodo} nota{data.notas_no_periodo === 1 ? '' : 's'}
                 {data.total_anterior > 0 && ` · antes: ${dinheiro(data.total_anterior)}`}
               </span>
@@ -140,15 +143,15 @@ export default function VeiculoDetalhe() {
           {/* O que pesou */}
           {data.top_itens.length > 0 && (
             <div className="card p-6">
-              <h2 className="text-sm font-semibold text-gray-900">O que mais pesou</h2>
+              <h2 className="text-sm font-semibold text-[var(--texto)]">O que mais pesou</h2>
               <div className="mt-3 space-y-2.5">
                 {data.top_itens.map((it, i) => (
                   <div key={i}>
                     <div className="flex items-center justify-between gap-3 text-sm">
-                      <span className="min-w-0 truncate text-gray-700">{it.descricao}</span>
-                      <span className="shrink-0 font-medium text-gray-900">{dinheiro(it.total)}</span>
+                      <span className="min-w-0 truncate text-[var(--texto-medio)]">{it.descricao}</span>
+                      <span className="shrink-0 font-medium text-[var(--texto)]">{dinheiro(it.total)}</span>
                     </div>
-                    <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-gray-100">
+                    <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-[var(--fundo-sutil-2)]">
                       <div
                         className="h-full rounded-full bg-blue-500/70"
                         style={{ width: `${maiorItem > 0 ? Math.max(4, (it.total / maiorItem) * 100) : 0}%` }}
@@ -162,11 +165,11 @@ export default function VeiculoDetalhe() {
 
           {/* Notas do veículo */}
           <div className="card overflow-hidden p-0">
-            <h2 className="px-5 pt-5 text-sm font-semibold text-gray-900">
+            <h2 className="px-5 pt-5 text-sm font-semibold text-[var(--texto)]">
               Notas {labelPeriodo(dias)}
             </h2>
             {data.notas.length > 0 ? (
-              <div className="mt-3 divide-y divide-gray-100">
+              <div className="mt-3 divide-y divide-[var(--separador)]">
                 {data.notas.map((n) => (
                   <Link
                     key={n.id}
@@ -174,10 +177,10 @@ export default function VeiculoDetalhe() {
                     className="flex items-center gap-3 px-5 py-3 transition-colors hover:bg-blue-50/50"
                   >
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-medium text-gray-900">
+                      <p className="truncate text-sm font-medium text-[var(--texto)]">
                         {n.emitente_nome || 'Emitente não informado'}
                       </p>
-                      <p className="mt-0.5 text-xs text-gray-500">
+                      <p className="mt-0.5 text-xs text-[var(--texto-2)]">
                         {n.numero ? `NF ${n.numero} · ` : ''}
                         {dataBr(n.data_emissao ?? n.data)}
                         {n.compartilhada && (
@@ -187,15 +190,15 @@ export default function VeiculoDetalhe() {
                         )}
                       </p>
                     </div>
-                    <span className="shrink-0 text-sm font-semibold text-gray-900">
+                    <span className="shrink-0 text-sm font-semibold text-[var(--texto)]">
                       {dinheiro(n.valor_atribuido)}
                     </span>
-                    <span className="shrink-0 text-lg leading-none text-gray-300">›</span>
+                    <span className="shrink-0 text-lg leading-none text-[var(--texto-3)]">›</span>
                   </Link>
                 ))}
               </div>
             ) : (
-              <p className="px-5 py-6 text-center text-sm text-gray-500">
+              <p className="px-5 py-6 text-center text-sm text-[var(--texto-2)]">
                 Nenhuma nota com essa placa no período. As notas precisam ter a placa preenchida
                 pra aparecerem aqui.
               </p>

@@ -80,6 +80,39 @@ interface EstadoTelas {
   ultimaRotaNotas: string
   ultimaRotaFornecedores: string
   setUltimaRota: (secao: 'notas' | 'fornecedores', rota: string) => void
+
+  // ---- Tela Custo: seções recolhíveis (Fatia 1) ----
+  // Guarda o estado EXPLÍCITO (aberto/fechado) por id de seção. Ausente = usa o
+  // padrão de cada seção (aberta, salvo padraoFechado). Assim funciona pros dois
+  // defaults e sobrevive à troca de aba/reload; fechar o navegador limpa.
+  custoSecoes: Record<string, boolean>
+  setCustoSecao: (id: string, aberto: boolean) => void
+
+  // ---- Tela Custo: aba atual + filtros (Fatia 3) ----
+  // Tudo persistido (sessionStorage): volta pra a mesma aba e os mesmos filtros
+  // ao trocar de tela/recarregar. Período em DIAS (90 | 365 | 'tudo').
+  custoAba: string
+  custoPeriodo: 90 | 365 | 'tudo'
+  /** Período das lentes de PREÇO, separado: comparar preço quer histórico
+   *  longo (90 dias esconderia quase tudo), então nasce em 'tudo'. */
+  custoPeriodoPreco: 90 | 365 | 'tudo'
+  custoFornecedor: string // CNPJ do fornecedor filtrado
+  custoCategoria: string // nome da categoria de peça
+  /** Busca livre da lente (produto, código, nº de peça, fornecedor). */
+  custoBusca: string
+  /** 'importa' = só o que pede ação; 'tudo' = mostra também neutro e sem comparação. */
+  custoModo: 'importa' | 'tudo'
+  /** Página da lente atual (volta pra 1 quando busca/filtro/lente mudam). */
+  custoPagina: number
+  setCustoAba: (aba: string) => void
+  setCustoBusca: (v: string) => void
+  setCustoModo: (v: 'importa' | 'tudo') => void
+  setCustoPagina: (v: number) => void
+  setCustoFiltro: (
+    campo: 'custoPeriodo' | 'custoPeriodoPreco' | 'custoFornecedor' | 'custoCategoria',
+    valor: 90 | 365 | 'tudo' | string,
+  ) => void
+  limparFiltrosCusto: () => void
 }
 
 export const useTelas = create<EstadoTelas>()(
@@ -150,6 +183,36 @@ export const useTelas = create<EstadoTelas>()(
       ultimaRotaFornecedores: '/fornecedores',
       setUltimaRota: (secao, rota) =>
         set(secao === 'notas' ? { ultimaRotaNotas: rota } : { ultimaRotaFornecedores: rota }),
+
+      custoSecoes: {},
+      setCustoSecao: (id, aberto) =>
+        set((s) => ({ custoSecoes: { ...s.custoSecoes, [id]: aberto } })),
+
+      custoAba: 'geral',
+      custoPeriodo: 90,
+      custoPeriodoPreco: 'tudo',
+      custoFornecedor: '',
+      custoCategoria: '',
+      custoBusca: '',
+      custoModo: 'importa',
+      custoPagina: 1,
+      // Trocar de lente sempre volta pra a página 1 — senão você cai na página 7
+      // de uma lista que agora tem 2 páginas.
+      setCustoAba: (aba) => set({ custoAba: aba, custoPagina: 1 }),
+      setCustoBusca: (v) => set({ custoBusca: v, custoPagina: 1 }),
+      setCustoModo: (v) => set({ custoModo: v, custoPagina: 1 }),
+      setCustoPagina: (v) => set({ custoPagina: Math.max(1, v) }),
+      setCustoFiltro: (campo, valor) =>
+        set({ [campo]: valor, custoPagina: 1 } as Partial<EstadoTelas>),
+      limparFiltrosCusto: () =>
+        set({
+          custoPeriodo: 90,
+          custoPeriodoPreco: 'tudo',
+          custoFornecedor: '',
+          custoCategoria: '',
+          custoBusca: '',
+          custoPagina: 1,
+        }),
     }),
     {
       name: 'autorizanf-telas',

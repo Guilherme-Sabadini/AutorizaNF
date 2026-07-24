@@ -10,9 +10,14 @@
    da Blue, então o visual novo vale pra todas as telas de uma vez.
    ───────────────────────────────────────────────────────────── */
 @theme {
-  /* Fontes */
-  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
-  --font-display: "Plus Jakarta Sans", "Inter", system-ui, sans-serif;
+  /* Fonte ÚNICA do sistema: Satoshi (DESIGN.md §1) — carregada via Fontshare no
+     index.html. Body e títulos passam a usar a mesma família. */
+  --font-sans: "Satoshi", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --font-display: "Satoshi", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+
+  /* Alinha o card inline (rounded-3xl) ao token de cartão do DESIGN (22px), pra
+     TODO card do sistema ter o mesmo raio — não só os que usam a classe .card. */
+  --radius-3xl: 1.375rem;
 
   /* Azul-marinho Blue (remapeia toda a escala `blue-*`) */
   --color-blue-50: #e8eef5;
@@ -42,9 +47,11 @@
      propósito: entrada de tela acima de ~250ms lê como "carregando";
      abaixo de 200ms lê como instantâneo (sensação 120fps). */
   --ease-ios: cubic-bezier(0.22, 1, 0.36, 1);
-  --animate-fade-in: fade-in 0.18s cubic-bezier(0.22, 1, 0.36, 1);
-  --animate-sheet-in: sheet-in 0.22s cubic-bezier(0.22, 1, 0.36, 1);
-  --animate-pop-in: pop-in 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  /* Entradas com MOLA (DESIGN.md §3) — o overshoot dá o quique iOS. As molas e
+     durações vivem no :root (fim do arquivo) e resolvem aqui em runtime. */
+  --animate-fade-in: fade-in var(--dur-tela) var(--mola);
+  --animate-sheet-in: sheet-in var(--dur-folha) var(--mola);
+  --animate-pop-in: pop-in var(--dur-micro) var(--mola-curta);
 }
 
 @keyframes fade-in {
@@ -83,14 +90,20 @@
 @layer base {
   body {
     font-family: var(--font-sans);
+    font-size: 17px; /* DESIGN.md §1: 17px é o corpo — nunca menor */
+    line-height: 1.5;
+    color: var(--texto); /* cor de texto padrão por PAPEL (Fatia 6) */
+    /* fundo por papel também: as telas FORA do Layout (login, páginas
+       públicas) não tinham fundo nenhum e ficavam brancas no escuro */
+    background-color: var(--fundo);
     font-feature-settings: "rlig" 1, "calt" 1;
     -webkit-font-smoothing: antialiased;
   }
 
-  /* Títulos na fonte de display, com o mesmo tracking apertado do Multa Control */
+  /* Títulos na fonte de display (Satoshi). O tracking -0.02em do DESIGN vive só
+     em .t-titulo-grande e em números de dinheiro (.dinheiro) — não cego aqui. */
   h1, h2, h3, h4, h5, h6 {
     font-family: var(--font-display);
-    letter-spacing: -0.02em;
   }
 
   /* Números tabulares em dados (dinheiro, datas) — alinham colunas */
@@ -119,17 +132,31 @@
     -webkit-overflow-scrolling: touch;
   }
 
-  /* Fluidez: transições suaves e "press" tátil (encolhe ao tocar), o
-     detalhe que dá a sensação iOS. Vale para botões e links de ação. */
+  /* Toque (DESIGN.md §4): sem atraso de 300ms nem zoom por duplo-toque nos
+     alvos. Vale pra tudo que se toca. */
+  button, a, [role="button"], label, summary, input, select, textarea {
+    touch-action: manipulation;
+  }
+
+  /* Fluidez: transições suaves e "press" tátil (encolhe + esmaece ao tocar), o
+     detalhe que dá a sensação iOS. Vale para botões, links e cards de ação. */
   button, a, [role="button"] {
     -webkit-tap-highlight-color: transparent;
     transition-property: color, background-color, border-color, box-shadow, transform, opacity;
-    transition-duration: 0.18s;
+    transition-duration: var(--dur-micro);
     transition-timing-function: var(--ease-ios);
   }
   button:not(:disabled):active,
+  a:active,
   [role="button"]:not([aria-disabled="true"]):active {
     transform: scale(0.96);
+    opacity: 0.92;
+    transition-timing-function: var(--mola-curta); /* press elástico (DESIGN §3) */
+  }
+  /* Card clicável: press bem sutil (é grande — .96 seria exagero). */
+  .card-hover:active {
+    transform: scale(0.99);
+    transition-timing-function: var(--mola-curta);
   }
 
   /* Campos de formulário: foco com anel suave azul-marinho (igual ao Multa
@@ -162,21 +189,43 @@
       transition-duration: 0.01ms !important;
     }
     button:not(:disabled):active,
-    [role="button"]:not([aria-disabled="true"]):active {
+    a:active,
+    [role="button"]:not([aria-disabled="true"]):active,
+    .card-hover:active {
       transform: none;
+      opacity: 1;
     }
   }
 }
 
 @layer components {
+  /* ── Escala de tipos (DESIGN.md §1) ───────────────────────────────
+     Classes de papel pra padronizar tamanho/peso/entrelinha em todo o
+     sistema. Um utilitário Tailwind (ex.: text-sm) ainda vence sobre
+     estas, por ordem de camada — então adote as .t-* aos poucos. */
+  .t-titulo-grande { font-size: 34px; font-weight: 900; line-height: 1.1; letter-spacing: -0.02em; }
+  .t-titulo        { font-size: 28px; font-weight: 700; line-height: 1.15; }
+  .t-secao         { font-size: 22px; font-weight: 700; line-height: 1.2; }
+  .t-corpo-forte   { font-size: 17px; font-weight: 500; line-height: 1.4; }
+  .t-corpo         { font-size: 17px; font-weight: 400; line-height: 1.5; }
+  .t-apoio         { font-size: 15px; font-weight: 400; line-height: 1.45; }
+  .t-legenda       { font-size: 13px; font-weight: 500; line-height: 1.35; }
+  .t-mini          { font-size: 11px; font-weight: 600; line-height: 1.3; text-transform: uppercase; letter-spacing: 0.04em; }
+
+  /* Número de dinheiro em qualquer lugar: coluna não dança + tracking do §1. */
+  .dinheiro { font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+  /* Placa e chave de acesso: monoespaçada com dígitos tabulares (§1). */
+  .mono { font-family: ui-monospace, "SF Mono", "Menlo", "Consolas", monospace; font-variant-numeric: tabular-nums; }
+
   /* ── Card: o ÚNICO estilo de card do app ──────────────────────────
      Antes conviviam dois: este e um inline (rounded-3xl + sombra única)
      repetido em dezenas de telas. Unificado aqui — raio 24px (o que as
      telas principais já mostravam), borda hairline e sombra em camadas. */
   .card {
-    @apply border border-gray-200/70 bg-white;
-    border-radius: 24px;
-    box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 6px 20px rgba(16, 24, 40, 0.05);
+    background: var(--fundo-elevado);
+    border: var(--hairline);
+    border-radius: var(--raio-cartao);
+    box-shadow: var(--sombra-1);
     transition: box-shadow 0.3s var(--ease-ios), transform 0.3s var(--ease-ios);
   }
 
@@ -185,7 +234,7 @@
     cursor: pointer;
   }
   .card-hover:hover {
-    box-shadow: 0 8px 24px rgba(16, 24, 40, 0.1), 0 2px 8px rgba(16, 24, 40, 0.06);
+    box-shadow: var(--sombra-2);
     transform: translateY(-2px);
   }
 
@@ -197,7 +246,7 @@
     @apply inline-flex items-center justify-center gap-2 px-5 text-sm font-semibold
            disabled:cursor-not-allowed disabled:opacity-50;
     min-height: 44px;
-    border-radius: 9999px;
+    border-radius: var(--raio-pilula);
   }
   .btn-primary {
     @apply bg-blue-600 text-white;
@@ -231,10 +280,11 @@
      (as telas tinham 3 cópias de uma string `inputClasses` quase igual —
      todas agora usam esta classe; raio 16px, o que elas já mostravam) */
   .campo {
-    @apply w-full border border-gray-200 bg-white px-4 text-sm text-gray-800
+    @apply w-full border border-gray-200 px-4 text-sm text-gray-800
            placeholder:text-gray-400 shadow-sm outline-none;
+    background: var(--fundo-elevado);
     min-height: 44px;
-    border-radius: 16px;
+    border-radius: var(--raio-campo);
   }
   .campo:focus {
     @apply border-blue-400;
@@ -246,7 +296,7 @@
     position: relative;
     overflow: hidden;
     background: var(--color-gray-100);
-    border-radius: 12px;
+    border-radius: var(--raio-controle);
   }
   .skeleton::after {
     content: "";
@@ -255,6 +305,25 @@
     transform: translateX(-100%);
     background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.7), transparent);
     animation: shimmer 1.6s var(--ease-ios) infinite;
+  }
+
+  /* ── Barra de topo: material translúcido com desfoque (DESIGN.md §5) ──
+     O conteúdo passa por baixo. Fallback sólido onde não há backdrop-filter. */
+  .barra-topo {
+    background: var(--material-topo);
+    backdrop-filter: blur(20px) saturate(180%);
+    -webkit-backdrop-filter: blur(20px) saturate(180%);
+    padding-top: env(safe-area-inset-top); /* respeita o notch (§5) */
+  }
+  @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+    .barra-topo {
+      background: rgb(255 255 255 / 0.96);
+    }
+  }
+
+  /* Área segura embaixo (notch/barra de gestos do iPhone) — barra fixa e modal. */
+  .pb-segura {
+    padding-bottom: max(16px, env(safe-area-inset-bottom));
   }
 }
 
@@ -271,10 +340,211 @@
    mais o espaço em telas largas. */
 :root {
   --largura-app: 64rem;
+
+  /* ── Tokens de raio de canto (DESIGN.md §2) ─────────────────────── */
+  --raio-controle: 12px; /* botão, selo, chip, skeleton */
+  --raio-campo: 14px; /* input, select, textarea */
+  --raio-cartao: 22px; /* cartão, bloco de lista */
+  --raio-folha: 28px; /* modal, painel, sheet */
+  --raio-pilula: 999px; /* pílula, avatar, alternador */
+
+  /* ── Sombra sutil em 2 camadas (contato + elevação) (DESIGN.md §2) ─ */
+  --sombra-1: 0 1px 2px rgb(16 24 40 / 0.04), 0 4px 12px -4px rgb(16 24 40 / 0.06);
+  --sombra-2: 0 1px 2px rgb(16 24 40 / 0.05), 0 12px 32px -8px rgb(16 24 40 / 0.1);
+  --sombra-3: 0 8px 48px -12px rgb(16 24 40 / 0.18); /* só modal/sheet */
+
+  /* Borda hairline — sempre junto da sombra no card (DESIGN.md §2) */
+  --hairline: 1px solid rgb(16 24 40 / 0.06);
+
+  /* ── Movimento: MOLA física, não curva seca (DESIGN.md §3) ────────
+     linear() amostra uma equação de mola real. Os valores >1 são o
+     "overshoot" que dá o quique do iOS. */
+  --mola: linear(0, .0039, .0157, .0603 3.98%, .1364, .2461 12.16%, .3184,
+    .3928, .4682 20.14%, .6193, .7458 30.15%, .8459, .9231, .9807 42.68%,
+    1.0243 48.55%, 1.0499 55.13%, 1.0559 62.3%, 1.0465 72.44%, 1.0148 89.34%, 1);
+  --mola-curta: linear(0, .1876, .5219 12.5%, .8709, 1.0369 25%, 1.0762,
+    1.0844 37.5%, 1.0663, 1.0374 50%, 1.0113, .9964 62.5%, .9911, .9944 75%,
+    .999, 1.0011 87.5%, 1.0022, 1.0011, 1);
+  --dur-micro: 180ms; /* press, selo, checkbox */
+  --dur-tela: 260ms; /* troca de tela, expandir bloco */
+  --dur-folha: 380ms; /* modal/sheet subindo */
+
+  /* Cor por PAPEL (DESIGN.md secao 7) - fundacao da Fatia 6. Mapeados 1:1 na
+     paleta atual, entao nada muda visualmente agora. As telas trocam cor crua
+     por estes tokens aos poucos; o modo escuro (Fatia 7) vira so um 2o mapa. */
+  --fundo: #eff1f4; /* fundo da pagina, gray-100 */
+  --fundo-elevado: #ffffff; /* card, barra, modal */
+  --fundo-sutil: #f7f8fa; /* bloco leve DENTRO do cartao, gray-50 */
+  --fundo-sutil-2: #eff1f4; /* bloco leve mais marcado, gray-100 */
+  --fundo-sutil-3: #e4e7ec; /* trilho de barra, chip apagado, gray-200 */
+  --texto: #16191f; /* principal, gray-900 */
+  --texto-medio: #3a414b; /* rotulo forte, gray-700 */
+  --texto-2: #6b7480; /* secundario, gray-500 */
+  --texto-3: #a8b0bd; /* desabilitado, gray-400 */
+  --separador: #e4e7ec; /* linha entre itens, gray-200 */
+  --separador-forte: #d3d8e0; /* borda de campo, gray-300 */
+  --acao-forte: #16191f; /* botao neutro escuro (texto sempre branco) */
+  --acao-forte-hover: #3a414b;
+  --desabilitado: #d3d8e0; /* fundo de botao desligado */
+  --marca: #1e3a5f; /* azul-marinho Blue, blue-500 */
+  --sucesso: #16a34a;
+  --aviso: #d97706;
+  --perigo: #dc2626;
+  --material-topo: rgb(255 255 255 / 0.72); /* fundo da barra de topo (§5) */
+}
+
+/* ── Modo ESCURO — DORMENTE (DESIGN.md §7) ────────────────────────────
+   Só um 2o mapa dos tokens de papel. NÃO liga sozinho (nada de
+   prefers-color-scheme aqui): o DESIGN proíbe escuro pela metade, então
+   só vale quando o app marcar <html data-theme="dark"> — o que a gente
+   liga DE VERDADE só depois que todas as telas usarem os tokens. Fica
+   pronto aqui pra cada área migrada já nascer certa no escuro. */
+:root[data-theme='dark'] {
+  --fundo: #0c0f14;
+  --fundo-elevado: #171b22;
+  --fundo-sutil: rgb(255 255 255 / 0.04);
+  --fundo-sutil-2: rgb(255 255 255 / 0.07);
+  --fundo-sutil-3: rgb(255 255 255 / 0.11);
+  --texto: #f2f4f7;
+  --texto-medio: #cbd3dd;
+  --texto-2: #9aa4b2;
+  --texto-3: #6b7480;
+  --separador: rgb(255 255 255 / 0.09);
+  --separador-forte: rgb(255 255 255 / 0.16);
+  /* no escuro o botao preto sumiria no fundo: sobe pra um cinza que se destaca
+     do cartao e ainda segura texto branco com folga */
+  --acao-forte: #39414d;
+  --acao-forte-hover: #4a5462;
+  --desabilitado: rgb(255 255 255 / 0.14);
+  --marca: #749bc2; /* azul mais claro pra ler no escuro */
+  --material-topo: rgb(23 27 34 / 0.72);
+  --hairline: 1px solid rgb(255 255 255 / 0.08);
+  --sombra-1: 0 1px 2px rgb(0 0 0 / 0.4), 0 4px 12px -4px rgb(0 0 0 / 0.5);
+  --sombra-2: 0 1px 2px rgb(0 0 0 / 0.4), 0 12px 32px -8px rgb(0 0 0 / 0.55);
+  --sombra-3: 0 8px 48px -12px rgb(0 0 0 / 0.7);
+
+  /* ── Cores de SIGNIFICADO no escuro (Fatia 7) ─────────────────────────
+     Estas NÃO são papel (fundo/texto/separador) — são semântica: âmbar =
+     atenção, vermelho = perigo, verde = ok, azul = marca/informação. Elas
+     ficaram fora da Fatia 6 de propósito, mas no escuro precisam virar:
+     o tom CLARO (50/100/200/300) vira fundo/borda ESCURO da mesma cor, e
+     o tom ESCURO (800/900), que é sempre TEXTO, vira tinta CLARA.
+     Mexer na variável da paleta pega de uma vez TODAS as variantes
+     (hover:, focus:, e as com opacidade tipo bg-blue-50/60) — por isso é
+     aqui e não classe por classe.
+     ⚠️ 500/600/700 NÃO entram: nesses degraus a mesma cor é fundo de botão
+     sólido E tinta de texto (bg-blue-600 x text-blue-600), então não dá pra
+     virar os dois pro mesmo lado. O azul (botão principal) é tratado logo
+     abaixo, e as tintas 600/700 viram regra de classe no fim do arquivo. */
+  --color-amber-50: #2a1e08;
+  --color-amber-100: #3a2a0a;
+  --color-amber-200: #4d3a10;
+  --color-amber-300: #6b5216;
+  --color-amber-800: #fcd34d;
+  --color-amber-900: #fde68a;
+  --color-red-50: #2c1114;
+  --color-red-100: #3b171b;
+  --color-red-200: #4f1f24;
+  --color-red-300: #6b2a31;
+  --color-red-800: #fecaca;
+  --color-green-50: #0d2417;
+  --color-green-100: #133220;
+  --color-green-200: #1a4529;
+  --color-green-300: #235c37;
+  --color-green-800: #bbf7d0;
+  --color-blue-50: #101c2b;
+  --color-blue-100: #17293d;
+  --color-blue-200: #1e3450;
+  --color-blue-300: #274563;
+  --color-blue-800: #c5d3e6;
+  --color-blue-900: #dbe5f0;
+  --color-purple-50: #1d1430;
+  --color-purple-100: #291d42;
+  --color-purple-200: #3a2a5c;
+  --color-purple-800: #e9d5ff;
+  --color-cyan-100: #0c2b33;
+  --color-orange-50: #2b1a0a;
+  --color-orange-100: #3a230d;
+  --color-orange-200: #5a3a16;
+  --color-orange-800: #fed7aa;
+  --color-orange-900: #ffedd5;
+  --color-yellow-100: #33290a;
+  --color-yellow-300: #6b5714;
+  --color-yellow-800: #fef08a;
+  --color-emerald-50: #0c2620;
+  --color-emerald-100: #10342b;
+  --color-sky-100: #0d2436;
+  --color-sky-300: #2a5a80;
+  --color-pink-100: #33101f;
+  --color-pink-300: #7a2b4d;
+
+  /* Botão da marca: o azul-marinho #183049 sumiria no cartão escuro, então
+     o AZUL sobe (aqui pode, porque a tinta text-blue-* vira regra de classe
+     lá embaixo e ganha do var por especificidade). */
+  --color-blue-500: #3f6ea3;
+  --color-blue-600: #35608f;
+  --color-blue-700: #2b5079;
 }
 :root[data-largura='larga'] {
   --largura-app: 80rem;
 }
 :root[data-largura='cheia'] {
   --largura-app: 100%;
+}
+
+/* ── Tintas 600/700 no escuro (Fatia 7) ───────────────────────────────────
+   Nestes dois degraus a MESMA cor da paleta é fundo de botão sólido
+   (bg-red-600, bg-green-600…) e tinta de texto (text-red-600 sobre um
+   fundo claro). Não dá pra virar a variável pros dois lados, então aqui
+   vira só o papel de TEXTO, por classe — que ganha do utilitário por
+   especificidade e deixa os botões sólidos em paz.
+   Fora daqui: text-*-800/900 já viraram na variável (lá em cima), porque
+   naqueles degraus a cor só é usada como texto. */
+:root[data-theme='dark'] .text-blue-600,
+:root[data-theme='dark'] .hover\:text-blue-600:hover,
+:root[data-theme='dark'] .group:hover .group-hover\:text-blue-600 {
+  color: #8fb0d0;
+}
+:root[data-theme='dark'] .text-blue-700,
+:root[data-theme='dark'] .hover\:text-blue-700:hover {
+  color: #9db7d4;
+}
+:root[data-theme='dark'] .text-red-500,
+:root[data-theme='dark'] .text-red-600,
+:root[data-theme='dark'] .hover\:text-red-600:hover {
+  color: #f87171;
+}
+:root[data-theme='dark'] .text-red-700,
+:root[data-theme='dark'] .hover\:text-red-700:hover {
+  color: #fca5a5;
+}
+:root[data-theme='dark'] .text-amber-600 {
+  color: #fbbf24;
+}
+:root[data-theme='dark'] .text-amber-700 {
+  color: #fcd34d;
+}
+:root[data-theme='dark'] .text-green-600 {
+  color: #4ade80;
+}
+:root[data-theme='dark'] .text-green-700 {
+  color: #86efac;
+}
+:root[data-theme='dark'] .text-purple-600 {
+  color: #c084fc;
+}
+:root[data-theme='dark'] .text-purple-700 {
+  color: #d8b4fe;
+}
+:root[data-theme='dark'] .text-cyan-700 {
+  color: #67e8f9;
+}
+:root[data-theme='dark'] .text-orange-700 {
+  color: #fdba74;
+}
+:root[data-theme='dark'] .text-yellow-700 {
+  color: #fde047;
+}
+:root[data-theme='dark'] .text-emerald-700 {
+  color: #6ee7b7;
 }

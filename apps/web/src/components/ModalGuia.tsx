@@ -160,10 +160,10 @@ export default function ModalGuia({
           // ---- Sucesso: baixar o PDF ----
           <div className="text-center">
             <p className="text-5xl">🧾</p>
-            <h2 className="mt-3 text-lg font-semibold tracking-tight text-gray-900">
+            <h2 className="mt-3 text-lg font-semibold tracking-tight text-[var(--texto)]">
               Guia {guia.numero} gerada!
             </h2>
-            <p className="mt-1 text-sm text-gray-500">
+            <p className="mt-1 text-sm text-[var(--texto-2)]">
               {guia.notas} nota{guia.notas > 1 ? 's' : ''} de {guia.fornecedor_nome} ·{' '}
               {dinheiro(guia.valor_total)}
             </p>
@@ -186,7 +186,7 @@ export default function ModalGuia({
             <button
               type="button"
               onClick={onFechar}
-              className="mt-2 w-full rounded-full px-4 py-2.5 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-100"
+              className="mt-2 w-full rounded-full px-4 py-2.5 text-sm font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
             >
               Fechar
             </button>
@@ -194,18 +194,18 @@ export default function ModalGuia({
         ) : (
           // ---- Formulário ----
           <>
-            <h2 className="text-lg font-semibold tracking-tight text-gray-900">
+            <h2 className="text-lg font-semibold tracking-tight text-[var(--texto)]">
               Gerar guia de pagamento
             </h2>
-            <p className="mt-1 text-sm text-gray-500">
+            <p className="mt-1 text-sm text-[var(--texto-2)]">
               {notas.length} nota{notas.length > 1 ? 's' : ''} de{' '}
-              <span className="font-medium text-gray-800">{nomeFornecedor}</span>{' '}
+              <span className="font-medium text-[var(--texto)]">{nomeFornecedor}</span>{' '}
               ({formatarCnpj(cnpjFornecedor)}) · total{' '}
-              <span className="font-semibold text-gray-900">{dinheiro(total)}</span>
+              <span className="font-semibold text-[var(--texto)]">{dinheiro(total)}</span>
             </p>
 
             <div className="mt-5">
-              <label className="mb-1.5 block text-sm font-medium text-gray-700">
+              <label className="mb-1.5 block text-sm font-medium text-[var(--texto-medio)]">
                 Vencimento <span className="text-red-500">*</span>
               </label>
               <input
@@ -217,7 +217,7 @@ export default function ModalGuia({
                 }}
                 className={campo}
               />
-              <p className="mt-1 text-xs text-gray-500">
+              <p className="mt-1 text-xs text-[var(--texto-2)]">
                 {prazoFornecedor
                   ? `Sugestão: hoje + ${prazoFornecedor} dias (condição de pagamento deste fornecedor) — ajuste se precisar.`
                   : `Sugestão: hoje + ${config?.guia_vencimento_dias ?? 7} dias — ajuste se precisar.`}
@@ -225,9 +225,9 @@ export default function ModalGuia({
             </div>
 
             {fornecedor?.forma_pagamento && (
-              <p className="mt-3 text-sm text-gray-600">
+              <p className="mt-3 text-sm text-[var(--texto-medio)]">
                 Forma de pagamento combinada:{' '}
-                <span className="font-medium text-gray-800">
+                <span className="font-medium text-[var(--texto)]">
                   {fornecedor.forma_pagamento === 'boleto'
                     ? 'Boleto'
                     : fornecedor.forma_pagamento === 'pix'
@@ -238,17 +238,17 @@ export default function ModalGuia({
             )}
 
             {/* Dados de pagamento */}
-            <div className="mt-5 rounded-2xl bg-gray-50 p-4">
-              <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">
+            <div className="mt-5 rounded-2xl bg-[var(--fundo-sutil)] p-4">
+              <p className="text-xs font-semibold uppercase tracking-wide text-[var(--texto-2)]">
                 Dados para pagamento
               </p>
               {carregandoFornecedor ? (
-                <div className="mt-3 h-5 w-48 animate-pulse rounded bg-gray-200" />
+                <div className="mt-3 h-5 w-48 animate-pulse rounded bg-[var(--fundo-sutil-3)]" />
               ) : !manual && fornecedor ? (
-                <div className="mt-2 space-y-1 text-sm text-gray-700">
+                <div className="mt-2 space-y-1 text-sm text-[var(--texto-medio)]">
                   {fornecedor.pix_tipo && fornecedor.pix_chave && (
                     <p>
-                      <span className="text-gray-500">Pix ({ROTULO_PIX[fornecedor.pix_tipo]}):</span>{' '}
+                      <span className="text-[var(--texto-2)]">Pix ({ROTULO_PIX[fornecedor.pix_tipo]}):</span>{' '}
                       <span className="font-medium">
                         {fornecedor.pix_tipo === 'cnpj'
                           ? formatarCnpj(fornecedor.pix_chave)
@@ -258,12 +258,12 @@ export default function ModalGuia({
                   )}
                   {fornecedor.banco_conta && (
                     <p>
-                      <span className="text-gray-500">Conta:</span>{' '}
+                      <span className="text-[var(--texto-2)]">Conta:</span>{' '}
                       {fornecedor.banco_nome} · ag. {fornecedor.banco_agencia} · conta{' '}
                       {fornecedor.banco_conta}
                     </p>
                   )}
-                  <p className="pt-1 text-xs text-gray-500">
+                  <p className="pt-1 text-xs text-[var(--texto-2)]">
                     Do cadastro do fornecedor.{' '}
                     <button
                       type="button"
@@ -318,7 +318,7 @@ export default function ModalGuia({
                       className={campo}
                     />
                   </div>
-                  <label className="flex cursor-pointer items-center gap-2 text-sm text-gray-700">
+                  <label className="flex cursor-pointer items-center gap-2 text-sm text-[var(--texto-medio)]">
                     <input
                       type="checkbox"
                       checked={salvarNoCadastro}
@@ -342,7 +342,7 @@ export default function ModalGuia({
                 type="button"
                 onClick={onFechar}
                 disabled={gerar.isPending}
-                className="flex-1 rounded-full px-4 py-2.5 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-100"
+                className="flex-1 rounded-full px-4 py-2.5 text-sm font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
               >
                 Cancelar
               </button>

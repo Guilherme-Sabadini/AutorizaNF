@@ -1,3 +1,6 @@
+import {
+  ClipboardText,
+} from '@phosphor-icons/react'
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { useCustoNota } from '../hooks/queries'
@@ -40,8 +43,8 @@ function LinhaAchado({ a }: { a: AchadoCusto }) {
     <div className="rounded-2xl border border-amber-200 bg-amber-50/60 p-4">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <p className="truncate font-medium text-gray-800">{a.descricao}</p>
-          <p className="mt-0.5 text-sm text-gray-600">
+          <p className="truncate font-medium text-[var(--texto)]">{a.descricao}</p>
+          <p className="mt-0.5 text-sm text-[var(--texto-medio)]">
             Veio a <strong>{reais(a.preco_atual)}</strong> — o normal é {reais(a.preco_justo)} (
             <strong className="text-amber-700">+{a.excesso_pct}%</strong>)
           </p>
@@ -56,12 +59,12 @@ function LinhaAchado({ a }: { a: AchadoCusto }) {
       </div>
 
       <div className="mt-3 grid grid-cols-2 gap-2 text-sm">
-        <div className="rounded-xl bg-white/70 p-2.5">
-          <p className="text-gray-500">A mais nesta nota</p>
-          <p className="font-semibold text-gray-800">{reais(a.excesso_nesta_nota)}</p>
+        <div className="rounded-xl bg-[var(--fundo-elevado)]/70 p-2.5">
+          <p className="text-[var(--texto-2)]">A mais nesta nota</p>
+          <p className="font-semibold text-[var(--texto)]">{reais(a.excesso_nesta_nota)}</p>
         </div>
-        <div className="rounded-xl bg-white/70 p-2.5">
-          <p className="text-gray-500">Custo em 12 meses</p>
+        <div className="rounded-xl bg-[var(--fundo-elevado)]/70 p-2.5">
+          <p className="text-[var(--texto-2)]">Custo em 12 meses</p>
           <p className="font-semibold text-red-700">{reais(a.custo_futuro_12m)}</p>
         </div>
       </div>
@@ -75,7 +78,7 @@ function LinhaAchado({ a }: { a: AchadoCusto }) {
       </button>
       {aberto && (
         <div className="mt-2">
-          <p className="whitespace-pre-wrap rounded-xl bg-white p-3 text-sm text-gray-700">
+          <p className="whitespace-pre-wrap rounded-xl bg-[var(--fundo-elevado)] p-3 text-sm text-[var(--texto-medio)]">
             {a.contestacao}
           </p>
           <button
@@ -83,7 +86,7 @@ function LinhaAchado({ a }: { a: AchadoCusto }) {
             onClick={() => copiar(a.contestacao)}
             className="btn-primary mt-2 w-full"
           >
-            📋 Copiar contestação
+            <ClipboardText className="inline align-[-0.15em]" /> Copiar contestação
           </button>
         </div>
       )}
@@ -105,12 +108,12 @@ export default function CardCustoNota({ notaId }: { notaId: string }) {
   return (
     <div className="card p-6">
       <div className="mb-1 flex items-center justify-between gap-2">
-        <h2 className="text-lg font-semibold text-gray-800">👁️ O Olho — custo</h2>
+        <h2 className="text-lg font-semibold text-[var(--texto)]">👁️ O Olho — custo</h2>
         <span className="rounded-full bg-red-100 px-2.5 py-1 text-xs font-semibold text-red-700">
           {data.achados.length} {data.achados.length === 1 ? 'item acima' : 'itens acima'} do normal
         </span>
       </div>
-      <p className="mb-4 text-sm text-gray-600">
+      <p className="mb-4 text-sm text-[var(--texto-medio)]">
         Comparado ao que você costuma pagar deste fornecedor por cada item.
       </p>
 

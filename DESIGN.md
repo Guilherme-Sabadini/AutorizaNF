@@ -128,10 +128,9 @@ Regras:
   gestor e a do estoque são usadas com a mão, no pátio).
 - **Press tátil:** `transform: scale(.96)` + leve queda de opacidade, com
   `--mola-curta`. Todo botão e todo cartão clicável.
-- **Vibração (haptic):** `navigator.vibrate(8)` num toque de confirmação.
-  ⚠️ **Não funciona em iPhone** — o Safari do iOS nunca expôs a API, e o truque
-  do checkbox foi fechado no iOS 26.5. Então vibração é **bônus no Android**,
-  nunca o único retorno. O retorno visual sempre existe sozinho.
+- **Vibração (haptic): NÃO usar.** Decisão do Guilherme (22/07/2026): o celular
+  **não deve vibrar** em nenhuma ação. O retorno de toque é **sempre só visual**
+  (o press que encolhe/esmaece já basta). Não chamar `navigator.vibrate`.
 - **Sem hover como informação essencial:** no celular não existe hover. Hover é
   enfeite; o estado real vem de selo, cor ou texto.
 - `touch-action: manipulation` nos alvos (mata o atraso de 300ms e o zoom por
@@ -194,9 +193,33 @@ Contraste mínimo **4.5:1** em texto (o projeto já corrigiu isso uma vez, de
 `gray-400` pra `gray-500` — não regrida).
 
 **Modo escuro:** com os papéis definidos, o escuro é só um segundo mapa de
-valores em `@media (prefers-color-scheme: dark)`. Enquanto os papéis não
-existirem em todas as telas, **não ligue o modo escuro pela metade** — meia
-tela escura é pior que nenhuma.
+valores. Enquanto os papéis não existirem em todas as telas, **não ligue o
+modo escuro pela metade** — meia tela escura é pior que nenhuma.
+
+*(Feito em 23/07/2026: o segundo mapa vive em `:root[data-theme='dark']` no
+`index.css`, e não em `@media (prefers-color-scheme: dark)` — assim a pessoa
+escolhe claro/escuro/automático em Configurações em vez de obedecer ao
+sistema à força. O “automático” consulta o `prefers-color-scheme` no
+`lib/tema.ts`.)*
+
+**Cor de SIGNIFICADO ≠ cor de papel.** Papel é a estrutura da tela
+(`--fundo`, `--texto`, `--separador`). Significado é o que a cor *diz*:
+âmbar = atenção, vermelho = perigo, verde = ok, azul = marca. Significado
+continua vindo da paleta (`bg-amber-50`, `text-red-700`) — não force token de
+papel nela. O que o escuro faz é virar essa paleta pelo outro lado, na
+variável, dentro do `:root[data-theme='dark']`:
+
+- **50 / 100 / 200 / 300** (fundo de faixa, selo e borda) viram versões
+  ESCURAS da mesma cor;
+- **800 / 900** (que no projeto só aparecem como texto) viram tinta CLARA;
+- **500 / 600 / 700 NÃO podem virar na variável**: nesses degraus a mesma cor
+  é fundo de botão sólido (`bg-red-600`) *e* tinta de texto (`text-red-600`).
+  A tinta é tratada por regra de classe (`[data-theme='dark'] .text-red-600`),
+  que ganha do utilitário por especificidade e deixa o botão em paz.
+
+Ao criar uma tela nova, use os degraus como sempre — isso já está resolvido no
+`index.css`. Só cuide de **não** usar um degrau 500/600/700 novo como texto sem
+conferir se ele tem regra de classe no escuro.
 
 ---
 

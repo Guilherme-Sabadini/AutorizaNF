@@ -2,6 +2,24 @@
 // celular. Mobile-first, sem login. Fluxo: valida o link → (se o gestor tem
 // PIN) pede o PIN → mostra a FILA de notas pendentes do gestor → ele
 // autoriza/recusa uma a uma. Boleto e vencimento NUNCA aparecem aqui.
+import {
+  Alarm,
+  ArrowsClockwise,
+  CellSignalHigh,
+  CheckCircle,
+  ClipboardText,
+  FileText,
+  Key,
+  Keyboard,
+  Lock,
+  Microphone,
+  NotePencil,
+  Package,
+  Paperclip,
+  StopCircle,
+  Warning,
+  XCircle,
+} from '@phosphor-icons/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { toast } from 'sonner'
@@ -31,36 +49,41 @@ type Fase =
 
 function Moldura({ children }: { children: React.ReactNode }) {
   return (
-    <div className="flex min-h-screen flex-col bg-gray-100 font-sans antialiased">
-      <header className="bg-white px-5 pb-4 pt-6 text-center shadow-sm">
+    <div className="flex min-h-screen flex-col bg-[var(--fundo-sutil-2)] font-sans antialiased">
+      <header className="bg-[var(--fundo-elevado)] px-5 pb-4 pt-6 text-center shadow-sm">
         <img src="/blue-logo.png" alt="Blue" className="mx-auto mb-2 h-10 w-auto object-contain" />
-        <p className="text-xs font-medium uppercase tracking-widest text-gray-500">
+        <p className="text-xs font-medium uppercase tracking-widest text-[var(--texto-2)]">
           Barbieri Transportes
         </p>
-        <h1 className="mt-1 text-lg font-semibold tracking-tight text-gray-900">
+        <h1 className="mt-1 text-lg font-semibold tracking-tight text-[var(--texto)]">
           Autorização de Nota Fiscal
         </h1>
       </header>
       <main className="mx-auto w-full max-w-md flex-1 px-4 py-6">{children}</main>
-      <footer className="pb-6 text-center text-xs text-gray-500">Uso interno · Setor fiscal</footer>
+      <footer className="pb-6 text-center text-xs text-[var(--texto-2)]">Uso interno · Setor fiscal</footer>
     </div>
   )
 }
 
 function CartaoMensagem({
-  emoji,
+  Icone,
   titulo,
   children,
+  cor,
 }: {
-  emoji: string
+  Icone: typeof CheckCircle
   titulo: string
   children?: React.ReactNode
+  /** classe de cor do ícone (o padrão é o cinza do texto secundário) */
+  cor?: string
 }) {
   return (
     <div className="animate-fade-in card p-8 text-center">
-      <p className="text-4xl">{emoji}</p>
-      <h2 className="mt-3 text-lg font-semibold text-gray-900">{titulo}</h2>
-      {children && <div className="mt-2 text-sm text-gray-500">{children}</div>}
+      <p className={`text-4xl ${cor ?? 'text-[var(--texto-2)]'}`}>
+        <Icone className="mx-auto" weight="light" />
+      </p>
+      <h2 className="mt-3 text-lg font-semibold text-[var(--texto)]">{titulo}</h2>
+      {children && <div className="mt-2 text-sm text-[var(--texto-2)]">{children}</div>}
     </div>
   )
 }
@@ -71,8 +94,14 @@ function CartaoResultado({ resultado }: { resultado: 'autorizada' | 'recusada' }
   const autorizada = resultado === 'autorizada'
   return (
     <div className="animate-fade-in card p-10 text-center">
-      <p className="text-6xl">{autorizada ? '✅' : '❌'}</p>
-      <h2 className="mt-4 text-xl font-semibold text-gray-900">
+      <p className={`text-6xl ${autorizada ? 'text-green-600' : 'text-red-600'}`}>
+        {autorizada ? (
+          <CheckCircle className="mx-auto" weight="fill" />
+        ) : (
+          <XCircle className="mx-auto" weight="fill" />
+        )}
+      </p>
+      <h2 className="mt-4 text-xl font-semibold text-[var(--texto)]">
         {autorizada ? 'Nota autorizada!' : 'Nota recusada.'}
       </h2>
     </div>
@@ -225,24 +254,24 @@ function GravadorAudio({
 
   if (fase === 'gravando') {
     return (
-      <div className="mt-3 rounded-2xl bg-gray-50 p-5 text-center">
+      <div className="mt-3 rounded-2xl bg-[var(--fundo-sutil)] p-5 text-center">
         <div className="flex items-center justify-center gap-3">
           <span className="h-4 w-4 animate-pulse rounded-full bg-red-600" />
-          <span className="text-3xl font-semibold tabular-nums text-gray-900">{cronometro}</span>
-          <span className="text-sm text-gray-500">/ 1:30</span>
+          <span className="text-3xl font-semibold tabular-nums text-[var(--texto)]">{cronometro}</span>
+          <span className="text-sm text-[var(--texto-2)]">/ 1:30</span>
         </div>
-        <p className="mt-2 text-sm text-gray-600">Gravando… fale o motivo com calma.</p>
+        <p className="mt-2 text-sm text-[var(--texto-medio)]">Gravando… fale o motivo com calma.</p>
         <button
           type="button"
           onClick={pararGravacao}
-          className="mt-4 flex min-h-16 w-full items-center justify-center rounded-full bg-gray-900 text-base font-semibold text-white transition-colors hover:bg-gray-700"
+          className="mt-4 flex min-h-16 w-full items-center justify-center rounded-full bg-[var(--acao-forte)] text-base font-semibold text-white transition-colors hover:bg-[var(--acao-forte-hover)]"
         >
-          ⏹ Parar e revisar
+          <StopCircle className="inline align-[-0.15em]" /> Parar e revisar
         </button>
         <button
           type="button"
           onClick={() => aoEscrever()}
-          className="mt-2 flex min-h-11 w-full items-center justify-center text-sm font-medium text-gray-500 hover:underline"
+          className="mt-2 flex min-h-11 w-full items-center justify-center text-sm font-medium text-[var(--texto-2)] hover:underline"
         >
           Prefiro escrever
         </button>
@@ -252,9 +281,9 @@ function GravadorAudio({
 
   if (fase === 'transcrevendo') {
     return (
-      <div className="mt-3 rounded-2xl bg-gray-50 p-6 text-center">
+      <div className="mt-3 rounded-2xl bg-[var(--fundo-sutil)] p-6 text-center">
         <div className="mx-auto h-8 w-8 animate-spin rounded-full border-[3px] border-blue-200 border-t-blue-600" />
-        <p className="mt-3 text-sm font-medium text-gray-700">Entendendo o áudio…</p>
+        <p className="mt-3 text-sm font-medium text-[var(--texto-medio)]">Entendendo o áudio…</p>
       </div>
     )
   }
@@ -262,8 +291,8 @@ function GravadorAudio({
   // fase === 'conferir'
   return (
     <div className="mt-3">
-      <p className="text-sm font-medium text-gray-800">Foi isso que você disse?</p>
-      <p className="mt-2 rounded-2xl bg-gray-50 p-4 text-lg leading-relaxed text-gray-900">
+      <p className="text-sm font-medium text-[var(--texto)]">Foi isso que você disse?</p>
+      <p className="mt-2 rounded-2xl bg-[var(--fundo-sutil)] p-4 text-lg leading-relaxed text-[var(--texto)]">
         “{transcricao}”
       </p>
       {!confirmarOk && (
@@ -276,7 +305,7 @@ function GravadorAudio({
           type="button"
           onClick={() => aoConfirmar(transcricao, audioKey)}
           disabled={!confirmarOk || enviando}
-          className={`flex min-h-16 items-center justify-center rounded-full text-base font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:bg-gray-300 ${corBotao}`}
+          className={`flex min-h-16 items-center justify-center rounded-full text-base font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:bg-[var(--desabilitado)] ${corBotao}`}
         >
           {enviando ? 'Enviando…' : rotuloConfirmar}
         </button>
@@ -284,17 +313,17 @@ function GravadorAudio({
           type="button"
           onClick={() => void iniciar()}
           disabled={enviando}
-          className="flex min-h-16 items-center justify-center rounded-full border border-gray-200 bg-white text-base font-semibold text-gray-700 transition-colors hover:bg-gray-50"
+          className="flex min-h-16 items-center justify-center rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] text-base font-semibold text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil)]"
         >
-          🎤 Gravar de novo
+          <Microphone className="inline align-[-0.15em]" /> Gravar de novo
         </button>
         <button
           type="button"
           onClick={() => aoEscrever(transcricao)}
           disabled={enviando}
-          className="flex min-h-11 w-full items-center justify-center text-sm font-medium text-gray-500 hover:underline"
+          className="flex min-h-11 w-full items-center justify-center text-sm font-medium text-[var(--texto-2)] hover:underline"
         >
-          ⌨️ Prefiro escrever (dá pra corrigir o texto)
+          <Keyboard className="inline align-[-0.15em]" /> Prefiro escrever (dá pra corrigir o texto)
         </button>
       </div>
     </div>
@@ -413,7 +442,7 @@ function CartaoNota({
       {nota.alerta_recusa && (
         <div className="mt-3 rounded-2xl border border-orange-200 bg-orange-50 p-4">
           <p className="text-sm font-semibold text-orange-900">
-            ⚠ Uma nota parecida deste fornecedor já foi recusada
+            <Warning className="inline align-[-0.15em]" /> Uma nota parecida deste fornecedor já foi recusada
             {nota.alerta_recusa.data ? ` em ${dataBr(nota.alerta_recusa.data)}` : ''}.
           </p>
           {nota.alerta_recusa.motivo && (
@@ -427,59 +456,61 @@ function CartaoNota({
           decidir (Etapa A2/B2). Quando ainda não existe, o emitente e o valor
           abaixo (ambos grandes) já dão o essencial, então não mostramos nada. */}
       {nota.resumo_ia && (
-        <p className="mt-3 rounded-2xl bg-blue-50 p-4 text-base leading-relaxed text-gray-800">
+        <p className="mt-3 rounded-2xl bg-blue-50 p-4 text-base leading-relaxed text-[var(--texto)]">
           {nota.resumo_ia}
         </p>
       )}
-      <h2 className="mt-3 text-lg font-semibold leading-snug text-gray-900">
+      <h2 className="mt-3 text-lg font-semibold leading-snug text-[var(--texto)]">
         {nota.emitente_nome ?? '(emitente não informado)'}
       </h2>
-      <p className="mt-0.5 text-sm text-gray-500">{cnpj(nota.emitente_cnpj)}</p>
+      <p className="mt-0.5 text-sm text-[var(--texto-2)]">{cnpj(nota.emitente_cnpj)}</p>
 
-      <div className="mt-4 rounded-2xl bg-gray-50 p-4 text-center">
-        <p className="text-xs uppercase tracking-wide text-gray-500">Valor</p>
-        <p className="mt-1 text-3xl font-semibold tracking-tight text-gray-900">
+      <div className="mt-4 rounded-2xl bg-[var(--fundo-sutil)] p-4 text-center">
+        <p className="text-xs uppercase tracking-wide text-[var(--texto-2)]">Valor</p>
+        <p className="mt-1 text-3xl font-semibold tracking-tight text-[var(--texto)]">
           {dinheiro(nota.valor)}
         </p>
       </div>
 
       <dl className="mt-4 grid grid-cols-2 gap-x-3 gap-y-3 text-sm">
         <div>
-          <dt className="text-xs text-gray-500">Número / Série</dt>
-          <dd className="mt-0.5 text-gray-800">
+          <dt className="text-xs text-[var(--texto-2)]">Número / Série</dt>
+          <dd className="mt-0.5 text-[var(--texto)]">
             {nota.numero ?? '—'}
             {nota.serie ? ` / ${nota.serie}` : ''}
           </dd>
         </div>
         <div>
-          <dt className="text-xs text-gray-500">Emissão</dt>
-          <dd className="mt-0.5 text-gray-800">{dataBr(nota.data_emissao)}</dd>
+          <dt className="text-xs text-[var(--texto-2)]">Emissão</dt>
+          <dd className="mt-0.5 text-[var(--texto)]">{dataBr(nota.data_emissao)}</dd>
         </div>
         {nota.uf_emitente && (
           <div>
-            <dt className="text-xs text-gray-500">UF do emitente</dt>
-            <dd className="mt-0.5 text-gray-800">{nota.uf_emitente}</dd>
+            <dt className="text-xs text-[var(--texto-2)]">UF do emitente</dt>
+            <dd className="mt-0.5 text-[var(--texto)]">{nota.uf_emitente}</dd>
           </div>
         )}
         {nota.placas.length > 0 && (
           <div>
-            <dt className="text-xs text-gray-500">
+            <dt className="text-xs text-[var(--texto-2)]">
               {nota.placas.length > 1 ? 'Placas' : 'Placa'}
             </dt>
-            <dd className="mt-0.5 font-mono text-gray-800">{nota.placas.join(' · ')}</dd>
+            <dd className="mt-0.5 font-mono text-[var(--texto)]">{nota.placas.join(' · ')}</dd>
           </div>
         )}
         {nota.natureza_operacao && (
           <div className="col-span-2">
-            <dt className="text-xs text-gray-500">Natureza da operação</dt>
-            <dd className="mt-0.5 text-gray-800">{nota.natureza_operacao}</dd>
+            <dt className="text-xs text-[var(--texto-2)]">Natureza da operação</dt>
+            <dd className="mt-0.5 text-[var(--texto)]">{nota.natureza_operacao}</dd>
           </div>
         )}
       </dl>
 
       {nota.placa_ausente && (
         <div className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 p-4">
-          <p className="text-sm font-medium text-amber-800">⚠ Falta a placa do veículo</p>
+          <p className="text-sm font-medium text-amber-800">
+            <Warning className="inline align-[-0.15em]" /> Falta a placa do veículo
+          </p>
           <div className="mt-2 flex gap-2">
             <input
               value={placaEdicao}
@@ -504,14 +535,16 @@ function CartaoNota({
           CÓDIGO (grande, mobile, opcional); sem a flag, a lista compacta */}
       {nota.itens.length > 0 && nota.pede_estoque ? (
         <div className="mt-4 rounded-2xl border border-blue-100 bg-blue-50/50 p-4">
-          <p className="text-sm font-semibold text-gray-800">📦 Códigos de estoque</p>
-          <p className="mt-0.5 text-xs text-gray-500">
+          <p className="text-sm font-semibold text-[var(--texto)]">
+            <Package className="inline align-[-0.15em]" /> Códigos de estoque
+          </p>
+          <p className="mt-0.5 text-xs text-[var(--texto-2)]">
             Digite o código de cada item (opcional — pode aprovar preenchendo só alguns).
           </p>
           <ul className="mt-3 space-y-3">
             {nota.itens.map((item) => (
               <li key={item.indice}>
-                <div className="flex items-baseline justify-between gap-3 text-sm text-gray-700">
+                <div className="flex items-baseline justify-between gap-3 text-sm text-[var(--texto-medio)]">
                   <span className="min-w-0">{item.descricao}</span>
                   {item.valor !== null && (
                     <span className="shrink-0 font-medium">{dinheiro(item.valor)}</span>
@@ -532,16 +565,16 @@ function CartaoNota({
         </div>
       ) : nota.itens.length > 0 ? (
         <div className="mt-4">
-          <p className="text-xs uppercase tracking-wide text-gray-500">Itens / serviços</p>
+          <p className="text-xs uppercase tracking-wide text-[var(--texto-2)]">Itens / serviços</p>
           <ul className="mt-2 space-y-1.5">
             {(mostrarTodosItens ? nota.itens : nota.itens.slice(0, 3)).map((item, i) => (
               <li
                 key={i}
-                className="flex items-baseline justify-between gap-3 text-xs text-gray-600"
+                className="flex items-baseline justify-between gap-3 text-xs text-[var(--texto-medio)]"
               >
                 <span className="truncate">{item.descricao}</span>
                 {item.valor !== null && (
-                  <span className="shrink-0 font-medium text-gray-700">
+                  <span className="shrink-0 font-medium text-[var(--texto-medio)]">
                     {dinheiro(item.valor)}
                   </span>
                 )}
@@ -560,8 +593,10 @@ function CartaoNota({
         </div>
       ) : nota.pede_estoque ? (
         <div className="mt-4 rounded-2xl border border-blue-100 bg-blue-50/50 p-4">
-          <p className="text-sm font-semibold text-gray-800">📦 Código de estoque</p>
-          <p className="mt-0.5 text-xs text-gray-500">
+          <p className="text-sm font-semibold text-[var(--texto)]">
+            <Package className="inline align-[-0.15em]" /> Código de estoque
+          </p>
+          <p className="mt-0.5 text-xs text-[var(--texto-2)]">
             Esta nota não tem itens separados — digite o código (opcional).
           </p>
           <input
@@ -579,31 +614,40 @@ function CartaoNota({
           href={urlArquivoPublico(token, nota.nota_id, acessoArquivos)}
           target="_blank"
           rel="noreferrer"
-          className="mt-4 block rounded-full border border-gray-200 bg-white py-2.5 text-center text-sm font-medium text-gray-700 transition-colors hover:bg-gray-50"
+          className="mt-4 block rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] py-2.5 text-center text-sm font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil)]"
         >
-          📄 Ver a nota (PDF)
+          <FileText className="inline align-[-0.15em]" /> Ver a nota (PDF)
         </a>
       )}
 
       {/* Anexos / Ordens de Serviço (Fase 3E): resumo da IA + abrir cada um */}
       {nota.anexos.length > 0 && (
-        <div className="mt-4 rounded-2xl bg-gray-50 p-4">
-          <p className="text-sm font-semibold text-gray-800">
-            📋 {nota.anexos.some((a) => a.tipo === 'os') ? 'Ordens de Serviço' : 'Anexos'}
+        <div className="mt-4 rounded-2xl bg-[var(--fundo-sutil)] p-4">
+          <p className="text-sm font-semibold text-[var(--texto)]">
+            <ClipboardText className="inline align-[-0.15em]" />{' '}
+            {nota.anexos.some((a) => a.tipo === 'os') ? 'Ordens de Serviço' : 'Anexos'}
           </p>
           <ul className="mt-2 space-y-2">
             {nota.anexos.map((a) => (
-              <li key={a.id} className="rounded-xl bg-white p-3">
+              <li key={a.id} className="rounded-xl bg-[var(--fundo-elevado)] p-3">
                 {a.resumo_ia && (
-                  <p className="text-sm leading-snug text-gray-800">{a.resumo_ia}</p>
+                  <p className="text-sm leading-snug text-[var(--texto)]">{a.resumo_ia}</p>
                 )}
                 <a
                   href={urlAnexoPublico(token, nota.nota_id, a.id, acessoArquivos)}
                   target="_blank"
                   rel="noreferrer"
-                  className={`${a.resumo_ia ? 'mt-2' : ''} flex min-h-11 items-center justify-center rounded-full border border-gray-200 bg-white px-4 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-50`}
+                  className={`${a.resumo_ia ? 'mt-2' : ''} flex min-h-11 items-center justify-center rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] px-4 text-sm font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil)]`}
                 >
-                  {a.tipo === 'os' ? '📋 Abrir Ordem de Serviço' : `📎 Abrir ${a.nome}`}
+                  {a.tipo === 'os' ? (
+                    <>
+                      <ClipboardText className="inline align-[-0.15em]" /> Abrir Ordem de Serviço
+                    </>
+                  ) : (
+                    <>
+                      <Paperclip className="inline align-[-0.15em]" /> Abrir {a.nome}
+                    </>
+                  )}
                 </a>
               </li>
             ))}
@@ -627,14 +671,14 @@ function CartaoNota({
               onClick={() => setEtapa('recusar')}
               className="flex min-h-16 items-center justify-center rounded-full bg-red-600 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-red-700"
             >
-              ❌ Recusar
+              <XCircle className="inline align-[-0.15em]" /> Recusar
             </button>
             <button
               type="button"
               onClick={() => setEtapa('confirmar')}
               className="flex min-h-16 items-center justify-center rounded-full bg-green-600 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-green-700"
             >
-              ✅ Autorizar
+              <CheckCircle className="inline align-[-0.15em]" /> Autorizar
             </button>
           </div>
           {/* C1: autorizar deixando uma ressalva/observação — botão ALARANJADO
@@ -644,14 +688,14 @@ function CartaoNota({
             onClick={() => setEtapa('ressalva')}
             className="mt-3 flex min-h-16 w-full items-center justify-center rounded-full bg-amber-500 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-amber-600"
           >
-            📝 Autorizar com ressalva
+            <NotePencil className="inline align-[-0.15em]" /> Autorizar com ressalva
           </button>
         </>
       )}
 
       {etapa === 'confirmar' && (
         <div className="mt-4">
-          <p className="text-center text-sm text-gray-600">
+          <p className="text-center text-sm text-[var(--texto-medio)]">
             Confirma a autorização de {dinheiro(nota.valor)}?
           </p>
           <div className="mt-3 grid grid-cols-1 gap-2">
@@ -659,7 +703,7 @@ function CartaoNota({
               type="button"
               onClick={() => responder('autorizar')}
               disabled={enviando}
-              className="flex min-h-16 items-center justify-center rounded-full bg-green-600 text-sm font-semibold text-white transition-colors hover:bg-green-700 disabled:bg-gray-300"
+              className="flex min-h-16 items-center justify-center rounded-full bg-green-600 text-sm font-semibold text-white transition-colors hover:bg-green-700 disabled:bg-[var(--desabilitado)]"
             >
               {enviando ? 'Enviando…' : 'Sim, autorizar'}
             </button>
@@ -667,7 +711,7 @@ function CartaoNota({
               type="button"
               onClick={() => setEtapa('resumo')}
               disabled={enviando}
-              className="flex min-h-11 items-center justify-center rounded-full text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100"
+              className="flex min-h-11 items-center justify-center rounded-full text-sm font-medium text-[var(--texto-2)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
             >
               Voltar
             </button>
@@ -677,23 +721,23 @@ function CartaoNota({
 
       {etapa === 'recusar' && (
         <div className="mt-4">
-          <p className="text-sm font-medium text-gray-800">Por que está recusando?</p>
+          <p className="text-sm font-medium text-[var(--texto)]">Por que está recusando?</p>
 
           {modoMotivo === 'escolha' && (
             <div className="mt-3 grid grid-cols-1 gap-2">
               <button
                 type="button"
                 onClick={() => setModoMotivo('voz')}
-                className="flex min-h-16 items-center justify-center rounded-full bg-gray-900 text-base font-semibold text-white transition-colors hover:bg-gray-700"
+                className="flex min-h-16 items-center justify-center rounded-full bg-[var(--acao-forte)] text-base font-semibold text-white transition-colors hover:bg-[var(--acao-forte-hover)]"
               >
-                🎤 Gravar o motivo
+                <Microphone className="inline align-[-0.15em]" /> Gravar o motivo
               </button>
               <button
                 type="button"
                 onClick={() => setModoMotivo('texto')}
-                className="flex min-h-16 items-center justify-center rounded-full border border-gray-200 bg-white text-base font-semibold text-gray-700 transition-colors hover:bg-gray-50"
+                className="flex min-h-16 items-center justify-center rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] text-base font-semibold text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil)]"
               >
-                ⌨️ Escrever
+                <Keyboard className="inline align-[-0.15em]" /> Escrever
               </button>
               <button
                 type="button"
@@ -702,7 +746,7 @@ function CartaoNota({
                   setModoMotivo('escolha')
                   setMotivo('')
                 }}
-                className="flex min-h-11 items-center justify-center rounded-full text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100"
+                className="flex min-h-11 items-center justify-center rounded-full text-sm font-medium text-[var(--texto-2)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
               >
                 Voltar
               </button>
@@ -733,14 +777,14 @@ function CartaoNota({
                 onChange={(e) => setMotivo(e.target.value)}
                 rows={3}
                 placeholder="Mínimo de 10 caracteres…"
-                className="mt-2 w-full rounded-2xl border border-gray-200 bg-white p-3 text-base text-gray-800 outline-none placeholder:text-gray-400 focus:border-red-300 focus:ring-2 focus:ring-red-100"
+                className="mt-2 w-full rounded-2xl border border-[var(--separador)] bg-[var(--fundo-elevado)] p-3 text-base text-[var(--texto)] outline-none placeholder:text-[var(--texto-3)] focus:border-red-300 focus:ring-2 focus:ring-red-100"
               />
               <div className="mt-2 grid grid-cols-1 gap-2">
                 <button
                   type="button"
                   onClick={() => responder('recusar', { motivo })}
                   disabled={!motivoOk || enviando}
-                  className="flex min-h-16 items-center justify-center rounded-full bg-red-600 text-sm font-semibold text-white transition-colors hover:bg-red-700 disabled:cursor-not-allowed disabled:bg-gray-300"
+                  className="flex min-h-16 items-center justify-center rounded-full bg-red-600 text-sm font-semibold text-white transition-colors hover:bg-red-700 disabled:cursor-not-allowed disabled:bg-[var(--desabilitado)]"
                 >
                   {enviando ? 'Enviando…' : 'Confirmar recusa'}
                 </button>
@@ -752,7 +796,7 @@ function CartaoNota({
                     setMotivo('')
                   }}
                   disabled={enviando}
-                  className="flex min-h-11 items-center justify-center rounded-full text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100"
+                  className="flex min-h-11 items-center justify-center rounded-full text-sm font-medium text-[var(--texto-2)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
                 >
                   Voltar
                 </button>
@@ -764,8 +808,8 @@ function CartaoNota({
 
       {etapa === 'ressalva' && (
         <div className="mt-4">
-          <p className="text-sm font-medium text-gray-800">Autorizar com uma observação</p>
-          <p className="mt-0.5 text-xs text-gray-500">
+          <p className="text-sm font-medium text-[var(--texto)]">Autorizar com uma observação</p>
+          <p className="mt-0.5 text-xs text-[var(--texto-2)]">
             A nota é autorizada normalmente — a observação fica registrada pro escritório.
           </p>
 
@@ -774,16 +818,16 @@ function CartaoNota({
               <button
                 type="button"
                 onClick={() => setModoRessalva('voz')}
-                className="flex min-h-16 items-center justify-center rounded-full bg-gray-900 text-base font-semibold text-white transition-colors hover:bg-gray-700"
+                className="flex min-h-16 items-center justify-center rounded-full bg-[var(--acao-forte)] text-base font-semibold text-white transition-colors hover:bg-[var(--acao-forte-hover)]"
               >
-                🎤 Gravar a observação
+                <Microphone className="inline align-[-0.15em]" /> Gravar a observação
               </button>
               <button
                 type="button"
                 onClick={() => setModoRessalva('texto')}
-                className="flex min-h-16 items-center justify-center rounded-full border border-gray-200 bg-white text-base font-semibold text-gray-700 transition-colors hover:bg-gray-50"
+                className="flex min-h-16 items-center justify-center rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] text-base font-semibold text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil)]"
               >
-                ⌨️ Escrever
+                <Keyboard className="inline align-[-0.15em]" /> Escrever
               </button>
               <button
                 type="button"
@@ -792,7 +836,7 @@ function CartaoNota({
                   setModoRessalva('escolha')
                   setRessalvaTexto('')
                 }}
-                className="flex min-h-11 items-center justify-center rounded-full text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100"
+                className="flex min-h-11 items-center justify-center rounded-full text-sm font-medium text-[var(--texto-2)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
               >
                 Voltar
               </button>
@@ -802,7 +846,7 @@ function CartaoNota({
           {modoRessalva === 'voz' && (
             <GravadorAudio
               transcrever={transcrever}
-              rotuloConfirmar="✅ Autorizar com esta observação"
+              rotuloConfirmar="Autorizar com esta observação"
               corConfirmar="green"
               enviando={enviando}
               minimoCaracteres={1}
@@ -823,16 +867,22 @@ function CartaoNota({
                 onChange={(e) => setRessalvaTexto(e.target.value)}
                 rows={3}
                 placeholder="Ex.: valor um pouco acima do combinado, mas liberei."
-                className="mt-2 w-full rounded-2xl border border-gray-200 bg-white p-3 text-base text-gray-800 outline-none placeholder:text-gray-400 focus:border-green-300 focus:ring-2 focus:ring-green-100"
+                className="mt-2 w-full rounded-2xl border border-[var(--separador)] bg-[var(--fundo-elevado)] p-3 text-base text-[var(--texto)] outline-none placeholder:text-[var(--texto-3)] focus:border-green-300 focus:ring-2 focus:ring-green-100"
               />
               <div className="mt-2 grid grid-cols-1 gap-2">
                 <button
                   type="button"
                   onClick={() => responder('autorizar', { ressalva: ressalvaTexto })}
                   disabled={ressalvaTexto.trim() === '' || enviando}
-                  className="flex min-h-16 items-center justify-center rounded-full bg-green-600 text-sm font-semibold text-white transition-colors hover:bg-green-700 disabled:cursor-not-allowed disabled:bg-gray-300"
+                  className="flex min-h-16 items-center justify-center rounded-full bg-green-600 text-sm font-semibold text-white transition-colors hover:bg-green-700 disabled:cursor-not-allowed disabled:bg-[var(--desabilitado)]"
                 >
-                  {enviando ? 'Enviando…' : '✅ Autorizar com observação'}
+                  {enviando ? (
+                    'Enviando…'
+                  ) : (
+                    <>
+                      <CheckCircle className="inline align-[-0.15em]" /> Autorizar com observação
+                    </>
+                  )}
                 </button>
                 <button
                   type="button"
@@ -842,7 +892,7 @@ function CartaoNota({
                     setRessalvaTexto('')
                   }}
                   disabled={enviando}
-                  className="flex min-h-11 items-center justify-center rounded-full text-sm font-medium text-gray-500 transition-colors hover:bg-gray-100"
+                  className="flex min-h-11 items-center justify-center rounded-full text-sm font-medium text-[var(--texto-2)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
                 >
                   Voltar
                 </button>
@@ -890,7 +940,7 @@ function TecladoNumerico({
           <span
             key={i}
             className={`h-3.5 w-3.5 rounded-full border-2 transition-colors ${
-              i < valor.length ? 'border-blue-600 bg-blue-600' : 'border-gray-300'
+              i < valor.length ? 'border-blue-600 bg-blue-600' : 'border-[var(--separador-forte)]'
             }`}
           />
         ))}
@@ -905,7 +955,7 @@ function TecladoNumerico({
               type="button"
               aria-label={t === '⌫' ? 'Apagar' : `Dígito ${t}`}
               onClick={() => (t === '⌫' ? apagar() : digitar(t))}
-              className="min-h-16 rounded-2xl bg-gray-50 text-xl font-semibold text-gray-800 transition-colors hover:bg-gray-100"
+              className="min-h-16 rounded-2xl bg-[var(--fundo-sutil)] text-xl font-semibold text-[var(--texto)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
             >
               {t}
             </button>
@@ -1061,7 +1111,7 @@ export default function PaginaGestor() {
   if (fase === 'invalido') {
     return (
       <Moldura>
-        <CartaoMensagem emoji="🔒" titulo="Link inválido">
+        <CartaoMensagem Icone={Lock} titulo="Link inválido">
           Este link não existe ou foi digitado errado. Confira a mensagem recebida ou
           peça um novo link ao setor fiscal.
         </CartaoMensagem>
@@ -1072,7 +1122,7 @@ export default function PaginaGestor() {
   if (fase === 'erro_conexao') {
     return (
       <Moldura>
-        <CartaoMensagem emoji="📶" titulo="Sem conexão">
+        <CartaoMensagem Icone={CellSignalHigh} titulo="Sem conexão">
           <p>Não foi possível conectar. Verifique sua internet e tente novamente.</p>
           <button
             type="button"
@@ -1089,7 +1139,7 @@ export default function PaginaGestor() {
   if (fase === 'expirado') {
     return (
       <Moldura>
-        <CartaoMensagem emoji="⏰" titulo="Este link expirou">
+        <CartaoMensagem Icone={Alarm} titulo="Este link expirou">
           Por segurança, o link vale por 7 dias. Peça ao setor fiscal para reenviar.
         </CartaoMensagem>
       </Moldura>
@@ -1099,7 +1149,7 @@ export default function PaginaGestor() {
   if (fase === 'substituido') {
     return (
       <Moldura>
-        <CartaoMensagem emoji="🔄" titulo="Link substituído">
+        <CartaoMensagem Icone={ArrowsClockwise} titulo="Link substituído">
           Um link mais novo foi gerado. Use o link mais recente que você recebeu no
           WhatsApp.
         </CartaoMensagem>
@@ -1117,11 +1167,13 @@ export default function PaginaGestor() {
           }}
           className="animate-fade-in card p-8"
         >
-          <p className="text-center text-4xl">🔑</p>
-          <h2 className="mt-3 text-center text-lg font-semibold text-gray-900">
+          <p className="text-center text-4xl text-[var(--texto-2)]">
+            <Key className="mx-auto" weight="light" />
+          </p>
+          <h2 className="mt-3 text-center text-lg font-semibold text-[var(--texto)]">
             {gestorNome ? `Olá, ${gestorNome}!` : 'Área do gestor'}
           </h2>
-          <p className="mt-1 text-center text-sm text-gray-500">
+          <p className="mt-1 text-center text-sm text-[var(--texto-2)]">
             Digite seu PIN para ver as notas que precisam da sua autorização.
           </p>
           <TecladoNumerico valor={pin} aoAlterar={setPin} />
@@ -1142,7 +1194,11 @@ export default function PaginaGestor() {
   if (pendentes.length === 0) {
     return (
       <Moldura>
-        <CartaoMensagem emoji="✅" titulo={respondidas > 0 ? 'Tudo respondido!' : 'Nada pendente'}>
+        <CartaoMensagem
+          Icone={CheckCircle}
+          cor="text-green-600"
+          titulo={respondidas > 0 ? 'Tudo respondido!' : 'Nada pendente'}
+        >
           {respondidas > 0
             ? 'Você respondeu todas as notas. Pode fechar esta página — o setor fiscal já foi informado.'
             : 'Não há notas aguardando sua autorização no momento.'}
@@ -1169,11 +1225,11 @@ export default function PaginaGestor() {
             onClick={() => setFoco(focoSeguro - 1)}
             disabled={!temAnterior || navegando}
             aria-label="Nota anterior"
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-gray-200 bg-white text-lg text-gray-600 shadow-sm transition-colors hover:bg-gray-50 disabled:opacity-30"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] text-lg text-[var(--texto-medio)] shadow-sm transition-colors hover:bg-[var(--fundo-sutil)] disabled:opacity-30"
           >
             ‹
           </button>
-          <p className="text-center text-xs font-medium uppercase tracking-wide text-gray-500">
+          <p className="text-center text-xs font-medium uppercase tracking-wide text-[var(--texto-2)]">
             Nota {focoSeguro + 1} de {pendentes.length} pendente{pendentes.length > 1 ? 's' : ''}
             {respondidas > 0 && ` · ${respondidas} respondida${respondidas > 1 ? 's' : ''}`}
           </p>
@@ -1182,7 +1238,7 @@ export default function PaginaGestor() {
             onClick={() => setFoco(focoSeguro + 1)}
             disabled={!temProxima || navegando}
             aria-label="Próxima nota"
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-gray-200 bg-white text-lg text-gray-600 shadow-sm transition-colors hover:bg-gray-50 disabled:opacity-30"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] text-lg text-[var(--texto-medio)] shadow-sm transition-colors hover:bg-[var(--fundo-sutil)] disabled:opacity-30"
           >
             ›
           </button>

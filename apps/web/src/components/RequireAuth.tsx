@@ -48,7 +48,7 @@ export default function RequireAuth() {
 
   if (status === 'verificando') {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-gray-100 text-sm text-gray-500">
+      <div className="flex min-h-screen items-center justify-center bg-[var(--fundo-sutil-2)] text-sm text-[var(--texto-2)]">
         Carregando…
       </div>
     )

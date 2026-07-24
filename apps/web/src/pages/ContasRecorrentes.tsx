@@ -1,6 +1,9 @@
 // Contas a pagar recorrentes (Etapa 5): notas marcadas como recorrentes, com o
 // PRÓXIMO vencimento projetado e semáforo de urgência. É o "lembrete" visual —
 // o envio por email virá numa etapa futura (Bloco 4).
+import {
+  Bell,
+} from '@phosphor-icons/react'
 import { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
@@ -32,7 +35,7 @@ function LinhasSkeleton() {
   return (
     <>
       {[0, 1, 2].map((i) => (
-        <tr key={i} className="border-t border-gray-100">
+        <tr key={i} className="border-t border-[var(--separador)]">
           {Array.from({ length: 6 }).map((_, j) => (
             <td key={j} className="px-4 py-3.5">
               <div className="skeleton h-4 w-full max-w-24" />
@@ -107,8 +110,8 @@ function ModalAlerta({
         onClick={(e) => e.stopPropagation()}
       >
         <div>
-          <h2 className="text-lg font-semibold text-gray-900">Lembrete de vencimento</h2>
-          <p className="mt-1 text-sm text-gray-500">
+          <h2 className="text-lg font-semibold text-[var(--texto)]">Lembrete de vencimento</h2>
+          <p className="mt-1 text-sm text-[var(--texto-2)]">
             {conta.emitente_nome ?? 'Conta recorrente'} — o sino avisa 1 vez por dia, a partir de
             "dias antes", pelo número de repetições.
           </p>
@@ -116,7 +119,7 @@ function ModalAlerta({
 
         <div className="grid grid-cols-2 gap-3">
           <div>
-            <label className="mb-1 block text-sm font-medium text-gray-700">Dias antes</label>
+            <label className="mb-1 block text-sm font-medium text-[var(--texto-medio)]">Dias antes</label>
             <input
               type="number"
               min={0}
@@ -127,7 +130,7 @@ function ModalAlerta({
             />
           </div>
           <div>
-            <label className="mb-1 block text-sm font-medium text-gray-700">Repetições</label>
+            <label className="mb-1 block text-sm font-medium text-[var(--texto-medio)]">Repetições</label>
             <input
               type="number"
               min={1}
@@ -140,7 +143,7 @@ function ModalAlerta({
         </div>
 
         <div>
-          <label className="mb-1 block text-sm font-medium text-gray-700">
+          <label className="mb-1 block text-sm font-medium text-[var(--texto-medio)]">
             Vencimento do próximo mês (opcional)
           </label>
           <input
@@ -149,19 +152,19 @@ function ModalAlerta({
             onChange={(e) => setVencManual(e.target.value)}
             className="campo"
           />
-          <p className="mt-1 text-xs text-gray-500">
+          <p className="mt-1 text-xs text-[var(--texto-2)]">
             Vazio = o sistema projeta pela periodicidade.
           </p>
         </div>
 
-        <label className="flex cursor-pointer items-start gap-3 rounded-2xl bg-gray-50 p-4">
+        <label className="flex cursor-pointer items-start gap-3 rounded-2xl bg-[var(--fundo-sutil)] p-4">
           <input
             type="checkbox"
             checked={programado}
             onChange={(e) => setProgramado(e.target.checked)}
             className="mt-0.5 h-4 w-4 accent-blue-600"
           />
-          <span className="text-sm text-gray-700">
+          <span className="text-sm text-[var(--texto-medio)]">
             <strong>Programado</strong> — já deixei essa conta agendada no banco; o sino{' '}
             <strong>para</strong> de avisar sobre ela.
           </span>
@@ -172,7 +175,7 @@ function ModalAlerta({
             type="button"
             onClick={aoFechar}
             disabled={salvando}
-            className="rounded-full px-4 py-2 text-sm font-medium text-gray-600 hover:bg-gray-100"
+            className="rounded-full px-4 py-2 text-sm font-medium text-[var(--texto-medio)] hover:bg-[var(--fundo-sutil-2)]"
           >
             Cancelar
           </button>
@@ -226,22 +229,22 @@ export default function ContasRecorrentes() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-gray-900">
+          <h1 className="text-2xl font-semibold tracking-tight text-[var(--texto)]">
             Contas a pagar
           </h1>
-          <p className="mt-1 text-sm text-gray-500">
+          <p className="mt-1 text-sm text-[var(--texto-2)]">
             Contas recorrentes (energia, aluguel, seguro, GNRE…) com o próximo
             vencimento. Marque uma nota como recorrente ao cadastrá-la.
           </p>
         </div>
         {!carregando && contas.length > 0 && (
           <div className="card px-6 py-4 text-right">
-            <p className="text-xs uppercase tracking-wide text-gray-500">
+            <p className="text-xs uppercase tracking-wide text-[var(--texto-2)]">
               Vencendo já
             </p>
             <p
               className={`text-2xl font-semibold tracking-tight ${
-                urgentes > 0 ? 'text-red-600' : 'text-gray-900'
+                urgentes > 0 ? 'text-red-600' : 'text-[var(--texto)]'
               }`}
             >
               {urgentes}
@@ -260,7 +263,7 @@ export default function ContasRecorrentes() {
         <div className="overflow-x-auto">
           <table className="w-full min-w-max text-left text-sm">
             <thead>
-              <tr className="text-xs font-medium uppercase tracking-wide text-gray-500">
+              <tr className="text-xs font-medium uppercase tracking-wide text-[var(--texto-2)]">
                 <th className="px-4 py-3.5">Vencimento</th>
                 <th className="px-4 py-3.5">Situação</th>
                 <th className="px-4 py-3.5">Fornecedor</th>
@@ -274,9 +277,9 @@ export default function ContasRecorrentes() {
               {carregando ? (
                 <LinhasSkeleton />
               ) : contas.length === 0 ? (
-                <tr className="border-t border-gray-100">
+                <tr className="border-t border-[var(--separador)]">
                   <td colSpan={7} className="px-4 py-14 text-center">
-                    <p className="text-sm text-gray-500">
+                    <p className="text-sm text-[var(--texto-2)]">
                       Nenhuma conta recorrente ainda. Ao cadastrar uma{' '}
                       <Link to="/nova" className="font-medium text-blue-600 hover:underline">
                         nova nota
@@ -293,9 +296,9 @@ export default function ContasRecorrentes() {
                     <tr
                       key={conta.id}
                       onClick={() => navigate(`/notas/${conta.id}`)}
-                      className="cursor-pointer border-t border-gray-100 transition-colors hover:bg-gray-50"
+                      className="cursor-pointer border-t border-[var(--separador)] transition-colors hover:bg-[var(--fundo-sutil)]"
                     >
-                      <td className="px-4 py-3.5 font-medium text-gray-900">
+                      <td className="px-4 py-3.5 font-medium text-[var(--texto)]">
                         {dataBr(conta.proximo_vencimento)}
                       </td>
                       <td className="px-4 py-3.5">
@@ -306,18 +309,18 @@ export default function ContasRecorrentes() {
                           {URGENCIA_LABEL[nivel]}
                         </span>
                       </td>
-                      <td className="max-w-64 truncate px-4 py-3.5 text-gray-800">
+                      <td className="max-w-64 truncate px-4 py-3.5 text-[var(--texto)]">
                         {conta.emitente_nome ?? '—'}
                       </td>
-                      <td className="px-4 py-3.5 text-gray-600">
+                      <td className="px-4 py-3.5 text-[var(--texto-medio)]">
                         {conta.categoria ? rotuloCategoria(conta.categoria) : '—'}
                       </td>
-                      <td className="px-4 py-3.5 text-gray-600">
+                      <td className="px-4 py-3.5 text-[var(--texto-medio)]">
                         {conta.recorrencia
                           ? RECORRENCIA_LABEL[conta.recorrencia] ?? conta.recorrencia
                           : '—'}
                       </td>
-                      <td className="px-4 py-3.5 font-medium text-gray-900">
+                      <td className="px-4 py-3.5 font-medium text-[var(--texto)]">
                         {dinheiro(conta.boleto_valor ?? conta.valor)}
                       </td>
                       <td className="px-4 py-3.5">
@@ -330,10 +333,10 @@ export default function ContasRecorrentes() {
                           className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
                             conta.alerta && !conta.alerta.programado
                               ? 'border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100'
-                              : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-100'
+                              : 'border-[var(--separador)] bg-[var(--fundo-elevado)] text-[var(--texto-medio)] hover:bg-[var(--fundo-sutil-2)]'
                           }`}
                         >
-                          🔔 {resumoAlerta(conta)}
+                          <Bell className="inline align-[-0.15em]" /> {resumoAlerta(conta)}
                         </button>
                       </td>
                     </tr>

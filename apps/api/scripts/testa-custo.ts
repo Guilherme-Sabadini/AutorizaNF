@@ -1,6 +1,7 @@
 // Testes do motor de movimento de preço (lib/custo.ts) — cálculo puro.
 // Rodar da pasta apps/api com:
 //   node --experimental-strip-types scripts/testa-custo.ts
+import { dataDaCompra } from '../src/lib/custo-consulta.ts';
 import {
   analisarSeriePreco,
   compararFornecedores,
@@ -14,6 +15,8 @@ import {
   extrairNumeroPeca,
   compararProdutosEntreFornecedores,
   mudancasDePreco,
+  panoramaProdutos,
+  panoramaMovimento,
   custoPorVeiculo,
   fichaVeiculo,
   chaveProduto,
@@ -25,6 +28,14 @@ import {
   comprasDoProduto,
   classificarPeca,
   trocasPrecipitadas,
+  resolverCategoriaItem,
+  aplicarFiltros,
+  melhorFornecedorPorCategoria,
+  sugerirJuncoes,
+  gastoPorCategoria,
+  itensCarosDoFornecedor,
+  type CanonicoParaJuntar,
+  type RegraCategoriaPeca,
   type VeiculoFrota,
   type PontoPreco,
   type CompraItem,
@@ -742,6 +753,392 @@ console.log('\n--- Etapa 9: troca precipitada de peça essencial ---');
   );
   verificar('Troca: marca quando a categoria é só sugestão',
     sugerida.length === 1 && sugerida[0].categoria_confirmada === false);
+}
+
+// ---------- Fatia 2: categoria do item + filtros em memória ----------
+console.log('\n--- Categoria do item e filtros (Fatia 2) ---');
+{
+  const regras: RegraCategoriaPeca[] = [
+    { categoria: 'filtros', palavras: ['filtro'], compativel_entre_anos: true },
+    { categoria: 'pneus', palavras: ['pneu'], compativel_entre_anos: false },
+  ];
+
+  // resolverCategoriaItem: confirmada manda sobre a sugestão.
+  const conf = resolverCategoriaItem({ categoria_confirmada: 'Pneus', descricao: 'FILTRO DE OLEO' }, regras);
+  verificar('Categoria: confirmada vence a sugestão', conf.categoria === 'pneus' && conf.confirmada === true);
+  const sug = resolverCategoriaItem({ categoria_confirmada: null, descricao: 'FILTRO DE OLEO' }, regras);
+  verificar('Categoria: sem confirmada, sugere por nome', sug.categoria === 'filtros' && sug.confirmada === false);
+  const nada = resolverCategoriaItem({ categoria_confirmada: null, descricao: 'PARAFUSO' }, regras);
+  verificar('Categoria: nada casa → null', nada.categoria === null && nada.confirmada === false);
+
+  const it = (over: Partial<ItemHistorico>): ItemHistorico => ({
+    cnpj: '111', fornecedor: 'F', ncm: '1', codigo: null, descricao: 'FILTRO',
+    unidade: 'UN', quantidade: 1, preco: 100, data: '2026-07-20', status: 'autorizada',
+    ...over,
+  });
+  const A = it({ cnpj: '111', descricao: 'FILTRO', placa: 'ABC1D23', modelo: 'NIJU X', ano: 2020, data: '2026-07-20' });
+  const B = it({ cnpj: '222', descricao: 'PNEU', placa: 'XYZ4E56', modelo: 'NIJU X', ano: 2022, data: '2026-07-19', status: 'recusada' });
+  const C = it({ cnpj: '111', descricao: 'FILTRO', placa: 'DEF4G56', modelo: 'VOLVO', ano: 2019, data: '2026-01-01' });
+  const todos = [A, B, C];
+  const agora = Date.parse('2026-07-22T00:00:00Z');
+
+  verificar('Filtro: recusada fica de fora por padrão',
+    aplicarFiltros(todos, {}, regras, agora).length === 2);
+  verificar('Filtro: incluirRecusada traz tudo',
+    aplicarFiltros(todos, { incluirRecusada: true }, regras, agora).length === 3);
+  verificar('Filtro: por CNPJ (ignora pontuação)',
+    aplicarFiltros(todos, { cnpj: '11.1' }, regras, agora).length === 2);
+  verificar('Filtro: por categoria sugerida',
+    aplicarFiltros(todos, { categoria: 'filtros' }, regras, agora).length === 2);
+  verificar('Filtro: por modelo (normaliza a entrada)',
+    aplicarFiltros(todos, { modelo: 'niju-x' }, regras, agora).length === 1);
+  verificar('Filtro: por janela de dias',
+    aplicarFiltros(todos, { dias: 7 }, regras, agora).length === 1);
+  verificar('Filtro: por placa',
+    aplicarFiltros(todos, { placa: 'abc1d23' }, regras, agora).length === 1);
+}
+
+// ---------- Fatia 5: melhor fornecedor por categoria (F1) ----------
+console.log('\n--- Melhor fornecedor por categoria (F1) ---');
+{
+  const regras: RegraCategoriaPeca[] = [
+    { categoria: 'filtros', palavras: ['filtro'], compativel_entre_anos: true },
+  ];
+  const itens: ItemHistorico[] = [
+    // Categoria "filtros": mesmo produto (ncm FIL) de 2 fornecedores; Barato < Caro.
+    item({ cnpj: '1', fornecedor: 'Barato', ncm: 'FIL', descricao: 'FILTRO OLEO', preco: 1000, data: '2026-05-01' }),
+    item({ cnpj: '1', fornecedor: 'Barato', ncm: 'FIL', descricao: 'FILTRO OLEO', preco: 1000, data: '2026-06-01' }),
+    item({ cnpj: '2', fornecedor: 'Caro', ncm: 'FIL', descricao: 'FILTRO OLEO', preco: 1300, data: '2026-05-15' }),
+    item({ cnpj: '2', fornecedor: 'Caro', ncm: 'FIL', descricao: 'FILTRO OLEO', preco: 1300, data: '2026-06-15' }),
+    // Sem categoria (nenhuma palavra casa) → ignorado.
+    item({ cnpj: '3', fornecedor: 'Outro', ncm: 'XX', descricao: 'PARAFUSO', preco: 50 }),
+  ];
+  const cats = melhorFornecedorPorCategoria(itens, regras);
+  const filtros = cats.find((x) => x.categoria === 'filtros');
+  verificar('Melhor/categoria: só agrupa item com categoria', cats.length === 1 && !!filtros);
+  verificar('Melhor/categoria: aponta o mais barato', filtros?.melhor?.fornecedor === 'Barato');
+  verificar('Melhor/categoria: 2 fornecedores comparáveis', (filtros?.comparaveis ?? 0) === 2);
+}
+
+// ---------- Panoramas: NADA some em silêncio (modo "Tudo" da tela) ----------
+console.log('\n--- panoramaProdutos (ver tudo) ---');
+{
+  const itens: ItemHistorico[] = [
+    // A: dá pra economizar (1000 x 1150)
+    item({ cnpj: '1', fornecedor: 'Barato', ncm: 'A', preco: 1000 }),
+    item({ cnpj: '2', fornecedor: 'Caro', ncm: 'A', preco: 1150 }),
+    // B: os dois cobram igual → EMPATE (antes sumia)
+    item({ cnpj: '1', fornecedor: 'X', ncm: 'B', preco: 500 }),
+    item({ cnpj: '2', fornecedor: 'Y', ncm: 'B', preco: 500 }),
+    // D: um fornecedor só → SEM COMPARAÇÃO (antes sumia)
+    item({ cnpj: '1', fornecedor: 'Único', ncm: 'D', preco: 700 }),
+  ];
+  const todos = panoramaProdutos(itens);
+  const a = todos.find((l) => l.ncm === 'A');
+  const b = todos.find((l) => l.ncm === 'B');
+  const d = todos.find((l) => l.ncm === 'D');
+
+  verificar('Panorama: os 3 grupos aparecem (nada some)', todos.length === 3);
+  verificar('Panorama: A é oportunidade', a?.estado === 'oportunidade');
+  verificar('Panorama: B é empate', b?.estado === 'empate');
+  verificar('Panorama: empate não inventa economia', b?.economia_anual === 0 && b?.economia_pct === 0);
+  verificar('Panorama: empate explica o motivo', !!b?.motivo && b.motivo.includes('mesmo preço'));
+  verificar('Panorama: D é sem_comparacao', d?.estado === 'sem_comparacao');
+  verificar('Panorama: sem_comparacao explica o motivo', !!d?.motivo && d.motivo.includes('Só '));
+  verificar('Panorama: oportunidade vem primeiro', todos[0]?.estado === 'oportunidade');
+  verificar(
+    'Panorama: a lente enxuta é subconjunto do panorama',
+    compararProdutosEntreFornecedores(itens).length ===
+      todos.filter((l) => l.estado === 'oportunidade').length,
+  );
+}
+
+console.log('\n--- panoramaMovimento (sobe, cai, neutro, curto) ---');
+{
+  const subiu: ItemHistorico[] = [
+    item({ cnpj: '9', codigo: 'S1', preco: 1000, data: '2026-01-01' }),
+    item({ cnpj: '9', codigo: 'S1', preco: 1000, data: '2026-02-01' }),
+    item({ cnpj: '9', codigo: 'S1', preco: 1300, data: '2026-03-01' }),
+  ];
+  const caiu: ItemHistorico[] = [
+    item({ cnpj: '8', codigo: 'C1', preco: 1000, data: '2026-01-01' }),
+    item({ cnpj: '8', codigo: 'C1', preco: 1000, data: '2026-02-01' }),
+    item({ cnpj: '8', codigo: 'C1', preco: 700, data: '2026-03-01' }),
+  ];
+  const parado: ItemHistorico[] = [
+    item({ cnpj: '7', codigo: 'N1', preco: 900, data: '2026-01-01' }),
+    item({ cnpj: '7', codigo: 'N1', preco: 900, data: '2026-02-01' }),
+  ];
+  const uma: ItemHistorico[] = [item({ cnpj: '6', codigo: 'U1', preco: 400, data: '2026-01-01' })];
+
+  const todos = panoramaMovimento([...subiu, ...caiu, ...parado, ...uma]);
+  const s1 = todos.find((l) => l.chave.endsWith('S1'));
+  const c1 = todos.find((l) => l.chave.endsWith('C1'));
+  const n1 = todos.find((l) => l.chave.endsWith('N1'));
+  const u1 = todos.find((l) => l.chave.endsWith('U1'));
+
+  verificar('Movimento: os 4 produtos aparecem', todos.length === 4);
+  verificar('Movimento: subida marcada', s1?.estado === 'subiu' && s1.variacao_pct > 0);
+  verificar('Movimento: QUEDA aparece (antes sumia)', c1?.estado === 'caiu');
+  verificar('Movimento: queda tem variação NEGATIVA', (c1?.variacao_pct ?? 0) < 0);
+  verificar('Movimento: queda tem impacto negativo (você economiza)', (c1?.impacto_anual ?? 0) < 0);
+  verificar('Movimento: preço parado é neutro', n1?.estado === 'neutro');
+  verificar('Movimento: neutro explica que não mudou', !!n1?.motivo && n1.motivo.includes('Mesmo preço'));
+  verificar('Movimento: uma compra só é histórico curto', u1?.estado === 'historico_curto');
+  verificar('Movimento: histórico curto não inventa preço anterior', u1?.preco_anterior === null);
+  verificar('Movimento: subida vem antes da queda na ordem', (todos.indexOf(s1!) < todos.indexOf(c1!)));
+  verificar(
+    'Movimento: a lente enxuta só traz subida',
+    mudancasDePreco([...subiu, ...caiu, ...parado, ...uma]).every((m) => m.variacao_pct > 0),
+  );
+  // limiar configurável: com 40% a subida de 30% vira neutro
+  const frouxo = panoramaMovimento(subiu, 40).find((l) => l.chave.endsWith('S1'));
+  verificar('Movimento: limiar maior joga a subida pra neutro', frouxo?.estado === 'neutro');
+}
+
+// ---------- Auditoria de 23/07/2026: as regras que faziam a tela mentir ------
+// Cada bloco abaixo nasceu de um caso REAL encontrado em produção. Se algum
+// quebrar, a área Custo voltou a afirmar coisa que os dados não sustentam.
+{
+  console.log('');
+  console.log('--- Auditoria: histórico falso dentro de UMA nota ---');
+
+  // Caso PNEUFER: duas linhas do mesmo código na MESMA nota, preços muito
+  // diferentes. Antes virava "subiu 757%"; é uma compra só.
+  const mesmaNota: ItemHistorico[] = [
+    item({ cnpj: '9', codigo: 'CH', nota_id: 'nf-1', descricao: 'CHUMBO 150', preco: 210, data: '2026-05-01' }),
+    item({ cnpj: '9', codigo: 'CH', nota_id: 'nf-1', descricao: 'CHUMBO 150', preco: 1800, data: '2026-05-01' }),
+  ];
+  const umaNota = panoramaMovimento(mesmaNota)[0];
+  verificar('Nota única: 2 linhas da mesma nota NÃO viram movimento de preço', umaNota?.estado === 'historico_curto');
+  verificar('Nota única: conta 1 compra (notas), não 2 linhas', umaNota?.compras === 1 && umaNota.linhas === 2);
+  verificar('Nota única: o motivo explica que veio tudo na mesma nota', !!umaNota?.motivo.includes('MESMA nota'));
+
+  // Caso IMPÉRIO: o fornecedor usa o mesmo cProd pra produtos DIFERENTES.
+  const codigoBagunçado: ItemHistorico[] = [
+    item({ cnpj: '9', codigo: '0001', nota_id: 'nf-2', descricao: 'BOMBA DE OLEO', preco: 203963, data: '2026-05-02' }),
+    item({ cnpj: '9', codigo: '0001', nota_id: 'nf-2', descricao: 'TRAVA ROSCA', preco: 6854, data: '2026-05-02' }),
+  ];
+  const bagunca = panoramaMovimento(codigoBagunçado)[0];
+  verificar('Código repetido: vira estado próprio, não variação', bagunca?.estado === 'codigo_reutilizado');
+  verificar('Código repetido: não inventa preço anterior', bagunca?.preco_anterior === null);
+
+  // Duas NOTAS distintas continuam sendo movimento de verdade.
+  const duasNotas: ItemHistorico[] = [
+    item({ cnpj: '9', codigo: 'OK', nota_id: 'nf-3', preco: 1000, data: '2026-05-01' }),
+    item({ cnpj: '9', codigo: 'OK', nota_id: 'nf-4', preco: 1500, data: '2026-06-01' }),
+  ];
+  verificar('Duas notas continuam virando movimento', panoramaMovimento(duasNotas)[0]?.estado === 'subiu');
+}
+
+{
+  console.log('');
+  console.log('--- Auditoria: matriz e filial são a MESMA empresa ---');
+  const matrizFilial: ItemHistorico[] = [
+    item({ cnpj: '17988730000145', fornecedor: 'ALIS', nota_id: 'a1', preco: 1000, data: '2026-05-01' }),
+    item({ cnpj: '17988730000307', fornecedor: 'ALIS', nota_id: 'a2', preco: 1000, data: '2026-06-01' }),
+  ];
+  const grupo = panoramaProdutos(matrizFilial)[0];
+  verificar('Matriz+filial: uma empresa só na comparação', grupo?.fornecedores.length === 1);
+  verificar('Matriz+filial: a tela sabe que são 2 unidades', grupo?.fornecedores[0].unidades === 2);
+  verificar('Matriz+filial: não inventa oportunidade', grupo?.estado === 'sem_comparacao');
+  verificar('Matriz+filial: ranking traz uma linha só', rankingFornecedores(matrizFilial).length === 1);
+  verificar(
+    'Matriz+filial: comparador recusa e explica',
+    compararDoisFornecedores(matrizFilial, '17988730000145', '17988730000307').mesma_empresa === true,
+  );
+}
+
+{
+  console.log('');
+  console.log('--- Auditoria: economia anual só com repetição de compra ---');
+  const compraUnica: ItemHistorico[] = [
+    item({ cnpj: '11111111000101', fornecedor: 'Barato', nota_id: 'u1', ncm: 'X', descricao: 'FILTRO', preco: 1000, quantidade: 1, data: '2026-05-01' }),
+    item({ cnpj: '22222222000102', fornecedor: 'Caro', nota_id: 'u2', ncm: 'X', descricao: 'FILTRO', preco: 1200, quantidade: 1, data: '2026-05-01' }),
+  ];
+  const solto = panoramaProdutos(compraUnica)[0];
+  verificar('Compra única: aponta a oportunidade', solto?.estado === 'oportunidade');
+  verificar('Compra única: NÃO projeta o ano (era ×12 no chute)', solto?.economia_anual === 0);
+  verificar('Compra única: marca a projeção como não confiável', solto?.projecao_confiavel === false);
+  verificar('Compra única: a diferença por unidade continua afirmada', solto?.economia_por_unidade === 200);
+
+  const repetida: ItemHistorico[] = [
+    ...compraUnica,
+    item({ cnpj: '22222222000102', fornecedor: 'Caro', nota_id: 'u3', ncm: 'X', descricao: 'FILTRO', preco: 1200, quantidade: 1, data: '2026-06-01' }),
+  ];
+  const comHistorico = panoramaProdutos(repetida)[0];
+  verificar('Com repetição: volta a projetar o ano', comHistorico?.economia_anual > 0);
+  verificar('Com repetição: projeção marcada como confiável', comHistorico?.projecao_confiavel === true);
+}
+
+{
+  console.log('');
+  console.log('--- Auditoria: diferença grande demais pra ser a mesma peça ---');
+  const duvidoso: ItemHistorico[] = [
+    item({ cnpj: '11111111000101', fornecedor: 'A', nota_id: 'd1', ncm: 'Y', descricao: 'ELEMENTO FILTRO OLEO', preco: 15789, quantidade: 1, data: '2026-05-01' }),
+    item({ cnpj: '22222222000102', fornecedor: 'B', nota_id: 'd2', ncm: 'Y', descricao: 'ELEMENTO FILTRO OLEO', preco: 42709, quantidade: 1, data: '2026-05-01' }),
+    item({ cnpj: '22222222000102', fornecedor: 'B', nota_id: 'd3', ncm: 'Y', descricao: 'ELEMENTO FILTRO OLEO', preco: 42709, quantidade: 1, data: '2026-06-01' }),
+  ];
+  const linhaDuvidosa = panoramaProdutos(duvidoso)[0];
+  verificar('Suspeita: 170% de diferença acende o alerta', linhaDuvidosa?.suspeita_item_diferente === true);
+  verificar('Suspeita: fica FORA da conta de economia', linhaDuvidosa?.economia_anual === 0);
+  verificar('Suspeita: o motivo manda conferir a peça', !!linhaDuvidosa?.motivo.includes('Confira'));
+  verificar(
+    'Suspeita: some da lente enxuta (não é achado confiável)',
+    compararProdutosEntreFornecedores(duvidoso).length === 0,
+  );
+  verificar(
+    'Suspeita: não contamina o índice de preço do fornecedor',
+    rankingFornecedores(duvidoso).every((f) => f.indice_preco === null),
+  );
+
+  // Identidade confirmada por uma pessoa (merge manual) dispensa a suspeita.
+  const confirmado = duvidoso.map((i) => ({
+    ...i,
+    canonico_id: 'canon-1',
+    identidade_confirmada: true,
+  }));
+  verificar(
+    'Suspeita: some quando alguém já confirmou que é a mesma peça',
+    panoramaProdutos(confirmado)[0]?.suspeita_item_diferente === false,
+  );
+}
+
+{
+  console.log('');
+  console.log('--- Auditoria: a data da compra é a EMISSÃO, não o cadastro ---');
+  verificar(
+    'Data: usa a emissão quando existe',
+    dataDaCompra('2026-06-10', '2026-07-13T10:00:00Z') === '2026-06-10',
+  );
+  verificar('Data: sem emissão, cai no cadastro', dataDaCompra(null, '2026-07-13T10:00:00Z') === '2026-07-13T10:00:00Z');
+  verificar('Data: emissão vazia cai no cadastro', dataDaCompra('  ', '2026-07-13T10:00:00Z') === '2026-07-13T10:00:00Z');
+  verificar('Data: emissão inválida cai no cadastro', dataDaCompra('31/02/2026', '2026-07-13T10:00:00Z') === '2026-07-13T10:00:00Z');
+  verificar(
+    'Data: emissão no FUTURO (erro de digitação) cai no cadastro',
+    dataDaCompra('2027-01-01', '2026-07-13T10:00:00Z') === '2026-07-13T10:00:00Z',
+  );
+  // Duas notas importadas no MESMO dia, emitidas em meses diferentes: a ordem da
+  // série tem que ser a da emissão (antes era a da importação).
+  const porEmissao: ItemHistorico[] = [
+    item({ cnpj: '5', codigo: 'E1', nota_id: 'e1', preco: 2000, data: dataDaCompra('2026-06-01', '2026-07-13T10:00:00Z') }),
+    item({ cnpj: '5', codigo: 'E1', nota_id: 'e2', preco: 1000, data: dataDaCompra('2026-07-05', '2026-07-13T09:00:00Z') }),
+  ];
+  const movimentoEmissao = panoramaMovimento(porEmissao)[0];
+  verificar('Data: a compra mais recente é a de emissão mais nova', movimentoEmissao?.preco_atual === 1000);
+  verificar('Data: e o preço caiu (não subiu)', movimentoEmissao?.estado === 'caiu');
+}
+
+{
+  console.log('');
+  console.log('--- Sugestão de junção de itens canônicos ---');
+  const canon = (o: Partial<CanonicoParaJuntar>): CanonicoParaJuntar => ({
+    id: 'x', nome: 'PECA', ncm: 'A', unidade: 'UN', fornecedores: ['1'], compras: 1, ...o,
+  });
+  // Mesmo número de peça em fornecedores diferentes = alta confiança.
+  const porPeca = sugerirJuncoes([
+    canon({ id: 'a', nome: '2277129 FILTRO COMB', fornecedores: ['111'] }),
+    canon({ id: 'b', nome: 'FILTRO COMB 2277129', fornecedores: ['222'] }),
+    canon({ id: 'c', nome: 'OUTRA COISA', fornecedores: ['333'] }),
+  ]);
+  verificar('Junção: acha o par pelo número de peça', porPeca.length === 1 && porPeca[0].itens.length === 2);
+  verificar('Junção: número de peça é confiança alta', porPeca[0].confianca === 'alta');
+  verificar('Junção: guarda o número de peça no motivo', porPeca[0].numero_peca === '2277129');
+
+  // Nome quase igual, mesma unidade, fornecedores diferentes = média.
+  const porNome = sugerirJuncoes([
+    canon({ id: 'a', nome: 'CORREIA DENTADA', ncm: 'A', fornecedores: ['111'] }),
+    canon({ id: 'b', nome: 'CORREIA DENTADA', ncm: 'B', fornecedores: ['222'] }),
+  ]);
+  verificar('Junção: nome igual com NCM diferente vira sugestão média', porNome.length === 1 && porNome[0].confianca === 'media');
+
+  // Não sugere quando juntar NÃO cria comparação (mesmo fornecedor).
+  const mesmoForn = sugerirJuncoes([
+    canon({ id: 'a', nome: '999999 PECA', fornecedores: ['111'] }),
+    canon({ id: 'b', nome: 'PECA 999999', fornecedores: ['111'] }),
+  ]);
+  verificar('Junção: ignora par do mesmo fornecedor (não rende comparação)', mesmoForn.length === 0);
+
+  // Unidade diferente não junta (litro × peça).
+  const unidadeDif = sugerirJuncoes([
+    canon({ id: 'a', nome: 'OLEO 15W40', unidade: 'L', fornecedores: ['111'] }),
+    canon({ id: 'b', nome: 'OLEO 15W40', unidade: 'UN', fornecedores: ['222'] }),
+  ]);
+  verificar('Junção: não junta unidades diferentes', unidadeDif.length === 0);
+
+  // Um canônico entra em no máximo uma sugestão (peça ganha do nome).
+  const semDup = sugerirJuncoes([
+    canon({ id: 'a', nome: '555555 CORREIA', fornecedores: ['111'] }),
+    canon({ id: 'b', nome: 'CORREIA 555555', fornecedores: ['222'] }),
+    canon({ id: 'c', nome: 'CORREIA', fornecedores: ['333'] }),
+  ]);
+  const totalItens = semDup.reduce((s, g) => s + g.itens.length, 0);
+  const idsUnicos = new Set(semDup.flatMap((g) => g.itens.map((i) => i.id)));
+  verificar('Junção: nenhum canônico aparece em 2 sugestões', totalItens === idsUnicos.size);
+}
+
+{
+  console.log('');
+  console.log('--- Gasto por categoria de peça (onde o dinheiro vai) ---');
+  const regrasCat: RegraCategoriaPeca[] = [
+    { categoria: 'freios', palavras: ['FREIO', 'PASTILHA'], compativel_entre_anos: true },
+    { categoria: 'filtros', palavras: ['FILTRO'], compativel_entre_anos: true },
+  ];
+  const agora = Date.parse('2026-07-23T12:00:00Z');
+  const d = (iso: string) => iso;
+  const gastoItens: ItemHistorico[] = [
+    // freios no período atual (últimos 90 dias) — confirmado
+    item({ descricao: 'PASTILHA FREIO', preco: 10000, quantidade: 2, data: d('2026-07-10'), categoria_confirmada: 'freios' }),
+    // filtro no período atual — só sugerido
+    item({ descricao: 'FILTRO OLEO', preco: 5000, quantidade: 1, data: d('2026-07-01') }),
+    // freios no período ANTERIOR (91-180 dias atrás de 23/07 = fev-abr) — variação
+    item({ descricao: 'FREIO LONA', preco: 4000, quantidade: 1, data: d('2026-03-01'), categoria_confirmada: 'freios' }),
+    // item sem categoria nenhuma no período atual
+    item({ descricao: 'PARAFUSO EXOTICO', preco: 3000, quantidade: 1, data: d('2026-07-05') }),
+  ];
+  const g = gastoPorCategoria(gastoItens, regrasCat, { agora, dias: 90 });
+  const freios = g.categorias.find((x) => x.categoria === 'freios');
+  const filtros = g.categorias.find((x) => x.categoria === 'filtros');
+  const naoClass = g.categorias.find((x) => x.categoria === 'não classificado');
+  verificar('Gasto/cat: soma freios do período (2×100)', freios?.total === 20000);
+  verificar('Gasto/cat: compara com o período anterior', freios?.variacao_pct === 400);
+  verificar('Gasto/cat: freios 100% confirmado', freios?.confirmada_pct === 100);
+  verificar('Gasto/cat: filtro sugerido conta mas confirmada_pct=0', filtros?.total === 5000 && filtros.confirmada_pct === 0);
+  verificar('Gasto/cat: item sem categoria vira "não classificado" (não some)', naoClass?.total === 3000);
+  verificar('Gasto/cat: total do período soma tudo', g.total === 28000);
+  verificar('Gasto/cat: % do total bate', freios?.pct === Math.round((20000 / 28000) * 100));
+  // Recusada fica de fora.
+  const comRecusada = gastoPorCategoria(
+    [...gastoItens, item({ descricao: 'FREIO CARO', preco: 99999, quantidade: 1, data: d('2026-07-11'), status: 'recusada', categoria_confirmada: 'freios' })],
+    regrasCat,
+    { agora, dias: 90 },
+  );
+  verificar('Gasto/cat: nota recusada não entra', comRecusada.total === 28000);
+}
+
+{
+  console.log('');
+  console.log('--- Onde o fornecedor cobra mais (munição de negociação) ---');
+  const uni = (n: number) => ({ ncm: 'Z', unidade: 'UN', quantidade: 1, data: '2026-07-01' as string, ...({} as object), preco: n });
+  const negoc: ItemHistorico[] = [
+    // FILTRO: A barato (100), B caro (150), com repetição pra projetar
+    item({ cnpj: '11111111000101', fornecedor: 'A', nota_id: 'n1', descricao: 'FILTRO', ...uni(10000) }),
+    item({ cnpj: '11111111000101', fornecedor: 'A', nota_id: 'n2', descricao: 'FILTRO', ...uni(10000) }),
+    item({ cnpj: '22222222000102', fornecedor: 'B CARO', nota_id: 'n3', descricao: 'FILTRO', ...uni(15000) }),
+    item({ cnpj: '22222222000102', fornecedor: 'B CARO', nota_id: 'n4', descricao: 'FILTRO', ...uni(15000) }),
+    // CORREIA: B é o mais barato aqui (não deve virar item caro pra B)
+    item({ cnpj: '33333333000103', fornecedor: 'C', nota_id: 'n5', descricao: 'CORREIA', ...uni(8000) }),
+    item({ cnpj: '22222222000102', fornecedor: 'B CARO', nota_id: 'n6', descricao: 'CORREIA', ...uni(5000) }),
+  ];
+  const dB = itensCarosDoFornecedor(negoc, '22222222000102');
+  verificar('Fornecedor caro: aparece o item em que ele cobra mais', dB.itens.some((i) => i.descricao === 'FILTRO'));
+  verificar('Fornecedor caro: NÃO aparece o item em que ele é o mais barato', !dB.itens.some((i) => i.descricao === 'CORREIA'));
+  const filtroB = dB.itens.find((i) => i.descricao === 'FILTRO');
+  verificar('Fornecedor caro: diferença 50%', filtroB?.diferenca_pct === 50);
+  verificar('Fornecedor caro: aponta quem é o mais barato', filtroB?.menor_fornecedor === 'A');
+  verificar('Fornecedor caro: casa por RAIZ (filial conta junto)', itensCarosDoFornecedor(negoc, '22222222000199').itens.length === dB.itens.length);
+  // Fornecedor que só tem o mais barato → nada a cobrar dele.
+  verificar('Fornecedor barato: sem itens caros', itensCarosDoFornecedor(negoc, '11111111000101').itens.length === 0);
 }
 
 // ---------- Resumo ----------

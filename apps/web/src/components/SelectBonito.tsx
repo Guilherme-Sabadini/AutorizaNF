@@ -81,14 +81,14 @@ export default function SelectBonito({
         aria-label={rotulo}
         aria-haspopup="listbox"
         aria-expanded={aberto}
-        className={`flex h-10 items-center justify-between gap-2 rounded-full border border-gray-200 bg-white px-4 text-sm text-gray-700 shadow-sm outline-none transition-colors hover:border-blue-300 focus:border-blue-400 focus:ring-2 focus:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-50 ${
+        className={`flex h-11 items-center justify-between gap-2 rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] px-4 text-sm text-[var(--texto-medio)] shadow-sm outline-none transition-colors hover:border-blue-300 focus:border-blue-400 focus:ring-2 focus:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-50 ${
           classeGatilho ?? ''
         }`}
       >
         <span className="truncate">{selecionada?.label ?? rotulo}</span>
         <svg
           aria-hidden="true"
-          className={`h-4 w-4 shrink-0 text-gray-500 transition-transform duration-200 ${aberto ? 'rotate-180' : ''}`}
+          className={`h-4 w-4 shrink-0 text-[var(--texto-2)] transition-transform duration-200 ${aberto ? 'rotate-180' : ''}`}
           viewBox="0 0 24 24"
           fill="none"
           stroke="currentColor"
@@ -104,7 +104,8 @@ export default function SelectBonito({
         <div
           role="listbox"
           aria-label={rotulo}
-          className="animate-sheet-in absolute left-0 top-12 z-30 max-h-72 w-max min-w-full overflow-y-auto rounded-2xl border border-gray-100 bg-white/95 p-1.5 shadow-[0_12px_40px_rgba(0,0,0,0.12)] backdrop-blur"
+          style={{ borderRadius: 'var(--raio-cartao)', boxShadow: 'var(--sombra-2)' }}
+          className="animate-sheet-in absolute left-0 top-12 z-30 max-h-72 w-max min-w-full overflow-y-auto border border-[var(--separador)] bg-[var(--fundo-elevado)]/95 p-1.5 backdrop-blur"
         >
           {opcoes.map((opcao, i) => {
             const ativa = opcao.valor === valor
@@ -123,8 +124,8 @@ export default function SelectBonito({
                   ativa
                     ? 'bg-blue-600 font-medium text-white'
                     : focada === i
-                      ? 'bg-gray-100 text-gray-800'
-                      : 'text-gray-700'
+                      ? 'bg-[var(--fundo-sutil-2)] text-[var(--texto)]'
+                      : 'text-[var(--texto-medio)]'
                 }`}
               >
                 <span className="whitespace-nowrap">{opcao.label}</span>

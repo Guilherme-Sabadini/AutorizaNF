@@ -1,3 +1,6 @@
+import {
+  CheckCircle,
+} from '@phosphor-icons/react'
 import { useState, type ChangeEvent } from 'react'
 import { toast } from 'sonner'
 import { ApiError } from '../lib/api'
@@ -31,11 +34,11 @@ export default function SecaoAnexoPublico({
   }
 
   return (
-    <div className="mt-3 rounded-2xl border border-gray-100 bg-gray-50 p-3">
+    <div className="mt-3 rounded-2xl border border-[var(--separador)] bg-[var(--fundo-sutil)] p-3">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xs font-medium text-gray-600">📎 Anexar:</span>
+        <span className="text-xs font-medium text-[var(--texto-medio)]">📎 Anexar:</span>
         <label
-          className={`cursor-pointer rounded-full border border-gray-200 bg-white px-4 py-2 text-sm font-medium text-gray-700 transition-transform active:scale-95 ${
+          className={`cursor-pointer rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] px-4 py-2 text-sm font-medium text-[var(--texto-medio)] transition-transform active:scale-95 ${
             enviando ? 'opacity-50' : ''
           }`}
         >
@@ -49,13 +52,13 @@ export default function SecaoAnexoPublico({
             className="hidden"
           />
         </label>
-        <span className="text-xs text-gray-400">pode escolher vários · até 10 MB cada</span>
+        <span className="text-xs text-[var(--texto-3)]">pode escolher vários · até 10 MB cada</span>
       </div>
       {enviados.length > 0 && (
         <ul className="mt-2 space-y-1">
           {enviados.map((nome, i) => (
             <li key={i} className="text-xs text-green-700">
-              ✅ {nome}
+              <CheckCircle className="inline align-[-0.15em]" /> {nome}
             </li>
           ))}
         </ul>
