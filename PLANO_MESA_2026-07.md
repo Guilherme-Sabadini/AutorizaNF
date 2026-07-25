@@ -34,7 +34,7 @@
 - [ ] **D-3 (Trilha C, fatia C3):** as ~346 notas de posto na aba "Para revisar"
   da Lixeira: viram resumo semanal no sino (aba fica só com o raro) ou ficam na
   aba? *Recomendação: resumo semanal.*
-- [ ] **D-4 (Trilha C, fatia C1):** ligar a auto-aprovação na importação exige
+- [x] **D-4 (Trilha C, fatia C1):** ligar a auto-aprovação na importação exige
   o kill switch global ligado + regras com teto. Nasce desligada; ligar é
   decisão do Guilherme na tela Regras, como sempre foi.
 - [x] **D-5 (transversal):** commit de salvamento no git antes de começar
@@ -131,7 +131,7 @@ da trilha C (é a tela dele — o feedback muda o resto).
 
 ## TRILHA C — Menos trabalho chegando (tirar o Guilherme do meio)
 
-- [ ] **C1 — Auto-aprovação na importação (achado B3a).** Depende de D-4.
+- [x] **C1 — Auto-aprovação na importação (achado B3a).** Depende de D-4.
   Chamar na importação a MESMA lógica com os MESMOS 5 freios que já existe no
   cadastro manual (teto por regra, opt-in, kill switch, exceções de fornecedor
   bloqueado/recusa parecida, auditoria `origem:'auto'`). Nada de freio novo,
@@ -139,7 +139,7 @@ da trilha C (é a tela dele — o feedback muda o resto).
   *Teste: regra com teto + switch ON local → nota do DFe entra autorizada;
   acima do teto → recebida.*
 
-- [ ] **C2 — Sugerir aprovador padrão pelo histórico (achado B12).**
+- [x] **C2 — Sugerir aprovador padrão pelo histórico (achado B12).**
   O sistema APONTA, não decide: tela/bloco "estes 40 fornecedores tiveram
   todas as notas decididas pelo mesmo aprovador — confirmar como padrão?"
   (usa `decisao_origem` + `gestor_id` das 191 decisões). Confirmação em massa

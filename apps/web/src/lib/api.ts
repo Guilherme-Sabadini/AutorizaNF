@@ -2620,6 +2620,40 @@ export async function cobrarAprovador(
   })
 }
 
+// ---------- Sugestões de aprovador padrão (C2 do plano Mesa) ----------
+// O sistema APONTA (pelo histórico de roteamento), você confirma em massa.
+
+export interface SugestaoPadrao {
+  fornecedor_id: string
+  nome: string
+  apelido: string | null
+  cnpj: string
+  gestor_id: string
+  gestor_nome: string | null
+  notas: number
+}
+
+export async function listarSugestoesPadrao(): Promise<SugestaoPadrao[]> {
+  const dados = await requisitar<{ ok: true; sugestoes: SugestaoPadrao[] }>(
+    '/api/fornecedores/sugestoes-padrao',
+  )
+  return dados.sugestoes
+}
+
+export async function aplicarPadroesFornecedores(
+  itens: { fornecedor_id: string; gestor_id: string }[],
+): Promise<number> {
+  const dados = await requisitar<{ ok: true; aplicados: number }>(
+    '/api/fornecedores/aplicar-padroes',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ itens }),
+    },
+  )
+  return dados.aplicados
+}
+
 /** Retroage a categoria padrão do fornecedor às notas dele sem categoria. */
 export async function aplicarCategoriaFornecedor(id: string): Promise<number> {
   const dados = await requisitar<{ ok: true; notas_atualizadas: number }>(

@@ -25,6 +25,7 @@ import { carregarFrota } from '../lib/frota';
 import { filtrarNfeCombustivel } from '../lib/filtro-nfe';
 import { gerarAvisoPrecoEntrada, gerarAvisoAcordadoFurado, gerarAvisoFornecedorNovo } from '../lib/avisos';
 import {
+  autoAprovarSePermitido,
   backfillVencimentos,
   buscarDuplicata,
   sugerirGestor,
@@ -223,6 +224,8 @@ export type ResultadoImportacao =
       resultado: 'criada';
       nota_id: string;
       descartada: boolean;
+      /** C1: true = a nota entrou JÁ autorizada por regra (kill switch ligado) */
+      auto_aprovada: boolean;
       tipo: string;
       emitente_nome: string;
       valor: number | null;
@@ -465,30 +468,28 @@ export async function processarXmlImportado(
   // fornecedores contaminados em produção).
   const gestorAprendivel = gestorId;
 
-  // Etapa 6: MOTOR DE REGRAS na entrada automática (antes só o cadastro
-  // manual/lote avaliava — achado da Etapa 0). PRECEDÊNCIA no automático,
-  // combinada com o Guilherme: padrão do fornecedor > REGRA (palavra-chave na
-  // descrição, CNPJ, valor…) > UF/manutenção. A regra aqui só SUGERE gestor —
-  // auto-aprovação NÃO roda na importação (freios da Fase 4 ficam no fluxo
-  // com revisão humana).
-  if (!gestorId) {
-    const dReg = dados as { itens_descricoes?: string[]; info_complementar?: string | null };
-    const regraImportacao = escolherRegra(await carregarRegrasAtivas(env.DB), {
-      cnpj14: emitenteCnpj,
-      categoria: politica?.categoria_padrao ?? null,
-      valor,
-      descricao: [
-        ...(dReg.itens_descricoes ?? []),
-        dReg.info_complementar ?? '',
-        naturezaOperacao ?? '',
-      ].join(' '),
-    });
-    if (regraImportacao?.entao_gestor_id) {
-      const ativo = await env.DB.prepare('SELECT id FROM gestores WHERE id = ? AND ativo = 1')
-        .bind(regraImportacao.entao_gestor_id)
-        .first();
-      if (ativo) gestorId = regraImportacao.entao_gestor_id;
-    }
+  // Etapa 6 + C1 do plano Mesa: MOTOR DE REGRAS na entrada automática.
+  // PRECEDÊNCIA de aprovador (unificada com o /analisar em 25/07): padrão do
+  // fornecedor > filial > REGRA > UF — a regra só preenche o vazio. A regra é
+  // avaliada SEMPRE (com a categoria da POLÍTICA — o duplo-check anti-cascata é
+  // inerente aqui, não há categoria digitada) porque ela também alimenta a
+  // AUTO-aprovação lá embaixo, com os MESMOS 5 freios do cadastro manual.
+  const dReg = dados as { itens_descricoes?: string[]; info_complementar?: string | null };
+  const regraCasada = escolherRegra(await carregarRegrasAtivas(env.DB), {
+    cnpj14: emitenteCnpj,
+    categoria: politica?.categoria_padrao ?? null,
+    valor,
+    descricao: [
+      ...(dReg.itens_descricoes ?? []),
+      dReg.info_complementar ?? '',
+      naturezaOperacao ?? '',
+    ].join(' '),
+  });
+  if (!gestorId && regraCasada?.entao_gestor_id) {
+    const ativo = await env.DB.prepare('SELECT id FROM gestores WHERE id = ? AND ativo = 1')
+      .bind(regraCasada.entao_gestor_id)
+      .first();
+    if (ativo) gestorId = regraCasada.entao_gestor_id;
   }
   if (!gestorId) gestorId = await sugerirGestor(env.DB, ufEmitente);
 
@@ -611,6 +612,44 @@ export async function processarXmlImportado(
     )
     .run();
 
+  // --- C1 do plano Mesa: AUTO-aprovação na entrada automática, com os MESMOS
+  // 5 freios do cadastro manual (código único em autoAprovarSePermitido —
+  // teto/opt-in/kill switch/exceções/auditoria condicionada). Fora dela: nota
+  // descartada (fornecedor filtrado) e nota da fila do estoque (quem decide lá
+  // é o pessoal do estoque). Em produção o kill switch nasce DESLIGADO — ligar
+  // é decisão explícita na tela Regras (D-4). ---
+  let autoAprovada = false;
+  if (regraCasada && !descartar && rotaEstoque === 0) {
+    try {
+      await env.DB.prepare(
+        `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+         VALUES (?, ?, 'regra_aplicada', ?, ?, ?, ?)`
+      )
+        .bind(
+          crypto.randomUUID(),
+          id,
+          JSON.stringify({ regra_id: regraCasada.id, regra_nome: regraCasada.nome, origem: 'importacao' }),
+          opts.ip,
+          opts.userAgent,
+          agora
+        )
+        .run();
+    } catch (erro) {
+      console.error('Auditoria da regra na importação falhou (segue):', erro);
+    }
+    autoAprovada = await autoAprovarSePermitido(env, {
+      notaId: id,
+      regra: regraCasada,
+      valor,
+      boletoValor: null,
+      emitenteCnpj,
+      numero,
+      politica,
+      ip: opts.ip,
+      userAgent: opts.userAgent,
+    });
+  }
+
   // --- nota_itens (fundação do "O Olho" — controle de custo por item) ---
   // Esta é a entrada PRINCIPAL do sistema (DFe). Grava item a item da NF-e na
   // tabela paralela (quantidade/preço unitário/código que o parser agora
@@ -708,6 +747,7 @@ export async function processarXmlImportado(
     resultado: 'criada',
     nota_id: id,
     descartada: descartar,
+    auto_aprovada: autoAprovada,
     tipo,
     emitente_nome: emitenteNome,
     valor,
@@ -789,8 +829,9 @@ importarRouter.post('/', async (c) => {
           ok: true,
           resultado: r.descartada ? 'descartada' : 'criada',
           nota_id: r.nota_id,
-          status: 'recebida',
+          status: r.auto_aprovada ? 'autorizada' : 'recebida',
           descartada: r.descartada,
+          auto_aprovada: r.auto_aprovada,
           tipo: r.tipo,
           emitente_nome: r.emitente_nome,
           valor: r.valor,

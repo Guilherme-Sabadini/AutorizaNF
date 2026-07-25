@@ -34,6 +34,7 @@ import { useSessao } from '../stores/sessao'
 import { ehSomenteLeitura } from '../lib/permissoes'
 import { useTitulo } from '../lib/titulo'
 import NomeCompleto from '../components/NomeCompleto'
+import SugestoesPadrao from '../components/SugestoesPadrao'
 import Paginador from '../components/Paginador'
 
 import { usePreferencias } from '../stores/preferencias'
@@ -649,6 +650,9 @@ export default function Fornecedores() {
           ao salvar notas — e você pode ajustar aqui.
         </p>
       </div>
+
+      {/* C2 do plano Mesa: sugestões de aprovador padrão pelo histórico */}
+      <SugestoesPadrao somenteLeitura={somenteLeitura} />
 
       {/* Adicionar fornecedor (escrita — escondido pro visualizador) */}
       {!somenteLeitura && (

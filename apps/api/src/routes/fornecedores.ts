@@ -397,6 +397,111 @@ const COLUNAS_PAGAMENTO = [
   'banco_favorecido_doc',
 ] as const;
 
+// GET /api/fornecedores/sugestoes-padrao (C2 do plano Mesa) — o sistema APONTA,
+// você decide: fornecedores SEM aprovador padrão cujas notas foram TODAS
+// roteadas pro mesmo gestor (2+ notas, gestor ativo). Confirmar o padrão em
+// massa mata a triagem repetida — 213/247 fornecedores estavam sem padrão e
+// cada nota deles exigia decisão humana de roteamento de novo e de novo.
+// Registrada ANTES de /:id (rota estática tem prioridade).
+fornecedoresRouter.get('/sugestoes-padrao', async (c) => {
+  const { results } = await c.env.DB.prepare(
+    `SELECT f.id AS fornecedor_id, f.nome, f.apelido, f.cnpj,
+            n.gestor_id, MAX(g.nome) AS gestor_nome, COUNT(*) AS notas
+       FROM fornecedores f
+       JOIN notas n ON n.emitente_cnpj = f.cnpj AND n.gestor_id IS NOT NULL AND n.descartada = 0
+       LEFT JOIN gestores g ON g.id = n.gestor_id
+      WHERE f.destinatario_id IS NULL
+        AND COALESCE(f.rota_estoque, 0) = 0
+        AND COALESCE(f.descartar_importacao, 0) = 0
+        AND f.estado != 'bloqueado'
+      GROUP BY f.id
+     HAVING COUNT(DISTINCT n.gestor_id) = 1 AND COUNT(*) >= 2
+        AND MAX(COALESCE(g.ativo, 0)) = 1
+      ORDER BY notas DESC`
+  ).all<{
+    fornecedor_id: string;
+    nome: string;
+    apelido: string | null;
+    cnpj: string;
+    gestor_id: string;
+    gestor_nome: string | null;
+    notas: number;
+  }>();
+  return c.json({ ok: true, sugestoes: results ?? [] });
+});
+
+// POST /api/fornecedores/aplicar-padroes (C2) — confirma em massa as sugestões
+// que o admin REVISOU e marcou. Só grava onde o padrão ainda está vazio
+// (guarda no WHERE — se alguém definiu nesse meio-tempo, não sobrescreve).
+fornecedoresRouter.post('/aplicar-padroes', async (c) => {
+  let corpo: { itens?: unknown };
+  try {
+    corpo = await c.req.json();
+  } catch {
+    return c.json({ ok: false, erro: 'Envie os dados em JSON.' }, 400);
+  }
+  const itens = Array.isArray(corpo.itens) ? corpo.itens : [];
+  if (itens.length === 0 || itens.length > 200) {
+    return c.json({ ok: false, erro: 'Envie de 1 a 200 itens.' }, 400);
+  }
+  const pares: { fornecedor_id: string; gestor_id: string }[] = [];
+  for (const it of itens) {
+    const o = it as { fornecedor_id?: unknown; gestor_id?: unknown };
+    if (typeof o?.fornecedor_id !== 'string' || typeof o?.gestor_id !== 'string') {
+      return c.json({ ok: false, erro: 'Cada item precisa de fornecedor_id e gestor_id.' }, 400);
+    }
+    pares.push({ fornecedor_id: o.fornecedor_id, gestor_id: o.gestor_id });
+  }
+
+  // Todos os gestores citados precisam existir e estar ativos.
+  const gestorIds = [...new Set(pares.map((p) => p.gestor_id))];
+  const { results: ativos } = await c.env.DB.prepare(
+    `SELECT id FROM gestores WHERE ativo = 1 AND id IN (${gestorIds.map(() => '?').join(',')})`
+  )
+    .bind(...gestorIds)
+    .all<{ id: string }>();
+  const setAtivos = new Set((ativos ?? []).map((g) => g.id));
+  if (gestorIds.some((g) => !setAtivos.has(g))) {
+    return c.json({ ok: false, erro: 'Algum aprovador da lista não existe ou está inativo.' }, 400);
+  }
+
+  const agora = new Date().toISOString();
+  let aplicados = 0;
+  // Blocos de 50 (limite de parâmetros do D1)
+  for (let i = 0; i < pares.length; i += 50) {
+    const bloco = pares.slice(i, i + 50);
+    const resultados = await c.env.DB.batch(
+      bloco.map((p) =>
+        c.env.DB.prepare(
+          `UPDATE fornecedores SET destinatario_id = ?, atualizado_em = ?
+            WHERE id = ? AND destinatario_id IS NULL`
+        ).bind(p.gestor_id, agora, p.fornecedor_id)
+      )
+    );
+    for (const r of resultados) aplicados += r.meta.changes;
+  }
+
+  await c.env.DB.prepare(
+    `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+     VALUES (?, NULL, 'fornecedor_editado', ?, ?, ?, ?)`
+  )
+    .bind(
+      crypto.randomUUID(),
+      JSON.stringify({
+        acao: 'padroes_confirmados_em_massa',
+        origem: 'sugestao_historico',
+        solicitados: pares.length,
+        aplicados,
+      }),
+      c.req.header('cf-connecting-ip') ?? null,
+      c.req.header('user-agent') ?? null,
+      agora
+    )
+    .run();
+
+  return c.json({ ok: true, aplicados });
+});
+
 // GET /api/fornecedores/:id — detalhe completo com o score (mesmo cálculo do
 // chip da lista, com as penalidades abertas pra aba Desempenho)
 fornecedoresRouter.get('/:id', async (c) => {

@@ -494,6 +494,84 @@ async function montarNotaDetalhe(db: D1Database, id: string) {
   };
 }
 
+/**
+ * AUTO-aprovação com os 5 freios (Fase 4) — código ÚNICO, compartilhado entre o
+ * cadastro manual (POST /api/notas) e a importação automática (C1 do plano
+ * Mesa). Freios: (1) teto duro da regra sobre o VALOR (podeAutoAprovar) e
+ * (1b) sobre o BOLETO; (2) opt-in da regra; (3) auditoria condicionada no
+ * mesmo batch; (4) kill switch global; (5) relatório via decisao_origem='auto'.
+ * Exceções de negócio: fornecedor bloqueado/inativo e nota parecida com uma
+ * já RECUSADA nunca auto-aprovam. NÃO grava respondida_em/ressalva (SLA e
+ * score medem GESTOR, não robô). NUNCA lança — falha = fica pro humano.
+ * O DUPLO-CHECK anti-cascata (regra reavaliada com a categoria da POLÍTICA)
+ * é responsabilidade de quem chama.
+ */
+export async function autoAprovarSePermitido(
+  env: { DB: D1Database },
+  params: {
+    notaId: string;
+    regra: Regra;
+    valor: number | null;
+    boletoValor: number | null;
+    emitenteCnpj: string | null;
+    numero: string | null;
+    politica: { estado?: string | null } | null;
+    ip: string | null;
+    userAgent: string | null;
+  }
+): Promise<boolean> {
+  const { notaId, regra, valor, boletoValor, emitenteCnpj, numero, politica } = params;
+  const boletoDentroDoTeto =
+    boletoValor === null || (regra.entao_auto_teto !== null && boletoValor <= regra.entao_auto_teto);
+  if (!podeAutoAprovar(regra, valor) || !boletoDentroDoTeto) return false;
+  try {
+    const cfg = await lerConfiguracoes(env.DB);
+    if (!cfg.auto_aprovacao_ativa) return false;
+    const fornecedorOk = politica?.estado !== 'bloqueado' && politica?.estado !== 'inativo';
+    if (!fornecedorOk) return false;
+    const recusaParecida = await buscarRecusaSemelhante(env.DB, {
+      emitenteCnpj,
+      valor,
+      numero,
+      excluirNotaId: notaId,
+    });
+    if (recusaParecida) return false;
+
+    // Transição atômica: só de 'recebida' pra 'autorizada'. O INSERT do evento
+    // é CONDICIONADO (WHERE EXISTS) — se o UPDATE guardado casar 0 linhas, o
+    // evento também não entra.
+    const agoraAuto = new Date().toISOString();
+    const [t] = await env.DB.batch([
+      env.DB.prepare(
+        `UPDATE notas SET status = 'autorizada', decisao_origem = 'auto', atualizada_em = ? WHERE id = ? AND status = 'recebida'`
+      ).bind(agoraAuto, notaId),
+      env.DB.prepare(
+        `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+         SELECT ?, ?, 'autorizada', ?, ?, ?, ?
+         WHERE EXISTS (SELECT 1 FROM notas WHERE id = ? AND status = 'autorizada')`
+      ).bind(
+        crypto.randomUUID(),
+        notaId,
+        JSON.stringify({
+          origem: 'auto',
+          regra_id: regra.id,
+          regra_nome: regra.nome,
+          teto: regra.entao_auto_teto,
+        }),
+        params.ip,
+        params.userAgent,
+        agoraAuto,
+        notaId
+      ),
+    ]);
+    return t.meta.changes === 1;
+  } catch (erro) {
+    // Auto-aprovação NUNCA derruba o cadastro — na dúvida, fica pro humano
+    console.error('Auto-aprovação falhou (nota segue recebida):', erro);
+    return false;
+  }
+}
+
 // Sugere o gestor ativo cujo array de UFs contém a UF do emitente
 export async function sugerirGestor(db: D1Database, uf: string | null): Promise<string | null> {
   if (!uf) return null;
@@ -1973,68 +2051,24 @@ notasRouter.post('/', async (c) => {
     //     form, e no cadastro a regra B (auto) casava com a categoria nova —
     //     auto-aprovação que o preview nunca mostrou. Conservador: se as duas
     //     avaliações divergem, NÃO auto-aprova (a nota fica pro humano).
-    const boletoDentroDoTeto =
-      boletoValor === null ||
-      (regraNota.entao_auto_teto !== null && boletoValor <= regraNota.entao_auto_teto);
     const regraCheck = escolherRegra(await carregarRegrasAtivas(c.env.DB), {
       cnpj14: normalizarCnpj(emitenteCnpj),
       categoria: politica?.categoria_padrao ?? null,
       valor,
       descricao: [...itensDescricoes, infoComplementar ?? ''].join(' '),
     });
-    if (podeAutoAprovar(regraNota, valor) && boletoDentroDoTeto && regraCheck?.id === regraNota.id) {
-      try {
-        const cfg = await lerConfiguracoes(c.env.DB);
-        const fornecedorOk = politica?.estado !== 'bloqueado' && politica?.estado !== 'inativo';
-        const recusaParecida = cfg.auto_aprovacao_ativa
-          ? await buscarRecusaSemelhante(c.env.DB, {
-              emitenteCnpj,
-              valor,
-              numero,
-              excluirNotaId: id,
-            })
-          : null;
-        if (cfg.auto_aprovacao_ativa && fornecedorOk && !recusaParecida) {
-          // Transição atômica: só de 'recebida' (recém-criada) pra 'autorizada'.
-          // UPDATE guardado + evento no MESMO batch (all-or-nothing) — nota
-          // auto-aprovada sem trilha seria invisível no relatório (freio 5).
-          // NÃO grava respondida_em/ressalva (mesma lição do autorizar-admin:
-          // SLA e score medem GESTOR, não robô).
-          const agoraAuto = new Date().toISOString();
-          // O INSERT do evento é CONDICIONADO (WHERE EXISTS status='autorizada')
-          // — se o UPDATE guardado casar 0 linhas, o evento também não entra
-          // (batch é atômico contra falha, mas não aborta por changes=0).
-          const [t] = await c.env.DB.batch([
-            c.env.DB.prepare(
-              `UPDATE notas SET status = 'autorizada', decisao_origem = 'auto', atualizada_em = ? WHERE id = ? AND status = 'recebida'`
-            ).bind(agoraAuto, id),
-            c.env.DB.prepare(
-              `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
-               SELECT ?, ?, 'autorizada', ?, ?, ?, ?
-               WHERE EXISTS (SELECT 1 FROM notas WHERE id = ? AND status = 'autorizada')`
-            ).bind(
-              crypto.randomUUID(),
-              id,
-              JSON.stringify({
-                origem: 'auto',
-                regra_id: regraNota.id,
-                regra_nome: regraNota.nome,
-                teto: regraNota.entao_auto_teto,
-              }),
-              c.req.header('cf-connecting-ip') ?? null,
-              c.req.header('user-agent') ?? null,
-              agoraAuto,
-              id
-            ),
-          ]);
-          if (t.meta.changes === 1) {
-            autoAprovada = true;
-          }
-        }
-      } catch (erro) {
-        // Auto-aprovação NUNCA derruba o cadastro — na dúvida, fica pro humano
-        console.error('Auto-aprovação falhou (nota segue recebida):', erro);
-      }
+    if (regraCheck?.id === regraNota.id) {
+      autoAprovada = await autoAprovarSePermitido(c.env, {
+        notaId: id,
+        regra: regraNota,
+        valor,
+        boletoValor,
+        emitenteCnpj,
+        numero,
+        politica,
+        ip: c.req.header('cf-connecting-ip') ?? null,
+        userAgent: c.req.header('user-agent') ?? null,
+      });
     }
   }
 
