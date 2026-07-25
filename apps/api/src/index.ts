@@ -40,6 +40,7 @@ import {
   gerarAvisosIngestao,
   gerarResumoDescartes,
   gerarAvisosRecorrenteSemNota,
+  gerarAvisoBuracosNsu,
 } from './lib/avisos';
 
 // Bindings do ambiente Cloudflare (definidos no wrangler.toml + secrets)
@@ -233,6 +234,12 @@ export default {
     ctx.waitUntil(
       gerarResumoDescartes(env.DB, new Date()).catch((erro) => {
         console.error('Resumo de descartes falhou:', erro);
+      })
+    );
+    // C4: buracos no livro-razão de NSU (semanal, segunda BR)
+    ctx.waitUntil(
+      gerarAvisoBuracosNsu(env.DB, new Date()).catch((erro) => {
+        console.error('Aviso de buracos de NSU falhou:', erro);
       })
     );
     // C5: fornecedor recorrente sem nota no mês (a partir do dia 25, fuso BR)

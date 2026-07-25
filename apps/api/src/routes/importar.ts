@@ -890,6 +890,52 @@ importarRouter.post('/rodada', async (c) => {
   return c.json({ ok: true });
 });
 
+// POST /api/importar/nsus (C4 do plano Mesa) — o baixador manda os NSUs que
+// RECEBEU (da rodada, ou o backfill único do que já está no disco). Vira o
+// livro-razão: buraco na sequência = documento que não chegou. INSERT OR
+// IGNORE (reenviar não duplica). Até 2000 por chamada; multi-VALUES de 20
+// linhas (80 parâmetros < limite de 100 do D1) em batches de até 50 comandos.
+importarRouter.post('/nsus', async (c) => {
+  let corpo: { origem?: unknown; cnpj?: unknown; nsus?: unknown };
+  try {
+    corpo = await c.req.json();
+  } catch {
+    return c.json({ ok: false, erro: 'Envie os dados em JSON.' }, 400);
+  }
+  const origem = corpo.origem === 'nfse' ? 'nfse' : corpo.origem === 'nfe' ? 'nfe' : null;
+  const cnpj = typeof corpo.cnpj === 'string' ? corpo.cnpj.replace(/\D/g, '') : '';
+  const brutos = Array.isArray(corpo.nsus) ? corpo.nsus : [];
+  if (!origem || cnpj.length !== 14 || brutos.length === 0 || brutos.length > 2000) {
+    return c.json(
+      { ok: false, erro: "Informe origem ('nfe'|'nfse'), cnpj (14 dígitos) e nsus (1 a 2000 números)." },
+      400
+    );
+  }
+  const nsus = [...new Set(
+    brutos
+      .map((n) => (typeof n === 'number' && Number.isFinite(n) ? Math.floor(n) : null))
+      .filter((n): n is number => n !== null && n > 0)
+  )];
+  if (nsus.length === 0) return c.json({ ok: false, erro: 'Nenhum NSU válido.' }, 400);
+
+  const agora = new Date().toISOString();
+  const POR_STMT = 20;
+  const stmts: D1PreparedStatement[] = [];
+  for (let i = 0; i < nsus.length; i += POR_STMT) {
+    const bloco = nsus.slice(i, i + POR_STMT);
+    const values = bloco.map(() => '(?, ?, ?, ?)').join(', ');
+    stmts.push(
+      c.env.DB.prepare(
+        `INSERT OR IGNORE INTO nsu_ledger (origem, cnpj, nsu, criado_em) VALUES ${values}`
+      ).bind(...bloco.flatMap((n) => [origem, cnpj, n, agora]))
+    );
+  }
+  for (let i = 0; i < stmts.length; i += 50) {
+    await c.env.DB.batch(stmts.slice(i, i + 50));
+  }
+  return c.json({ ok: true, recebidos: nsus.length });
+});
+
 // POST /api/importar/backfill-vencimentos — o MESMO backfill do admin, pela
 // porta da chave de importação (Trilha A, achado B1): é reparo de dado que a
 // própria importação deixou de gravar, então vive no mesmo domínio de

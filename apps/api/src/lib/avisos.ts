@@ -613,6 +613,64 @@ export async function gerarResumoDescartes(db: D1Database, agora: Date): Promise
 }
 
 /**
+ * C4 — livro-razão de NSU: a sequência é numerada pela Receita; buraco entre o
+ * menor e o maior NSU recebido = documento que passou pela fila e não chegou
+ * ao disco (ou NSU que a própria Receita pulou — o texto é honesto sobre a
+ * ambiguidade). Roda toda segunda (fuso BR), junto do resumo de descartes.
+ * Reusa o tipo 'ingestao_atrasada' (mesma família; evita recriar o CHECK).
+ */
+export async function gerarAvisoBuracosNsu(db: D1Database, agora: Date): Promise<number> {
+  try {
+    const brasil = new Date(agora.getTime() - 3 * 60 * 60 * 1000);
+    if (brasil.getUTCDay() !== 1) return 0; // só segunda-feira (BR)
+    const dia = brasil.toISOString().slice(0, 10);
+
+    const { results } = await db
+      .prepare(
+        `SELECT origem, cnpj, MIN(nsu) AS mn, MAX(nsu) AS mx, COUNT(*) AS q
+           FROM nsu_ledger GROUP BY origem, cnpj`
+      )
+      .all<{ origem: string; cnpj: string; mn: number; mx: number; q: number }>();
+
+    let criados = 0;
+    for (const r of results ?? []) {
+      const buracos = Number(r.mx) - Number(r.mn) + 1 - Number(r.q);
+      if (buracos <= 0) continue;
+      // Os primeiros pontos de buraco (início de cada lacuna), pra investigação
+      const { results: inicios } = await db
+        .prepare(
+          `SELECT l.nsu + 1 AS inicio FROM nsu_ledger l
+            WHERE l.origem = ? AND l.cnpj = ? AND l.nsu < ?
+              AND NOT EXISTS (
+                SELECT 1 FROM nsu_ledger x
+                 WHERE x.origem = l.origem AND x.cnpj = l.cnpj AND x.nsu = l.nsu + 1)
+            ORDER BY l.nsu LIMIT 5`
+        )
+        .bind(r.origem, r.cnpj, r.mx)
+        .all<{ inicio: number }>();
+      const lista = (inicios ?? []).map((i) => i.inicio).join(', ');
+
+      await criarAviso(db, {
+        tipo: 'ingestao_atrasada',
+        severidade: 'info',
+        titulo: `${buracos} NSU(s) sem documento no CNPJ ${r.cnpj.slice(8, 12)} (${r.origem === 'nfe' ? 'NF-e' : 'NFS-e'})`,
+        descricao:
+          `Entre o NSU ${r.mn} e o ${r.mx} deste CNPJ, ${buracos} número(s) não têm documento ` +
+          `no disco (primeiros: ${lista}). Pode ser NSU que a própria Receita pulou — mas se for ` +
+          'documento perdido, a fila da Receita guarda 90 dias: dá pra re-baixar pelo e-CAC ou ' +
+          'pedir o XML ao fornecedor enquanto há tempo.',
+        chave: `nsu_buraco:${r.origem}:${r.cnpj}:${dia}`,
+      });
+      criados++;
+    }
+    return criados;
+  } catch (erro) {
+    console.error('Aviso de buracos de NSU falhou (cron segue):', erro);
+    return 0;
+  }
+}
+
+/**
  * C5 — fornecedor RECORRENTE sem nota no mês (a "testemunha caseira"): quem
  * teve nota em CADA um dos 3 meses anteriores e nada no mês atual vira aviso
  * a partir do dia 25 (fuso BR). Foi exatamente assim que a nota 1879582 foi

@@ -75,6 +75,9 @@ export async function limparRegistrosAntigos(db: D1Database): Promise<void> {
   try {
     const corte30dRobo = new Date(agora - 30 * DIA_MS).toISOString();
     await db.prepare('DELETE FROM robo_rodadas WHERE criado_em < ?').bind(corte30dRobo).run();
+    // Livro-razão de NSU (C4): a Receita guarda 90 dias; 120 dá folga.
+    const corte120d = new Date(agora - 120 * DIA_MS).toISOString();
+    await db.prepare('DELETE FROM nsu_ledger WHERE criado_em < ?').bind(corte120d).run();
   } catch (erro) {
     console.error('Purga de robo_rodadas falhou (limpeza segue):', erro);
   }

@@ -152,7 +152,7 @@ da trilha C (é a tela dele — o feedback muda o resto).
   Migration nova de avisos (recriar CHECK, padrão conhecido) + tabela de
   rodadas + mudança nos scripts locais dos robôs.
 
-- [ ] **C4 — Livro-razão de NSU (fatia 4).** Cada NSU visto vira linha;
+- [x] **C4 — Livro-razão de NSU (fatia 4).** Cada NSU visto vira linha;
   buraco na sequência = perda provada; re-pedido automático por NSU/chave.
   Fecha a autoconferência contra a Receita (janela de 90 dias).
 
