@@ -69,6 +69,10 @@ const AVISOS_INFO: { tipo: TipoAviso; label: string; ajuda: string }[] = [
   { tipo: 'preco_acima_padrao', label: 'Preço acima do padrão', ajuda: 'Uma NF-e trouxe um item mais caro que o normal do próprio histórico daquele fornecedor' },
   { tipo: 'preco_acordado_furado', label: 'Acima do combinado', ajuda: 'Chegou uma nota com item acima do preço que você combinou com o fornecedor' },
   { tipo: 'fornecedor_novo', label: 'Fornecedor novo', ajuda: 'Primeira nota de um CNPJ — confira cadastro e dados de pagamento antes de pagar' },
+  { tipo: 'robo_mudo', label: 'Robô parado', ajuda: 'O baixador de NF-e/NFS-e não reporta uma rodada há horas — nenhuma nota nova está entrando' },
+  { tipo: 'ingestao_atrasada', label: 'Filial sem baixar', ajuda: 'CNPJ só tomando bloqueio 656 ou com fila grande na Receita' },
+  { tipo: 'resumo_descartes', label: 'Resumo do filtro de posto', ajuda: 'Toda segunda: quantas notas de posto o filtro descartou na semana e quanto somavam' },
+  { tipo: 'recorrente_sem_nota', label: 'Recorrente sem nota no mês', ajuda: 'Fornecedor que fatura todo mês e este mês está acabando sem nota dele' },
 ]
 
 interface Rascunho {
@@ -151,6 +155,10 @@ function AjustesGerais() {
     preco_acima_padrao: true,
     preco_acordado_furado: true,
     fornecedor_novo: true,
+    robo_mudo: true,
+    ingestao_atrasada: true,
+    resumo_descartes: true,
+    recorrente_sem_nota: true,
   })
 
   useEffect(() => {

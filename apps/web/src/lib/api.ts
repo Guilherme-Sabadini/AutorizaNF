@@ -3321,6 +3321,10 @@ export type TipoAviso =
   | 'preco_acima_padrao'
   | 'preco_acordado_furado'
   | 'fornecedor_novo'
+  | 'robo_mudo'
+  | 'ingestao_atrasada'
+  | 'resumo_descartes'
+  | 'recorrente_sem_nota'
 export type SeveridadeAviso = 'info' | 'atencao'
 export type StatusAviso = 'aberto' | 'resolvido' | 'ignorado'
 

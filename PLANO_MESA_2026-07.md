@@ -31,7 +31,7 @@
 - [x] **D-2 (Trilha B, fatia B4):** o botão "Marcar como enviada ao financeiro"
   nunca foi usado (0 notas em 15 dias). Remover, esconder ou manter?
   *Recomendação: esconder; o conceito "pra pagar" passa a viver na Mesa.*
-- [ ] **D-3 (Trilha C, fatia C3):** as ~346 notas de posto na aba "Para revisar"
+- [x] **D-3 (Trilha C, fatia C3):** as ~346 notas de posto na aba "Para revisar"
   da Lixeira: viram resumo semanal no sino (aba fica só com o raro) ou ficam na
   aba? *Recomendação: resumo semanal.*
 - [x] **D-4 (Trilha C, fatia C1):** ligar a auto-aprovação na importação exige
@@ -145,7 +145,7 @@ da trilha C (é a tela dele — o feedback muda o resto).
   (usa `decisao_origem` + `gestor_id` das 191 decisões). Confirmação em massa
   com revisão. Mata triagem repetida dos 213 sem padrão.
 
-- [ ] **C3 — Alarmes de ingestão (fatia 3 do "nenhuma nota se perde").**
+- [x] **C3 — Alarmes de ingestão (fatia 3 do "nenhuma nota se perde").**
   Depende de D-3. Robô mudo (sem heartbeat há X horas — o baixador passa a
   reportar cada rodada pra API), filial com 656 em série + fila da Receita
   crescendo, e resumo semanal do filtro em R$ (fecha a decisão do posto).
@@ -156,7 +156,7 @@ da trilha C (é a tela dele — o feedback muda o resto).
   buraco na sequência = perda provada; re-pedido automático por NSU/chave.
   Fecha a autoconferência contra a Receita (janela de 90 dias).
 
-- [ ] **C5 — Fornecedor recorrente sem nota no mês (fatia 6).**
+- [x] **C5 — Fornecedor recorrente sem nota no mês (fatia 6).**
   Estende a lógica que os Lembretes já têm (nota chegou por CNPJ) pra um
   aviso automático — a "testemunha caseira".
 

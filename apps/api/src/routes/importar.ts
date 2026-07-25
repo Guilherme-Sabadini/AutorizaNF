@@ -95,9 +95,12 @@ export type CategoriaDescarte =
   | 'combustivel_posto';
 
 /** Categorias que valem revisão humana na tela Lixeira. As demais são lixo
- *  legítimo em volume (carga de terceiros, eventos) — registradas, mas fora
- *  da tela por padrão. */
-const CATEGORIAS_REVISAVEIS: CategoriaDescarte[] = ['nao_reconhecido', 'combustivel_posto'];
+ *  legítimo em volume — registradas, mas fora da tela por padrão.
+ *  D-3 do plano Mesa (25/07): combustivel_posto SAIU da lista — eram ~350
+ *  itens/semana virando pilha; agora o cron manda UM resumo semanal em R$ no
+ *  sino (gerarResumoDescartes) e a Lixeira "Todas" continua com tudo +
+ *  Recuperar. Revisável mesmo, só o raro: XML que ninguém conseguiu ler. */
+const CATEGORIAS_REVISAVEIS: CategoriaDescarte[] = ['nao_reconhecido'];
 
 type InfoDescarte = {
   categoria: CategoriaDescarte;
@@ -840,6 +843,51 @@ importarRouter.post('/', async (c) => {
         201
       );
   }
+});
+
+// POST /api/importar/rodada (C3 do plano Mesa) — o baixador local reporta cada
+// rodada por CNPJ: até onde leu (ultimo_nsu), o fim da fila da Receita
+// (max_nsu), quantos salvou e se tomou 656. É a matéria-prima dos alarmes
+// "robô mudo" e "filial sem conseguir baixar" (cron das 03:00). Falha aqui
+// NUNCA derruba o robô — quem chama trata como melhor esforço.
+importarRouter.post('/rodada', async (c) => {
+  let corpo: {
+    origem?: unknown;
+    cnpj?: unknown;
+    ultimo_nsu?: unknown;
+    max_nsu?: unknown;
+    novos?: unknown;
+    bloqueado_656?: unknown;
+  };
+  try {
+    corpo = await c.req.json();
+  } catch {
+    return c.json({ ok: false, erro: 'Envie os dados em JSON.' }, 400);
+  }
+  const origem = corpo.origem === 'nfse' ? 'nfse' : corpo.origem === 'nfe' ? 'nfe' : null;
+  const cnpj = typeof corpo.cnpj === 'string' ? corpo.cnpj.replace(/\D/g, '') : '';
+  if (!origem || cnpj.length !== 14) {
+    return c.json({ ok: false, erro: "Informe origem ('nfe'|'nfse') e cnpj (14 dígitos)." }, 400);
+  }
+  const inteiro = (v: unknown): number | null =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.floor(v)) : null;
+
+  await c.env.DB.prepare(
+    `INSERT INTO robo_rodadas (id, origem, cnpj, ultimo_nsu, max_nsu, novos, bloqueado_656, criado_em)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+  )
+    .bind(
+      crypto.randomUUID(),
+      origem,
+      cnpj,
+      inteiro(corpo.ultimo_nsu),
+      inteiro(corpo.max_nsu),
+      inteiro(corpo.novos) ?? 0,
+      corpo.bloqueado_656 === true ? 1 : 0,
+      new Date().toISOString()
+    )
+    .run();
+  return c.json({ ok: true });
 });
 
 // POST /api/importar/backfill-vencimentos — o MESMO backfill do admin, pela

@@ -43,6 +43,10 @@ const TIPO_INFO: Record<TipoAviso, { label: string; Icone: typeof FileText }> = 
   preco_acima_padrao: { label: 'Preço acima do padrão', Icone: Eye },
   preco_acordado_furado: { label: 'Acima do combinado', Icone: Eye },
   fornecedor_novo: { label: 'Fornecedor novo', Icone: Buildings },
+  robo_mudo: { label: 'Robô parado', Icone: Alarm },
+  ingestao_atrasada: { label: 'Filial sem baixar', Icone: Alarm },
+  resumo_descartes: { label: 'Resumo do filtro de posto', Icone: FileText },
+  recorrente_sem_nota: { label: 'Recorrente sem nota no mês', Icone: Buildings },
 }
 
 // Comparação lado a lado, destacando em âmbar as linhas em que A ≠ B

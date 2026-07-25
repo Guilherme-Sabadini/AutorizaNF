@@ -21,7 +21,12 @@ export type TipoAviso =
   | 'troca_precipitada'
   | 'preco_acima_padrao'
   | 'preco_acordado_furado'
-  | 'fornecedor_novo';
+  | 'fornecedor_novo'
+  // C3/C5 do plano Mesa (25/07/2026): alarmes de ingestão + recorrente sem nota
+  | 'robo_mudo'
+  | 'ingestao_atrasada'
+  | 'resumo_descartes'
+  | 'recorrente_sem_nota';
 export type SeveridadeAviso = 'info' | 'atencao';
 
 /** Uma linha da comparação lado a lado da tela de avisos */
@@ -468,6 +473,193 @@ export type FornecedorResumo = {
   cnpj_raiz: string;
   nome: string | null;
 };
+
+// ---------------------------------------------------------------------------
+// C3 do plano Mesa — alarmes de INGESTÃO (rodam no cron das 03:00). O silêncio
+// deixou de parecer calmaria: robô parado, filial semanas no 656 e fila da
+// Receita crescendo agora viram aviso ANTES de virar nota perdida (a janela
+// da Receita é 90 dias — o alarme chega com semanas de sobra).
+// ---------------------------------------------------------------------------
+
+/** Sem rodada há mais que isso = robô mudo (NF-e roda a cada 2h, NFS-e a cada 1h). */
+export const HORAS_ROBO_MUDO = 6;
+/** Fila da Receita (max_nsu − ultimo_nsu) acima disso = atraso que merece aviso. */
+export const FILA_ATRASADA_NSU = 100;
+
+export async function gerarAvisosIngestao(db: D1Database, agora: Date): Promise<number> {
+  let criados = 0;
+  const dia = agora.toISOString().slice(0, 10);
+  try {
+    // 1. Robô mudo — só alarma origem que JÁ reportou alguma vez (evita falso
+    // positivo enquanto os baixadores antigos não foram atualizados).
+    const { results: ultimas } = await db
+      .prepare(`SELECT origem, MAX(criado_em) AS ultima FROM robo_rodadas GROUP BY origem`)
+      .all<{ origem: string; ultima: string }>();
+    const corteMudo = agora.getTime() - HORAS_ROBO_MUDO * 60 * 60 * 1000;
+    for (const r of ultimas ?? []) {
+      const t = Date.parse(r.ultima);
+      if (!Number.isFinite(t) || t >= corteMudo) continue;
+      const horas = Math.floor((agora.getTime() - t) / (60 * 60 * 1000));
+      await criarAviso(db, {
+        tipo: 'robo_mudo',
+        severidade: 'atencao',
+        titulo: `Robô de ${r.origem === 'nfe' ? 'NF-e' : 'NFS-e'} sem dar sinal há ${horas}h`,
+        descricao:
+          'O baixador não reporta uma rodada desde ' +
+          `${r.ultima.slice(0, 16).replace('T', ' ')} UTC. Confira se o computador/agendador está ligado — ` +
+          'enquanto isso, nenhuma nota nova entra no sistema.',
+        chave: `robo_mudo:${r.origem}:${dia}`,
+      });
+      criados++;
+    }
+
+    // 2. Filial passando fome / fila crescendo — pelas rodadas das últimas 48h.
+    const corte48h = new Date(agora.getTime() - 48 * 60 * 60 * 1000).toISOString();
+    const { results: porCnpj } = await db
+      .prepare(
+        `SELECT origem, cnpj, COUNT(*) AS rodadas,
+                SUM(bloqueado_656) AS bloqueios,
+                MAX(criado_em) AS ultima
+           FROM robo_rodadas WHERE criado_em >= ?
+          GROUP BY origem, cnpj`
+      )
+      .bind(corte48h)
+      .all<{ origem: string; cnpj: string; rodadas: number; bloqueios: number; ultima: string }>();
+
+    for (const c of porCnpj ?? []) {
+      // fila atual = última rodada deste cnpj/origem
+      const fila = await db
+        .prepare(
+          `SELECT COALESCE(max_nsu, 0) - COALESCE(ultimo_nsu, 0) AS fila FROM robo_rodadas
+            WHERE origem = ? AND cnpj = ? ORDER BY criado_em DESC LIMIT 1`
+        )
+        .bind(c.origem, c.cnpj)
+        .first<{ fila: number }>();
+      const filaAtual = Math.max(0, Number(fila?.fila ?? 0));
+      const fome = c.rodadas >= 5 && c.bloqueios >= c.rodadas; // TODAS bloqueadas
+      const atrasada = filaAtual > FILA_ATRASADA_NSU;
+      if (!fome && !atrasada) continue;
+      await criarAviso(db, {
+        tipo: 'ingestao_atrasada',
+        severidade: 'atencao',
+        titulo: fome
+          ? `Filial ${c.cnpj.slice(8, 12)} sem conseguir baixar (656 em todas as ${c.rodadas} rodadas de 48h)`
+          : `Filial ${c.cnpj.slice(8, 12)} com ~${filaAtual} documentos na fila da Receita`,
+        descricao: fome
+          ? `O CNPJ ${c.cnpj} tomou "consumo indevido" em TODAS as rodadas das últimas 48h — outro sistema (KMM) deve estar consumindo a cota. As notas seguem na Receita por 90 dias; se persistir por vários dias, vale investigar.`
+          : `O CNPJ ${c.cnpj} está ~${filaAtual} NSUs atrás do fim da fila da Receita. O robô drena sozinho quando acha janela livre — este aviso é pra atraso não virar silêncio.`,
+        chave: `ingestao:${c.origem}:${c.cnpj}:${dia}`,
+      });
+      criados++;
+    }
+  } catch (erro) {
+    console.error('Avisos de ingestão falharam (cron segue):', erro);
+  }
+  return criados;
+}
+
+/**
+ * D-3 + C3: resumo SEMANAL do filtro de posto — o que era pilha de 346 itens na
+ * aba "Para revisar" virou UM aviso por semana com a conta em R$. Roda toda
+ * segunda (fuso do Brasil); dedupe pela segunda-feira da semana.
+ */
+export async function gerarResumoDescartes(db: D1Database, agora: Date): Promise<boolean> {
+  try {
+    const brasil = new Date(agora.getTime() - 3 * 60 * 60 * 1000);
+    if (brasil.getUTCDay() !== 1) return false; // só segunda-feira (BR)
+    const dia = brasil.toISOString().slice(0, 10);
+    const corte7d = new Date(agora.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString();
+
+    const total = await db
+      .prepare(
+        `SELECT COUNT(*) AS q, COALESCE(SUM(COALESCE(valor, 0)), 0) AS soma
+           FROM descartes_importacao
+          WHERE categoria = 'combustivel_posto' AND criado_em >= ?`
+      )
+      .bind(corte7d)
+      .first<{ q: number; soma: number }>();
+    if (!total || Number(total.q) === 0) return false;
+
+    const { results: top } = await db
+      .prepare(
+        `SELECT emitente_nome, COUNT(*) AS q, COALESCE(SUM(COALESCE(valor, 0)), 0) AS soma
+           FROM descartes_importacao
+          WHERE categoria = 'combustivel_posto' AND criado_em >= ?
+          GROUP BY emitente_nome ORDER BY soma DESC LIMIT 3`
+      )
+      .bind(corte7d)
+      .all<{ emitente_nome: string | null; q: number; soma: number }>();
+
+    const reais = (c: number) =>
+      (c / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+    const linhasTop = (top ?? [])
+      .map((t) => `${t.emitente_nome ?? '(sem nome)'}: ${t.q}x, ${reais(Number(t.soma))}`)
+      .join(' · ');
+
+    await criarAviso(db, {
+      tipo: 'resumo_descartes',
+      severidade: 'info',
+      titulo: `Filtro de posto: ${total.q} nota(s) descartada(s) na semana — ${reais(Number(total.soma))}`,
+      descricao:
+        `Maiores: ${linhasTop}. Tudo fica guardado na Lixeira da importação (aba "Todas") ` +
+        'com o XML e o botão Recuperar — se alguma não devia ter saído, é um clique.',
+      chave: `resumo_descartes:${dia}`,
+    });
+    return true;
+  } catch (erro) {
+    console.error('Resumo semanal de descartes falhou (cron segue):', erro);
+    return false;
+  }
+}
+
+/**
+ * C5 — fornecedor RECORRENTE sem nota no mês (a "testemunha caseira"): quem
+ * teve nota em CADA um dos 3 meses anteriores e nada no mês atual vira aviso
+ * a partir do dia 25 (fuso BR). Foi exatamente assim que a nota 1879582 foi
+ * percebida — sentindo falta; agora o sistema sente falta por você.
+ */
+export async function gerarAvisosRecorrenteSemNota(db: D1Database, agora: Date): Promise<number> {
+  try {
+    const brasil = new Date(agora.getTime() - 3 * 60 * 60 * 1000);
+    if (brasil.getUTCDate() < 25) return 0;
+    const mes = (d: Date) => d.toISOString().slice(0, 7);
+    const mesAtual = mes(brasil);
+    const m = (menos: number) =>
+      mes(new Date(Date.UTC(brasil.getUTCFullYear(), brasil.getUTCMonth() - menos, 1)));
+
+    const { results } = await db
+      .prepare(
+        `SELECT f.id, f.nome, f.cnpj FROM fornecedores f
+          WHERE COALESCE(f.descartar_importacao, 0) = 0
+            AND f.estado NOT IN ('bloqueado', 'inativo')
+            AND EXISTS (SELECT 1 FROM notas n WHERE n.emitente_cnpj = f.cnpj AND strftime('%Y-%m', n.criada_em, '-3 hours') = ?)
+            AND EXISTS (SELECT 1 FROM notas n WHERE n.emitente_cnpj = f.cnpj AND strftime('%Y-%m', n.criada_em, '-3 hours') = ?)
+            AND EXISTS (SELECT 1 FROM notas n WHERE n.emitente_cnpj = f.cnpj AND strftime('%Y-%m', n.criada_em, '-3 hours') = ?)
+            AND NOT EXISTS (SELECT 1 FROM notas n WHERE n.emitente_cnpj = f.cnpj AND strftime('%Y-%m', n.criada_em, '-3 hours') = ?)`
+      )
+      .bind(m(1), m(2), m(3), mesAtual)
+      .all<{ id: string; nome: string; cnpj: string }>();
+
+    let criados = 0;
+    for (const f of results ?? []) {
+      await criarAviso(db, {
+        tipo: 'recorrente_sem_nota',
+        severidade: 'atencao',
+        titulo: `${f.nome} fatura todo mês — e ${mesAtual.slice(5)}/${mesAtual.slice(0, 4)} está acabando sem nota`,
+        descricao:
+          'Este fornecedor teve nota nos 3 meses anteriores e nenhuma neste. Pode ser normal ' +
+          '(serviço encerrado) ou uma nota presa no caminho — vale conferir com ele ou na Receita.',
+        chave: `recorrente_sem_nota:${f.cnpj}:${mesAtual}`,
+        payload: { fornecedor_existente_id: f.id },
+      });
+      criados++;
+    }
+    return criados;
+  } catch (erro) {
+    console.error('Avisos de recorrente sem nota falharam (cron segue):', erro);
+    return 0;
+  }
+}
 
 /** Primeiro fornecedor com nome MUITO parecido e CNPJ (raiz) diferente. */
 export async function acharNomeParecido(

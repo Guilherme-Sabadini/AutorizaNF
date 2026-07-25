@@ -48,6 +48,10 @@ export const CONFIG_PADRAO: Configuracoes = {
     preco_acima_padrao: true,
     preco_acordado_furado: true,
     fornecedor_novo: true,
+    robo_mudo: true,
+    ingestao_atrasada: true,
+    resumo_descartes: true,
+    recorrente_sem_nota: true,
   },
 };
 
@@ -66,6 +70,10 @@ export const TIPOS_AVISO = [
   'preco_acima_padrao',
   'preco_acordado_furado',
   'fornecedor_novo',
+  'robo_mudo',
+  'ingestao_atrasada',
+  'resumo_descartes',
+  'recorrente_sem_nota',
 ] as const;
 
 /** Prefixo canônico: 1–8 caracteres A–Z/0–9, maiúsculo. null se inválido. */

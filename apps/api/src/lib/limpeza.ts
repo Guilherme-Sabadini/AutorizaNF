@@ -71,6 +71,14 @@ export async function limparRegistrosAntigos(db: D1Database): Promise<void> {
     .bind(corte2d)
     .run();
 
+  // Rodadas dos robôs (C3): os alarmes olham 48h; 30 dias de histórico sobra.
+  try {
+    const corte30dRobo = new Date(agora - 30 * DIA_MS).toISOString();
+    await db.prepare('DELETE FROM robo_rodadas WHERE criado_em < ?').bind(corte30dRobo).run();
+  } catch (erro) {
+    console.error('Purga de robo_rodadas falhou (limpeza segue):', erro);
+  }
+
   console.log(
     `Limpeza periódica: ${sessoes.meta.changes} sessão(ões) admin, ` +
       `${tokens.meta.changes} token(s), ${tentativas.meta.changes} contador(es) de tentativas, ` +

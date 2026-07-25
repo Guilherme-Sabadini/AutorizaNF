@@ -37,6 +37,9 @@ import {
   gerarAvisosSlaParado,
   gerarAvisosContasRecorrentes,
   gerarAvisosTrocaPrecipitada,
+  gerarAvisosIngestao,
+  gerarResumoDescartes,
+  gerarAvisosRecorrenteSemNota,
 } from './lib/avisos';
 
 // Bindings do ambiente Cloudflare (definidos no wrangler.toml + secrets)
@@ -218,6 +221,24 @@ export default {
     ctx.waitUntil(
       limparDescartesAntigos(env.DB, env.STORAGE).catch((erro) => {
         console.error('Limpeza da lixeira da importação falhou:', erro);
+      })
+    );
+    // C3 do plano Mesa: robô mudo / filial sem baixar / fila da Receita crescendo
+    ctx.waitUntil(
+      gerarAvisosIngestao(env.DB, new Date()).catch((erro) => {
+        console.error('Avisos de ingestão falharam:', erro);
+      })
+    );
+    // D-3: resumo SEMANAL do filtro de posto (só roda segunda, fuso BR)
+    ctx.waitUntil(
+      gerarResumoDescartes(env.DB, new Date()).catch((erro) => {
+        console.error('Resumo de descartes falhou:', erro);
+      })
+    );
+    // C5: fornecedor recorrente sem nota no mês (a partir do dia 25, fuso BR)
+    ctx.waitUntil(
+      gerarAvisosRecorrenteSemNota(env.DB, new Date()).catch((erro) => {
+        console.error('Avisos de recorrente sem nota falharam:', erro);
       })
     );
     // Fase 2: o cron passou a AGIR sobre o SLA — nota parada há >48h vira aviso
