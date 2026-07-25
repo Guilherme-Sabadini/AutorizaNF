@@ -339,6 +339,7 @@ function CartaoNota({
   destacada,
   onRespondida,
   onPlacaAtualizada,
+  onNovoAcesso,
 }: {
   nota: NotaFila
   token: string
@@ -347,6 +348,8 @@ function CartaoNota({
   destacada: boolean
   onRespondida: (notaId: string, resultado: 'autorizada' | 'recusada') => void
   onPlacaAtualizada: (notaId: string, novaPlaca: string) => void
+  /** D3: o responder devolve um passe de arquivos RENOVADO */
+  onNovoAcesso: (acesso: string) => void
 }) {
   const [etapa, setEtapa] = useState<'resumo' | 'confirmar' | 'recusar' | 'ressalva'>('resumo')
   // Como o motivo/observação chega: 'escolha' (🎤 ou ⌨️), 'voz' ou 'texto'
@@ -392,6 +395,7 @@ function CartaoNota({
         codigos: codigosPreenchidos.length > 0 ? codigosPreenchidos : undefined,
         codigo_geral: geral !== '' ? geral : undefined,
       })
+      if (r.acesso_arquivos) onNovoAcesso(r.acesso_arquivos)
       onRespondida(nota.nota_id, r.resultado)
     } catch (e) {
       toast.error(e instanceof ApiError ? e.message : 'Não foi possível responder. Tente de novo.')
@@ -1255,6 +1259,7 @@ export default function PaginaGestor() {
             destacada={notaAtual.nota_id === notaLinkId}
             onRespondida={aoResultadoImediato}
             onPlacaAtualizada={aoAtualizarPlaca}
+            onNovoAcesso={setAcessoArquivos}
           />
         )}
       </div>

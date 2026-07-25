@@ -254,6 +254,7 @@ export default function PaginaAprovador() {
                     pin={pin}
                     acesso={acesso}
                     onDecidida={removerDaFila}
+                    onNovoAcesso={setAcesso}
                   />
                 ))}
               </div>
@@ -273,12 +274,15 @@ function CartaoNota({
   pin,
   acesso,
   onDecidida,
+  onNovoAcesso,
 }: {
   nota: ItemAprovador
   token: string
   pin: string
   acesso: string | null
   onDecidida: (notaId: string) => void
+  /** D3: o responder devolve um passe de arquivos RENOVADO */
+  onNovoAcesso: (acesso: string) => void
 }) {
   const [aberto, setAberto] = useState(false)
   const [modo, setModo] = useState<'ver' | 'autorizar' | 'recusar'>('ver')
@@ -332,7 +336,7 @@ function CartaoNota({
     setOcupado(true)
     try {
       const listaCodigos = codigos.map((c) => c.trim()).filter((c) => c !== '')
-      await responderAprovador(token, {
+      const respostaDecisao = await responderAprovador(token, {
         nota_id: nota.nota_id,
         decisao,
         ...(pin ? { pin } : {}),
@@ -344,6 +348,7 @@ function CartaoNota({
           ? { codigos_lista: listaCodigos }
           : {}),
       })
+      if (respostaDecisao.acesso_arquivos) onNovoAcesso(respostaDecisao.acesso_arquivos)
       toast.success(decisao === 'autorizar' ? 'Nota autorizada. ✅' : 'Nota recusada.')
       onDecidida(nota.nota_id)
     } catch (e) {

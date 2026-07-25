@@ -117,3 +117,18 @@ export function normalizarPlacas(brutos: Array<string | null | undefined>): stri
   }
   return placas;
 }
+
+/**
+ * A fórmula CANÔNICA do "⚠ sem placa" (D2 do plano Mesa, 25/07/2026): a
+ * fórmula existia em 5 cópias espalhadas e uma tinha divergido (o caminho do
+ * estoque limpava as placas e gravava placa_ausente=0 fixo). Regra única:
+ * avisa quando NÃO há placa E a nota é de gestor de MANUTENÇÃO E o fornecedor
+ * NÃO foi marcado "placa não obrigatória". Nunca bloqueia nada — é só o aviso.
+ */
+export function calcularPlacaAusente(params: {
+  temPlaca: boolean;
+  gestorEhManutencao: boolean;
+  placaDispensada: boolean;
+}): 0 | 1 {
+  return !params.temPlaca && params.gestorEhManutencao && !params.placaDispensada ? 1 : 0;
+}

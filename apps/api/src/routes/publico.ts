@@ -184,6 +184,27 @@ export async function emitirPasseArquivo(env: { SESSION_SECRET: string }, gestor
   return `${expira}.${assinatura}`;
 }
 
+/** Página amigável pro passe vencido (D3 do plano Mesa): o "Ver a nota" abre
+ *  numa aba nova — devolver JSON cru parecia "sistema quebrado" pro gestor.
+ *  Exportada: a página do aprovador (routes/aprovador.ts) usa a mesma. */
+export function paginaPasseVencido(): Response {
+  const html =
+    '<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">' +
+    '<meta name="viewport" content="width=device-width,initial-scale=1">' +
+    '<title>Acesso vencido</title></head>' +
+    '<body style="font-family:system-ui,-apple-system,sans-serif;display:flex;min-height:100vh;align-items:center;justify-content:center;background:#f4f6f8;margin:0">' +
+    '<div style="max-width:420px;padding:32px;text-align:center">' +
+    '<div style="font-size:44px" aria-hidden>&#9200;</div>' +
+    '<h1 style="font-size:20px;color:#1e293b;margin:12px 0 8px">Este acesso venceu</h1>' +
+    '<p style="color:#475569;font-size:15px;line-height:1.6;margin:0">Por seguran&ccedil;a, a visualiza&ccedil;&atilde;o de documentos expira depois de um tempo.<br><br>' +
+    '<b>Volte pra aba anterior, recarregue a p&aacute;gina e digite seu PIN de novo</b> &mdash; o bot&atilde;o &ldquo;Ver a nota&rdquo; volta a funcionar.</p>' +
+    '</div></body></html>';
+  return new Response(html, {
+    status: 410,
+    headers: { 'Content-Type': 'text/html; charset=utf-8', 'X-Content-Type-Options': 'nosniff' },
+  });
+}
+
 export async function passeArquivoValido(
   env: { SESSION_SECRET: string },
   gestorId: string,
@@ -584,7 +605,7 @@ publicoRouter.post('/:token/responder', async (c) => {
   const agora = new Date().toISOString();
   const novoStatus = decisao === 'autorizar' ? 'autorizada' : 'recusada';
   const atualizacao = await c.env.DB.prepare(
-    `UPDATE notas SET status = ?, motivo_recusa = ?, ressalva = ?, codigos_itens = ?, respondida_em = ?, decisao_origem = 'gestor', atualizada_em = ?
+    `UPDATE notas SET status = ?, motivo_recusa = ?, ressalva = ?, codigos_itens = COALESCE(?, codigos_itens), respondida_em = ?, decisao_origem = 'gestor', atualizada_em = ?
      WHERE id = ? AND status = 'enviada_gestor'`
   )
     .bind(novoStatus, motivo, ressalva, codigosJson, agora, agora, notaId)
@@ -616,7 +637,11 @@ publicoRouter.post('/:token/responder', async (c) => {
     void verificacaoLote; // ambiente sem waitUntil (teste local)
   }
 
-  return c.json({ ok: true, resultado: novoStatus, respondida_em: agora, nota_id: notaId });
+  // D3 do plano Mesa: cada resposta RENOVA o passe de arquivos — a sessão de
+  // revisão longa não morre mais no meio (o front atualiza o acesso).
+  const novoAcesso =
+    linha.pin_hash && linha.gestor_id ? await emitirPasseArquivo(c.env, linha.gestor_id) : null;
+  return c.json({ ok: true, resultado: novoStatus, respondida_em: agora, nota_id: notaId, acesso_arquivos: novoAcesso });
 });
 
 // POST /api/publico/:token/placa — { pin?, nota_id, placa } — o gestor
@@ -856,7 +881,9 @@ publicoRouter.get('/:token/arquivo', async (c) => {
   if (linha.pin_hash) {
     const passe = c.req.query('acesso');
     if (!linha.gestor_id || !(await passeArquivoValido(c.env, linha.gestor_id, passe))) {
-      return c.json({ ok: false, erro: 'Arquivo não disponível.' }, 404);
+      // D3 do plano Mesa: o gestor abre isto numa ABA — JSON cru parecia
+      // "sistema quebrado". Página amigável explicando como recuperar.
+      return paginaPasseVencido();
     }
   }
 
@@ -906,7 +933,7 @@ publicoRouter.get('/:token/anexo', async (c) => {
   if (linha.pin_hash) {
     const passe = c.req.query('acesso');
     if (!linha.gestor_id || !(await passeArquivoValido(c.env, linha.gestor_id, passe))) {
-      return c.json({ ok: false, erro: 'Arquivo não disponível.' }, 404);
+      return paginaPasseVencido(); // D3: aba do gestor, não JSON cru
     }
   }
 

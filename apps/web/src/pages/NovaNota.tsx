@@ -311,6 +311,9 @@ export default function NovaNota() {
     setEmitenteCnpj('')
     setNumero('')
     setValorTexto('')
+    // D4 do plano Mesa: o bruto não era limpo — trocar de arquivo carregava a
+    // retenção do anterior
+    setValorBrutoTexto('')
     setDataEmissao('')
     setUfEmitente('')
     setPlaca('')

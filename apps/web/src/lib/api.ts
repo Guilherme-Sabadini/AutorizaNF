@@ -3652,8 +3652,18 @@ export async function responderNotaPublica(
     /** Código único quando a nota não tem itens */
     codigo_geral?: string
   },
-): Promise<{ resultado: 'autorizada' | 'recusada'; nota_id: string }> {
-  return requisitar<{ ok: true; resultado: 'autorizada' | 'recusada'; nota_id: string }>(
+): Promise<{
+  resultado: 'autorizada' | 'recusada'
+  nota_id: string
+  /** D3: passe de arquivos RENOVADO a cada resposta (sessão longa não expira) */
+  acesso_arquivos?: string | null
+}> {
+  return requisitar<{
+    ok: true
+    resultado: 'autorizada' | 'recusada'
+    nota_id: string
+    acesso_arquivos?: string | null
+  }>(
     `/api/publico/${token}/responder`,
     {
       method: 'POST',
@@ -3865,8 +3875,18 @@ export async function responderAprovador(
     ressalva?: string
     codigos_lista?: string[]
   },
-): Promise<{ resultado: 'autorizada' | 'recusada'; nota_id: string }> {
-  return requisitar<{ ok: true; resultado: 'autorizada' | 'recusada'; nota_id: string }>(
+): Promise<{
+  resultado: 'autorizada' | 'recusada'
+  nota_id: string
+  /** D3: passe de arquivos RENOVADO a cada resposta */
+  acesso_arquivos?: string | null
+}> {
+  return requisitar<{
+    ok: true
+    resultado: 'autorizada' | 'recusada'
+    nota_id: string
+    acesso_arquivos?: string | null
+  }>(
     `/api/aprovador/${token}/responder`,
     {
       method: 'POST',

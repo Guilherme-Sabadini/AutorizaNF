@@ -15,7 +15,7 @@ import {
 } from '../lib/avisos';
 import { anexarPaginaCodigos } from '../lib/estoque-pdf';
 import { proximoVencimento } from '../lib/recorrencia';
-import { extrairPlacaDeTextos, escolherPlacaComFrota, normalizarPlaca, normalizarPlacas } from '../lib/placa';
+import { extrairPlacaDeTextos, escolherPlacaComFrota, normalizarPlaca, normalizarPlacas, calcularPlacaAusente } from '../lib/placa';
 import { carregarFrota, placaForaDaFrota } from '../lib/frota';
 import { atribuirCanonicosDeNotas } from '../lib/canonico';
 import { gerarResumoNota } from '../lib/ia-resumo';
@@ -1839,8 +1839,11 @@ notasRouter.post('/', async (c) => {
   // "⚠ falta a placa": só em nota de MANUTENÇÃO (veículo) sem placa, e nunca
   // quando o fornecedor está dispensado (item 3 — "placa não obrigatória").
   // Nunca trava o cadastro nem a autorização — é só um aviso.
-  const placaAusente =
-    placa === null && gestorEhManutencao && politica?.placa_dispensada !== 1 ? 1 : 0;
+  const placaAusente = calcularPlacaAusente({
+    temPlaca: placa !== null,
+    gestorEhManutencao,
+    placaDispensada: politica?.placa_dispensada === 1,
+  });
 
   // Item 6 — resumo padrão do fornecedor: quando o cadastro tem um resumo
   // padrão, a nota nova já nasce com ele (o gestor vê esse texto). A IA em
@@ -3847,12 +3850,11 @@ notasRouter.put('/:id/placa', async (c) => {
   // Sem nenhuma placa → aviso "falta a placa" SÓ em nota de manutenção e se o
   // fornecedor não estiver dispensado (item 3 — "placa não obrigatória").
   const politicaPlaca = await politicaDoFornecedor(c.env.DB, nota.emitente_cnpj);
-  const placaAusente =
-    placas.length === 0 &&
-    nota.gestor_tipo === 'manutencao' &&
-    politicaPlaca?.placa_dispensada !== 1
-      ? 1
-      : 0;
+  const placaAusente = calcularPlacaAusente({
+    temPlaca: placas.length > 0,
+    gestorEhManutencao: nota.gestor_tipo === 'manutencao',
+    placaDispensada: politicaPlaca?.placa_dispensada === 1,
+  });
 
   await c.env.DB.batch([
     c.env.DB.prepare(
@@ -4116,10 +4118,11 @@ notasRouter.put('/:id', async (c) => {
     | string
     | null;
   const politicaEdicao = await politicaDoFornecedor(c.env.DB, cnpjFinal);
-  const placaAusenteNovo =
-    nota.placa === null && gestorTipo === 'manutencao' && politicaEdicao?.placa_dispensada !== 1
-      ? 1
-      : 0;
+  const placaAusenteNovo = calcularPlacaAusente({
+    temPlaca: nota.placa !== null,
+    gestorEhManutencao: gestorTipo === 'manutencao',
+    placaDispensada: politicaEdicao?.placa_dispensada === 1,
+  });
   if (placaAusenteNovo !== nota.placa_ausente) {
     sets.push('placa_ausente = ?');
     binds.push(placaAusenteNovo);
@@ -4989,11 +4992,11 @@ notasRouter.post('/enviar-lote', async (c) => {
             WHERE id = ? AND status IN ('recebida', 'enviada_gestor', 'recusada')`
         ).bind(
           destinoId,
-          nota.placa === null &&
-            override.tipo === 'manutencao' &&
-            nota.fornecedor_dispensa_placa !== 1
-            ? 1
-            : 0,
+          calcularPlacaAusente({
+            temPlaca: nota.placa !== null,
+            gestorEhManutencao: override.tipo === 'manutencao',
+            placaDispensada: nota.fornecedor_dispensa_placa === 1,
+          }),
           agora,
           nota.id
         )

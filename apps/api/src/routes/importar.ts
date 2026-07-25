@@ -20,7 +20,7 @@ import { parseNfseNacional } from '../lib/parser-nfse-nacional';
 import { extrairNfseTextoComIa } from '../lib/ia-extracao';
 import type { DadosDocumentoAmplo } from '../lib/parser-pdf';
 import { normalizarCnpj, normalizarCnpjValido } from '../lib/cnpj';
-import { escolherPlacaComFrota } from '../lib/placa';
+import { escolherPlacaComFrota, calcularPlacaAusente } from '../lib/placa';
 import { carregarFrota } from '../lib/frota';
 import { filtrarNfeCombustivel } from '../lib/filtro-nfe';
 import { gerarAvisoPrecoEntrada, gerarAvisoAcordadoFurado, gerarAvisoFornecedorNovo } from '../lib/avisos';
@@ -519,8 +519,11 @@ export async function processarXmlImportado(
   const frota = await carregarFrota(env.DB);
   const placa = escolherPlacaComFrota([xmlTexto], frota);
   const placaOrigem: 'regex' | null = placa ? 'regex' : null;
-  const placaAusente =
-    placa === null && gestorEhManutencao && politica?.placa_dispensada !== 1 ? 1 : 0;
+  const placaAusente = calcularPlacaAusente({
+    temPlaca: placa !== null,
+    gestorEhManutencao,
+    placaDispensada: politica?.placa_dispensada === 1,
+  });
 
   // Empresa (tomadora) dona da nota: vem do header X-Empresa-Cnpj que o
   // baixador manda (ele sabe de qual pasta/CNPJ o XML saiu). Normaliza; se vier

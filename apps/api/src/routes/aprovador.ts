@@ -16,7 +16,7 @@ import {
 } from '../lib/bloqueio';
 import { normalizarPlacas } from '../lib/placa';
 import { verificarLotesConcluidos } from '../lib/lote';
-import { emitirPasseArquivo, passeArquivoValido } from './publico';
+import { emitirPasseArquivo, passeArquivoValido, paginaPasseVencido } from './publico';
 import { coletarArquivos, primeiroTexto, salvarAnexos } from '../lib/anexos';
 
 type Bindings = {
@@ -102,6 +102,25 @@ async function validarPin(
 
   const { bloqueou } = await registrarErro(c.env.DB, chave);
   if (bloqueou) {
+    // D4 do plano Mesa: o bloqueio pela página fixa não deixava trilha nenhuma
+    // (o magic link audita desde sempre). Evento sem nota (nota_id NULL) —
+    // melhor esforço, nunca derruba a resposta.
+    try {
+      await c.env.DB.prepare(
+        `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+         VALUES (?, NULL, 'pin_bloqueado', ?, ?, ?, ?)`
+      )
+        .bind(
+          crypto.randomUUID(),
+          JSON.stringify({ gestor_id: gestor.id, origem: 'pagina_aprovador' }),
+          c.req.header('cf-connecting-ip') ?? null,
+          c.req.header('user-agent') ?? null,
+          new Date().toISOString()
+        )
+        .run();
+    } catch (erro) {
+      console.error('Auditoria do bloqueio de PIN falhou (resposta segue):', erro);
+    }
     return c.json({ ok: false, erro: MENSAGEM_BLOQUEIO }, 429);
   }
   return c.json({ ok: false, erro: 'PIN incorreto.' }, 401);
@@ -403,7 +422,9 @@ aprovadorRouter.post('/:token/responder', async (c) => {
     void verificacaoLote; // ambiente sem waitUntil (teste local)
   }
 
-  return c.json({ ok: true, resultado: novoStatus, respondida_em: agora, nota_id: notaId });
+  // D3: cada resposta renova o passe de arquivos (sessão longa não expira no meio)
+  const novoAcesso = gestor.pin_hash ? await emitirPasseArquivo(c.env, gestor.id) : null;
+  return c.json({ ok: true, resultado: novoStatus, respondida_em: agora, nota_id: notaId, acesso_arquivos: novoAcesso });
 });
 
 // POST /api/aprovador/:token/anexo — multipart { pin?, nota_id, arquivos[] } —
@@ -481,7 +502,7 @@ aprovadorRouter.get('/:token/arquivo', async (c) => {
   if (gestor.pin_hash) {
     const passe = c.req.query('acesso');
     if (!(await passeArquivoValido(c.env, gestor.id, passe))) {
-      return c.json({ ok: false, erro: 'Arquivo não encontrado' }, 404);
+      return paginaPasseVencido(); // D3: aba do gestor, não JSON cru
     }
   }
 

@@ -177,13 +177,13 @@ explícita do Guilherme.
   (10 vs 3 chars), ressalva, códigos de estoque (3 formatos de JSON na mesma
   coluna!), e o furo do `publico.ts` que sobrescreve `codigos_itens` com NULL.
   Em fatias: motivo/ressalva primeiro, códigos depois.
-- [ ] **D2 — Helper único `calcularPlacaAusente()` (achado B10).** 5 cópias da
+- [x] **D2 — Helper único `calcularPlacaAusente()` (achado B10).** 5 cópias da
   fórmula hoje; corrigir o furo real: estoque limpar placas grava
   `placa_ausente=0` contra a regra canônica.
-- [ ] **D3 — Passe de arquivo renovável / erro amigável (achado B11).** Renovar
+- [x] **D3 — Passe de arquivo renovável / erro amigável (achado B11).** Renovar
   o passe na resposta do /responder; trocar o 404 JSON cru por uma paginha
   "o link venceu — recarregue e digite o PIN".
-- [ ] **D4 — Miudezas:** `reiniciar()` da Nova Nota não limpa valor bruto/boleto;
+- [x] **D4 — Miudezas:** `reiniciar()` da Nova Nota não limpa valor bruto/boleto;
   auditoria do bloqueio de PIN ausente na página fixa do aprovador; rate limit
   duplicado entre publico/aprovador.
 

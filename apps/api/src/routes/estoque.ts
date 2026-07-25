@@ -13,7 +13,7 @@
 // de estoque (ação separada da decisão — grava `codigos_itens`).
 // Fatia 4: cada ação dispara um aviso no sininho do admin.
 import { Hono } from 'hono';
-import { normalizarPlacas } from '../lib/placa';
+import { normalizarPlacas, calcularPlacaAusente } from '../lib/placa';
 import { criarAviso, type SeveridadeAviso } from '../lib/avisos';
 import { avisoTipoAtivo } from '../lib/configuracoes';
 import { coletarArquivos, salvarAnexos } from '../lib/anexos';
@@ -512,11 +512,28 @@ estoqueRouter.post('/:notaId/placa', async (c) => {
   const placa = placas[0] ?? null;
   const placasJson = placas.length > 0 ? JSON.stringify(placas) : null;
   const agora = new Date().toISOString();
+  // D2 do plano Mesa (25/07/2026): antes gravava placa_ausente = 0 FIXO — quem
+  // LIMPAVA as placas por aqui apagava o aviso "sem placa" junto (divergindo da
+  // fórmula canônica). Agora recalcula igual a todo mundo (calcularPlacaAusente).
+  const contexto = await c.env.DB.prepare(
+    `SELECT COALESCE(g.tipo, '') AS gestor_tipo, COALESCE(f.placa_dispensada, 0) AS dispensada
+       FROM notas n
+       LEFT JOIN gestores g ON g.id = n.gestor_id
+       LEFT JOIN fornecedores f ON f.cnpj = n.emitente_cnpj
+      WHERE n.id = ?`
+  )
+    .bind(id)
+    .first<{ gestor_tipo: string; dispensada: number }>();
+  const placaAusente = calcularPlacaAusente({
+    temPlaca: placas.length > 0,
+    gestorEhManutencao: contexto?.gestor_tipo === 'manutencao',
+    placaDispensada: contexto?.dispensada === 1,
+  });
   const resultado = await c.env.DB.prepare(
-    `UPDATE notas SET placa = ?, placas = ?, placa_ausente = 0, atualizada_em = ?
+    `UPDATE notas SET placa = ?, placas = ?, placa_ausente = ?, atualizada_em = ?
       WHERE id = ? AND status = 'recebida'`
   )
-    .bind(placa, placasJson, agora, id)
+    .bind(placa, placasJson, placaAusente, agora, id)
     .run();
   if (resultado.meta.changes !== 1) {
     return c.json({ ok: false, erro: 'Esta nota já foi respondida.', situacao: 'respondida' }, 409);
