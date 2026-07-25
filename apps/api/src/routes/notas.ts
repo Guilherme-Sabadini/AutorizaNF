@@ -99,6 +99,7 @@ function textoOuNull(valor: unknown): string | null {
 type LinhaNota = {
   id: string;
   tipo: string;
+  empresa_cnpj: string | null;
   chave_acesso: string | null;
   numero: string | null;
   serie: string | null;
@@ -470,6 +471,8 @@ async function montarNotaDetalhe(db: D1Database, id: string) {
     snapshot_hash: nota.snapshot_hash,
     snapshot_r2_key: nota.snapshot_r2_key,
     snapshot_criado_em: nota.snapshot_criado_em,
+    // Trilha A (achado B6): a filial (tomadora) dona da nota, agora visível
+    empresa_cnpj: nota.empresa_cnpj,
     resumo_ia: nota.resumo_ia,
     placa_origem: nota.placa_origem,
     // Etapa 5: flag de estoque + códigos preenchidos pelo gestor (JSON parseado)
@@ -1248,8 +1251,12 @@ notasRouter.post('/analisar', async (c) => {
   }
 
   // Motor de regras (Fase 4): a primeira regra ativa que casa vira SUGESTÃO no
-  // preview — aprovador da regra vence fornecedor/UF; categoria da regra vence
-  // a padrão do fornecedor; vencimento: documento > regra > prazo do fornecedor.
+  // preview. PRECEDÊNCIA DE APROVADOR unificada em 25/07/2026 (achado B4 do
+  // plano Mesa — decisão do Guilherme, D-1): fornecedor > filial > REGRA > UF,
+  // a MESMA da importação automática (importar.ts). A regra só preenche o
+  // vazio ou vence o fallback de UF — nunca atropela escolha humana registrada
+  // (padrão do fornecedor/grupo). Categoria da regra segue vencendo a padrão;
+  // vencimento: documento > regra > prazo do fornecedor.
   // Etapa 6: a descrição da nota (itens + info complementar + natureza) entra
   // no motor pra regra por palavra-chave. PDF/NFS-e sem itens = só a natureza.
   const dDesc = dados as {
@@ -1270,7 +1277,9 @@ notasRouter.post('/analisar', async (c) => {
   });
   let regraAplicada: { id: string; nome: string; auto_aprovavel: boolean } | null = null;
   if (regraCasada) {
-    if (regraCasada.entao_gestor_id) {
+    // Só sugere o aprovador da regra quando NÃO há escolha humana registrada
+    // (fornecedor/filial). O fallback de UF perde pra regra — igual ao importar.ts.
+    if (regraCasada.entao_gestor_id && (!gestorSugeridoId || origemSugestao === 'uf')) {
       // Gestor pode ter sido desativado DEPOIS da criação da regra — só sugere ativo
       const gestorRegraAtivo = await c.env.DB.prepare(
         'SELECT id FROM gestores WHERE id = ? AND ativo = 1'
@@ -2237,7 +2246,7 @@ notasRouter.get('/', async (c) => {
             n.uf_emitente, n.valor, n.status, n.data_emissao, n.criada_em,
             n.gestor_id, g.nome AS gestor_nome, n.boleto_vencimento,
             n.placa, n.placa_ausente, n.estoque, n.rota_estoque,
-            n.decisao_origem, n.ressalva,
+            n.decisao_origem, n.ressalva, n.empresa_cnpj,
             COALESCE(f.placa_dispensada, 0) AS fornecedor_placa_dispensada,
             COALESCE(f.rota_estoque, 0) AS fornecedor_rota_estoque,
             CASE WHEN n.placa IS NOT NULL AND n.placa != '' AND vv.placa IS NULL
@@ -2290,12 +2299,101 @@ notasRouter.get('/', async (c) => {
       fornecedor_rota_estoque: n.fornecedor_rota_estoque === 1,
       // Placa achada mas fora da frota cadastrada (badge "confira" na lista)
       placa_fora_frota: n.placa_fora_frota === 1,
+      // Trilha A (achado B6): a filial dona da nota, visível na lista
+      empresa_cnpj: (n as { empresa_cnpj?: string | null }).empresa_cnpj ?? null,
     })),
     contadores: contadores ?? { aguardando_gestor: 0, autorizadas: 0, a_pagar: 0 },
     paginacao: pag.paginado
       ? respostaPaginacao(pag.pagina, pag.porPagina, total)
       : paginacaoTudoNumaPagina(total),
   });
+});
+
+// GET /api/notas/filiais — as empresas (tomadoras) que EXISTEM nas notas, pro
+// filtro de filial da tela Notas (Trilha A, achado B6: antes eram 3 CNPJs
+// fixos no código e a operação tem 11 filiais — 8 eram infiltráveis).
+notasRouter.get('/filiais', async (c) => {
+  const { results } = await c.env.DB.prepare(
+    `SELECT empresa_cnpj, COUNT(*) AS notas FROM notas
+      WHERE empresa_cnpj IS NOT NULL
+      GROUP BY empresa_cnpj ORDER BY notas DESC`
+  ).all<{ empresa_cnpj: string; notas: number }>();
+  return c.json({ ok: true, filiais: results ?? [] });
+});
+
+// Backfill do vencimento (Trilha A, achado B1): preenche boleto_vencimento das
+// notas que entraram SEM ele (a importação automática jogava fora o dVenc do
+// XML até 25/07/2026). Relê o snapshot XML do R2 e usa o vencimento declarado
+// no documento. Idempotente (só toca quem está NULL); processa 40 por chamada
+// com cursor — quem chama repete até terminar=true. Exposto em DUAS portas:
+// POST /api/notas/backfill-vencimentos (sessão admin) e
+// POST /api/importar/backfill-vencimentos (X-API-Key — reparo dos dados que a
+// própria importação deixou de gravar, mesmo domínio de confiança).
+export async function backfillVencimentos(
+  env: { DB: D1Database; STORAGE: R2Bucket },
+  cursor: string | null,
+  ip: string | null
+): Promise<{ processadas: number; preenchidas: number; terminar: boolean; cursor: string | null }> {
+  const candidatas = await env.DB.prepare(
+    `SELECT id, criada_em, snapshot_r2_key FROM notas
+      WHERE boleto_vencimento IS NULL AND snapshot_r2_key IS NOT NULL
+        AND tipo = 'nfe' AND (? IS NULL OR criada_em < ?)
+      ORDER BY criada_em DESC LIMIT 40`
+  )
+    .bind(cursor, cursor)
+    .all<{ id: string; criada_em: string; snapshot_r2_key: string }>();
+
+  const linhas = candidatas.results ?? [];
+  let preenchidas = 0;
+  const agora = new Date().toISOString();
+  for (const n of linhas) {
+    try {
+      const obj = await env.STORAGE.get(n.snapshot_r2_key);
+      if (!obj) continue;
+      const resultado = parseDocumentoFiscal(await obj.text());
+      const venc = resultado.ok ? resultado.dados.vencimento : null;
+      if (!venc) continue; // NF-e sem duplicata no XML — nada a preencher
+      await env.DB.batch([
+        env.DB.prepare(
+          `UPDATE notas SET boleto_vencimento = ?, atualizada_em = ? WHERE id = ? AND boleto_vencimento IS NULL`
+        ).bind(venc, agora, n.id),
+        env.DB.prepare(
+          `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+           VALUES (?, ?, 'nota_editada', ?, ?, ?, ?)`
+        ).bind(
+          crypto.randomUUID(),
+          n.id,
+          JSON.stringify({
+            antes: { boleto_vencimento: null },
+            depois: { boleto_vencimento: venc },
+            origem: 'backfill-xml',
+          }),
+          ip,
+          'backfill-vencimentos',
+          agora
+        ),
+      ]);
+      preenchidas++;
+    } catch (erro) {
+      console.error('backfill-vencimentos: falha numa nota (segue nas outras):', erro);
+    }
+  }
+
+  return {
+    processadas: linhas.length,
+    preenchidas,
+    terminar: linhas.length < 40,
+    cursor: linhas.length > 0 ? linhas[linhas.length - 1].criada_em : null,
+  };
+}
+
+notasRouter.post('/backfill-vencimentos', async (c) => {
+  const r = await backfillVencimentos(
+    c.env,
+    c.req.query('cursor') ?? null,
+    c.req.header('cf-connecting-ip') ?? null
+  );
+  return c.json({ ok: true, ...r });
 });
 
 // GET /api/notas/lote-pdf — junta os PDF (DANFE/DANFSe) das notas filtradas num
@@ -3922,6 +4020,55 @@ notasRouter.put('/:id', async (c) => {
       nova = v.toUpperCase();
     }
     if (nova !== nota.uf_emitente) mudou('uf_emitente', nova, nota.uf_emitente);
+  }
+
+  // Vencimento e valor do boleto (Trilha A do plano Mesa, achado B1): até
+  // 25/07/2026 NENHUMA rota permitia corrigir esses campos depois do cadastro
+  // — nota importada sem vencimento ficava cega pra sempre na fila a pagar.
+  // null/vazio LIMPA o campo (mesma semântica dos demais).
+  if ('boleto_vencimento' in corpo) {
+    const v = corpo.boleto_vencimento;
+    let novo: string | null = null;
+    if (v !== null && v !== undefined && v !== '') {
+      if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) {
+        return c.json({ ok: false, erro: 'Vencimento inválido — use AAAA-MM-DD.' }, 400);
+      }
+      novo = v;
+    }
+    if (novo !== nota.boleto_vencimento) mudou('boleto_vencimento', novo, nota.boleto_vencimento);
+  }
+  if ('boleto_valor' in corpo) {
+    const v = corpo.boleto_valor;
+    let novo: number | null = null;
+    if (v !== null && v !== undefined) {
+      if (typeof v !== 'number' || !Number.isInteger(v) || v <= 0) {
+        return c.json({ ok: false, erro: 'Valor do boleto inválido — envie em centavos (número inteiro).' }, 400);
+      }
+      novo = v;
+    }
+    if (novo !== nota.boleto_valor) mudou('boleto_valor', novo, nota.boleto_valor);
+  }
+
+  // Categoria (Trilha A, achado B7): editável por nota — antes só nascia no
+  // cadastro e 99% ficava NULL pra sempre. Valida contra a tabela `categorias`
+  // (mesma regra do POST); null/vazio limpa.
+  if ('categoria' in corpo) {
+    const v = corpo.categoria;
+    let nova: string | null = null;
+    if (v !== null && v !== undefined && v !== '') {
+      if (typeof v !== 'string') return c.json({ ok: false, erro: 'Categoria inválida.' }, 400);
+      const cat = await c.env.DB.prepare('SELECT nome FROM categorias WHERE nome = ? COLLATE NOCASE')
+        .bind(v.trim().toLowerCase())
+        .first<{ nome: string }>();
+      if (!cat) {
+        return c.json(
+          { ok: false, erro: `Categoria "${v.trim()}" não está cadastrada — crie em Configurações ou escolha uma da lista.` },
+          400
+        );
+      }
+      nova = cat.nome;
+    }
+    if (nova !== nota.categoria) mudou('categoria', nova, nota.categoria);
   }
 
   // Flag de estoque por nota (Etapa 5): habilita os campos de código na tela

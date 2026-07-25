@@ -39,8 +39,11 @@ import {
   caminhoBoleto,
   caminhoGuiaPdf,
   caminhoSnapshot,
+  listarCategorias,
+  rotuloFilial,
   urlBlobProtegido,
   type CamposEditaveisNota,
+  type Categoria,
 } from '../lib/api'
 import {
   useAdicionarComentario,
@@ -227,6 +230,12 @@ interface FormEdicao {
   uf_emitente: string
   /** id do gestor OU o sentinela ROTA_ESTOQUE (fila compartilhada do estoque) */
   gestor_id: string
+  /** Vencimento do boleto (AAAA-MM-DD) — Trilha A (B1): agora corrigível */
+  boleto_vencimento: string
+  /** Valor do boleto (R$ digitado) — vazio = sem boleto informado */
+  boleto_valor: string
+  /** Categoria da nota — Trilha A (B7): agora editável por nota */
+  categoria: string
 }
 
 // Valor sentinela no seletor de Destinatário = "📦 Estoque (fila compartilhada)".
@@ -281,10 +290,17 @@ function SkeletonDetalhe() {
   )
 }
 
+// Categoria exibida capitalizada (mesma convenção das outras telas)
+function rotuloCategoria(nome: string): string {
+  if (nome.toLowerCase() === 'gnre') return 'GNRE'
+  return nome.charAt(0).toUpperCase() + nome.slice(1)
+}
+
 // Formulário de correção dos dados da nota (admin, antes de autorizar)
 function EditorDadosNota({
   form,
   gestores,
+  categorias,
   salvando,
   onAlterar,
   onSalvar,
@@ -292,6 +308,7 @@ function EditorDadosNota({
 }: {
   form: FormEdicao
   gestores: { id: string; nome: string }[]
+  categorias: Categoria[]
   salvando: boolean
   onAlterar: (campo: keyof FormEdicao, valor: string) => void
   onSalvar: () => void
@@ -401,6 +418,42 @@ function EditorDadosNota({
             value={form.natureza_operacao}
             onChange={(e) => onAlterar('natureza_operacao', e.target.value)}
           />
+        </label>
+        {/* Trilha A (B1): vencimento/valor do boleto agora corrigíveis — a
+            importação antiga jogava o dVenc fora e não havia como consertar */}
+        <label>
+          <span className={rotulo}>Vencimento do boleto</span>
+          <input
+            type="date"
+            className="campo mt-1 w-full"
+            value={form.boleto_vencimento}
+            onChange={(e) => onAlterar('boleto_vencimento', e.target.value)}
+          />
+        </label>
+        <label>
+          <span className={rotulo}>Valor do boleto (R$) — vazio usa o da nota</span>
+          <input
+            className="campo mt-1 w-full"
+            value={form.boleto_valor}
+            onChange={(e) => onAlterar('boleto_valor', e.target.value)}
+            placeholder="1234,56"
+            inputMode="decimal"
+          />
+        </label>
+        {/* Trilha A (B7): categoria editável por nota */}
+        <label className="sm:col-span-2">
+          <span className={rotulo}>Categoria</span>
+          <div className="mt-1">
+            <SelectBonito
+              valor={form.categoria}
+              aoMudar={(v) => onAlterar('categoria', v)}
+              rotulo="Categoria da nota"
+              opcoes={[
+                { valor: '', label: 'Sem categoria' },
+                ...categorias.map((c) => ({ valor: c.nome, label: rotuloCategoria(c.nome) })),
+              ]}
+            />
+          </div>
         </label>
       </div>
       <div className="flex flex-wrap items-center gap-3">
@@ -748,6 +801,13 @@ export default function DetalheNota() {
   // Edição dos dados da nota + exclusão (só antes de autorizar)
   const [form, setForm] = useState<FormEdicao | null>(null)
   const [confirmandoExcluir, setConfirmandoExcluir] = useState(false)
+  // Lista de categorias pro select da edição (Trilha A, B7)
+  const [categorias, setCategorias] = useState<Categoria[]>([])
+  useEffect(() => {
+    listarCategorias()
+      .then(setCategorias)
+      .catch(() => {})
+  }, [])
 
   const processandoFinanceiro = marcar.isPending || desfazer.isPending
 
@@ -765,6 +825,10 @@ export default function DetalheNota() {
       natureza_operacao: nota.natureza_operacao ?? '',
       uf_emitente: nota.uf_emitente ?? '',
       gestor_id: nota.rota_estoque ? ROTA_ESTOQUE : (nota.gestor_id ?? ''),
+      boleto_vencimento: nota.boleto_vencimento ? nota.boleto_vencimento.slice(0, 10) : '',
+      boleto_valor:
+        nota.boleto_valor != null ? (nota.boleto_valor / 100).toFixed(2).replace('.', ',') : '',
+      categoria: nota.categoria ?? '',
     })
   }
 
@@ -804,6 +868,16 @@ export default function DetalheNota() {
       serie: form.serie.trim() || null,
       natureza_operacao: form.natureza_operacao.trim() || null,
       uf_emitente: form.uf_emitente || null,
+      boleto_vencimento: form.boleto_vencimento || null,
+      categoria: form.categoria || null,
+    }
+    // Valor do boleto: vazio = limpa; preenchido precisa ser dinheiro válido
+    if (form.boleto_valor.trim()) {
+      const boletoCent = reaisParaCentavos(form.boleto_valor)
+      if (boletoCent === null) return toast.error('Valor do boleto inválido — ex.: 1234,56')
+      campos.boleto_valor = boletoCent
+    } else {
+      campos.boleto_valor = null
     }
     // Destinatário: estoque (fila compartilhada) OU um gestor — exclusivos.
     if (form.gestor_id === ROTA_ESTOQUE) campos.rota_estoque = true
@@ -1551,6 +1625,7 @@ export default function DetalheNota() {
           <EditorDadosNota
             form={form}
             gestores={gestores ?? []}
+            categorias={categorias}
             salvando={editar.isPending}
             onAlterar={alterarForm}
             onSalvar={salvarEdicao}
@@ -1561,6 +1636,12 @@ export default function DetalheNota() {
           <Campo rotulo="Número / Série">
             {nota.numero ?? '—'}
             {nota.serie ? ` / ${nota.serie}` : ''}
+          </Campo>
+          <Campo rotulo="Filial (tomadora)">
+            {nota.empresa_cnpj ? rotuloFilial(nota.empresa_cnpj) : '—'}
+          </Campo>
+          <Campo rotulo="Categoria">
+            {nota.categoria ? rotuloCategoria(nota.categoria) : '—'}
           </Campo>
           <Campo rotulo="CNPJ do emitente">{cnpj(nota.emitente_cnpj)}</Campo>
           <Campo rotulo="Data de emissão">{dataBr(nota.data_emissao)}</Campo>

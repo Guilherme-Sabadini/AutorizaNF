@@ -30,6 +30,7 @@ import {
   caminhoGuiaPdf,
   editarFornecedor,
   gerarGuiaAvulsa,
+  aplicarCategoriaFornecedor,
   listarCategorias,
   listarGestores,
   listarGuiasFornecedor,
@@ -594,6 +595,7 @@ export default function FornecedorDetalhe() {
   const [favorecidoNome, setFavorecidoNome] = useState('')
   // Padrões
   const [categoriaPadrao, setCategoriaPadrao] = useState('')
+  const [aplicandoCategoria, setAplicandoCategoria] = useState(false)
   const [prazoDias, setPrazoDias] = useState('')
   const [formaPagamento, setFormaPagamento] = useState<FormaPagamento | ''>('')
   const [placaDispensada, setPlacaDispensada] = useState(false)
@@ -917,6 +919,34 @@ export default function FornecedorDetalhe() {
                 ]}
               />
               <p className="mt-1 text-xs text-[var(--texto-2)]">Nota nova já entra classificada assim.</p>
+              {/* Trilha A (B7): retroage às notas antigas SEM categoria — nunca
+                  sobrescreve categoria já definida em nota */}
+              {fornecedor?.categoria_padrao && (
+                <button
+                  type="button"
+                  disabled={aplicandoCategoria}
+                  onClick={async () => {
+                    setAplicandoCategoria(true)
+                    try {
+                      const n = await aplicarCategoriaFornecedor(fornecedor.id)
+                      toast.success(
+                        n > 0
+                          ? `${n} nota(s) antiga(s) classificada(s) como "${fornecedor.categoria_padrao}".`
+                          : 'Nenhuma nota antiga estava sem categoria.',
+                      )
+                    } catch (e) {
+                      toast.error(e instanceof Error ? e.message : 'Não foi possível aplicar.')
+                    } finally {
+                      setAplicandoCategoria(false)
+                    }
+                  }}
+                  className="mt-2 rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] px-3 py-1.5 text-xs font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil)] disabled:opacity-50"
+                >
+                  {aplicandoCategoria
+                    ? 'Aplicando…'
+                    : 'Aplicar às notas antigas sem categoria'}
+                </button>
+              )}
             </div>
             <div>
               <Rotulo>Destinatário padrão (quem aprova)</Rotulo>

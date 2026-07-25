@@ -15,6 +15,7 @@ import { dinheiro } from '../lib/formato'
 
 export default function ModalConfirmarEnvio({
   notas,
+  foraDaPagina = 0,
   destinoOverride,
   pedirEstoque,
   enviando,
@@ -22,6 +23,10 @@ export default function ModalConfirmarEnvio({
   onFechar,
 }: {
   notas: NotaResumo[]
+  /** Trilha A (achado B5): notas selecionadas em OUTRAS páginas — serão
+   *  enviadas também, mas não dá pra listar aqui (os dados não estão na tela).
+   *  O banner deixa isso explícito antes da confirmação. */
+  foraDaPagina?: number
   /** Aprovador escolhido no override — null = destinatário de cada nota */
   destinoOverride: Gestor | null
   pedirEstoque: boolean
@@ -30,6 +35,7 @@ export default function ModalConfirmarEnvio({
   onFechar: () => void
 }) {
   const total = notas.reduce((s, n) => s + (n.valor ?? 0), 0)
+  const totalNotas = notas.length + foraDaPagina
   const [modo, setModo] = useState<ModoEnvioLote>('link')
 
   return (
@@ -39,8 +45,21 @@ export default function ModalConfirmarEnvio({
           Confirmar envio ao gestor
         </h2>
         <p className="mt-1 text-sm text-[var(--texto-2)]">
-          {notas.length} nota{notas.length > 1 ? 's' : ''} · total {dinheiro(total)}
+          {totalNotas} nota{totalNotas > 1 ? 's' : ''}
+          {foraDaPagina > 0
+            ? ` · ${dinheiro(total)} nas ${notas.length} desta página`
+            : ` · total ${dinheiro(total)}`}
         </p>
+
+        {foraDaPagina > 0 && (
+          <div className="mt-3 rounded-2xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+            ⚠️ Sua seleção inclui <strong>{foraDaPagina} nota{foraDaPagina > 1 ? 's' : ''} de
+            outras páginas</strong> — ela{foraDaPagina > 1 ? 's' : ''} também ser
+            {foraDaPagina > 1 ? 'ão' : 'á'} enviada{foraDaPagina > 1 ? 's' : ''}, mas não
+            aparece{foraDaPagina > 1 ? 'm' : ''} na lista abaixo. Se não era a intenção,
+            volte e clique em "Limpar".
+          </div>
+        )}
 
         {destinoOverride && (
           <div className="mt-3 rounded-2xl border border-blue-100 bg-blue-50 p-3 text-sm text-blue-900">

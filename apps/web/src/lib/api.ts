@@ -1748,6 +1748,8 @@ export interface NotaResumo {
   gestor_id: string | null
   gestor_nome: string | null
   boleto_vencimento: string | null
+  /** CNPJ da filial (tomadora) dona da nota — Trilha A (achado B6) */
+  empresa_cnpj?: string | null
   /** Placa canônica (ABC1234/ABC1D23) — extraída, sugerida por IA ou manual */
   placa: string | null
   /** true = nota de gestor de manutenção sem placa (aviso, nunca bloqueia) */
@@ -2503,6 +2505,12 @@ export interface CamposEditaveisNota {
   rota_estoque?: boolean
   /** Flag "pedir códigos de estoque" desta nota (Etapa 5) */
   estoque?: boolean
+  /** Vencimento do boleto (AAAA-MM-DD); null limpa. Trilha A (achado B1). */
+  boleto_vencimento?: string | null
+  /** Valor do boleto em centavos; null limpa. */
+  boleto_valor?: number | null
+  /** Categoria da nota (nome da tabela de categorias); null limpa. Trilha A (B7). */
+  categoria?: string | null
 }
 
 /** Corrige dados extraídos e/ou troca o destinatário (PUT parcial). Auditado. */
@@ -2521,6 +2529,42 @@ export async function editarNota(
 /** Exclui a nota (registro + arquivos do R2). Só antes de autorizar. */
 export async function excluirNota(id: string): Promise<void> {
   await requisitar(`/api/notas/${id}`, { method: 'DELETE' })
+}
+
+// ---------- Filiais (Trilha A, achado B6) ----------
+// As empresas (tomadoras) que EXISTEM nas notas — o filtro de filial deixa de
+// ser uma lista fixa de 3 CNPJs no código (a operação tem 11 filiais).
+
+export interface FilialNotas {
+  empresa_cnpj: string
+  notas: number
+}
+
+export async function listarFiliaisNotas(): Promise<FilialNotas[]> {
+  const dados = await requisitar<{ ok: true; filiais: FilialNotas[] }>('/api/notas/filiais')
+  return dados.filiais
+}
+
+/** Rótulo curto e humano da filial pelo CNPJ (matriz/filial NNNN/Blue). */
+export function rotuloFilial(cnpjFilial: string | null | undefined): string {
+  if (!cnpjFilial) return '—'
+  const so = cnpjFilial.replace(/\D/g, '')
+  const raiz = so.slice(0, 8)
+  const sufixo = so.slice(8, 12)
+  if (raiz === '07063949') return sufixo === '0001' ? 'Barbieri matriz' : `Barbieri ${sufixo}`
+  if (raiz === '22043688') return 'Blue Transportes'
+  return so.length === 14
+    ? `${so.slice(0, 2)}.${so.slice(2, 5)}.${so.slice(5, 8)}/${so.slice(8, 12)}-${so.slice(12)}`
+    : so
+}
+
+/** Retroage a categoria padrão do fornecedor às notas dele sem categoria. */
+export async function aplicarCategoriaFornecedor(id: string): Promise<number> {
+  const dados = await requisitar<{ ok: true; notas_atualizadas: number }>(
+    `/api/fornecedores/${id}/aplicar-categoria`,
+    { method: 'POST' },
+  )
+  return dados.notas_atualizadas
 }
 
 // ---------- Arquivos protegidos ----------

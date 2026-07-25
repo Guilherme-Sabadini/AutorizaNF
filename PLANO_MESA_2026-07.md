@@ -23,7 +23,7 @@
 
 ## Decisões que precisam do Guilherme (perguntar ANTES da fatia que depende)
 
-- [ ] **D-1 (Trilha A, fatia A3):** quando fornecedor tem aprovador padrão E uma
+- [x] **D-1 (Trilha A, fatia A3):** quando fornecedor tem aprovador padrão E uma
   regra também casa, quem vence? A importação diz "fornecedor vence"; o preview
   manual diz "regra vence" (achado B4 — hoje as duas portas divergem).
   *Recomendação: fornecedor vence (é escolha humana registrada); regra só
@@ -37,16 +37,21 @@
 - [ ] **D-4 (Trilha C, fatia C1):** ligar a auto-aprovação na importação exige
   o kill switch global ligado + regras com teto. Nasce desligada; ligar é
   decisão do Guilherme na tela Regras, como sempre foi.
-- [ ] **D-5 (transversal):** commit de salvamento no git antes de começar
+- [x] **D-5 (transversal):** commit de salvamento no git antes de começar
   (tem MUITA coisa boa sem commitar: Custo 2.0 + lixeira + quarentena).
 
 ---
 
 ## TRILHA A — Consertos rápidos (fundação; 1 deploy, sem migration prevista)
 
-Os achados baratos da análise crítica. Sem eles a Mesa nasce cega.
+> **CONCLUÍDA em 25/07/2026 e NO AR.** Decisões D-1 (fornecedor vence regra),
+> D-2 e D-5 aplicadas. E2e local completo (curl + navegador) + deploy + backfill
+> em produção (238 candidatas relidas do snapshot, 114 vencimentos preenchidos —
+> autorizadas com vencimento foram de 58 pra 130; o resto não declara dVenc no
+> XML). Backfill exposto também em POST /api/importar/backfill-vencimentos
+> (X-API-Key), idempotente. Gate A (teste manual do Guilherme) pendente.
 
-- [ ] **A1 — Vencimento do XML na importação (achado B1).**
+- [x] **A1 — Vencimento do XML na importação (achado B1).**
   `importar.ts`: usar `dados.vencimento` no INSERT (hoje grava NULL literal).
   `notas.ts` PUT /:id: aceitar `boleto_vencimento`/`boleto_valor` (hoje nenhum
   UPDATE do repo toca esses campos — nota errada fica errada pra sempre).
@@ -55,26 +60,26 @@ Os achados baratos da análise crítica. Sem eles a Mesa nasce cega.
   *Teste: importar XML com dVenc → boleto_vencimento preenchido; PUT corrige;
   backfill numa amostra.*
 
-- [ ] **A2 — Filial visível e filtrável de verdade (achado B6).**
+- [x] **A2 — Filial visível e filtrável de verdade (achado B6).**
   Opções do filtro derivadas do banco (valores distintos de `empresa_cnpj` +
   nomes conhecidos), não mais 3 CNPJs fixos no código (a operação tem 11).
   Coluna/badge de filial na lista e no detalhe da nota.
   *Teste: filtrar por uma filial que hoje não está no select.*
 
-- [ ] **A3 — Uma precedência de roteamento só (achado B4).** Depende de D-1.
+- [x] **A3 — Uma precedência de roteamento só (achado B4).** Depende de D-1.
   Alinhar `importar.ts` e `notas.ts /analisar` (e os comentários) na MESMA
   ordem. Hoje: importação = fornecedor > filial > regra > UF; preview = regra
   vence tudo. A mesma nota é roteada diferente conforme a porta.
   *Teste: mesmo XML pelas duas portas → mesmo aprovador sugerido.*
 
-- [ ] **A4 — Seleção da tela Notas com UMA semântica (achado B5).**
+- [x] **A4 — Seleção da tela Notas com UMA semântica (achado B5).**
   Hoje "Enviar ao gestor"/"Excluir" usam a seleção acumulada de TODAS as
   páginas, mas o modal de confirmação/guia/DANFE mostram só a página atual —
   o admin confirma N e o sistema envia N+M. Unificar: toda ação usa a seleção
   completa E o modal mostra o total real ("inclui X de outras páginas").
   *Teste: selecionar em 2 páginas → modal lista tudo → envio confere.*
 
-- [ ] **A5 — Categoria editável (achado B7).**
+- [x] **A5 — Categoria editável (achado B7).**
   PUT /:id aceita `categoria` (validada na tabela); campo no detalhe da nota;
   opcional: ao definir `categoria_padrao` do fornecedor, oferecer retroagir às
   notas dele sem categoria. (500/502 notas estão NULL e não há como corrigir.)

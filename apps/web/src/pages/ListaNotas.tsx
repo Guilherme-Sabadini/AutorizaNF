@@ -35,6 +35,7 @@ import {
   listarCategorias,
   listarNotas,
   obterNota,
+  rotuloFilial,
   urlBlobProtegido,
   type Categoria,
   type ModoEnvioLote,
@@ -43,7 +44,7 @@ import {
   type StatusNota,
   type TipoNota,
 } from '../lib/api'
-import { chaves, useAdicionarAoLinkLote, useEnviarLote, useGestores, useNotas } from '../hooks/queries'
+import { chaves, useAdicionarAoLinkLote, useEnviarLote, useFiliaisNotas, useGestores, useNotas } from '../hooks/queries'
 import { useTelas } from '../stores/telas'
 import { useSessao } from '../stores/sessao'
 import { ehSomenteLeitura } from '../lib/permissoes'
@@ -87,13 +88,10 @@ const OPCOES_TIPO: { valor: TipoNota; label: string }[] = [
   { valor: 'nfse', label: 'NFS-e' },
 ]
 
-// Filiais/empresas do grupo (CNPJ da tomadora), pro filtro de filial. O valor é
-// o CNPJ só com dígitos, igual ao que a importação grava em notas.empresa_cnpj.
-const OPCOES_EMPRESA: { valor: string; label: string }[] = [
-  { valor: '07063949000180', label: 'Barbieri matriz' },
-  { valor: '07063949000260', label: 'Barbieri filial' },
-  { valor: '22043688000120', label: 'Blue Transportes' },
-]
+// Filiais/empresas pro filtro: derivadas do BANCO (Trilha A, achado B6) — a
+// lista fixa de 3 CNPJs deixava 8 das 11 filiais infiltráveis. O hook
+// useFiliaisNotas traz os CNPJs que realmente existem nas notas; o rótulo
+// humano vem de rotuloFilial (api.ts).
 
 // Notas que ainda dá pra enviar ao gestor (as já autorizadas/finalizadas não)
 const ENVIAVEIS = new Set<StatusNota>(['recebida', 'enviada_gestor', 'recusada'])
@@ -107,7 +105,7 @@ const PAGAVEIS = new Set<StatusNota>([
   'enviada_financeiro',
 ])
 
-const NUM_COLUNAS = 11
+const NUM_COLUNAS = 12
 
 function CardContador({
   titulo,
@@ -276,6 +274,12 @@ const LinhaNota = memo(function LinhaNota({
       <td className="px-4 py-3.5 text-[var(--texto-medio)]">{nota.numero ?? '—'}</td>
       <td className="px-4 py-3.5 text-[var(--texto-medio)]">{TIPO_LABEL[nota.tipo]}</td>
       <td className="px-4 py-3.5 text-[var(--texto-medio)]">{nota.uf_emitente ?? '—'}</td>
+      <td
+        className="px-4 py-3.5 text-xs text-[var(--texto-2)]"
+        title={nota.empresa_cnpj ?? ''}
+      >
+        {nota.empresa_cnpj ? rotuloFilial(nota.empresa_cnpj) : '—'}
+      </td>
       <td className="px-4 py-3.5">
         {nota.placa ? (
           nota.placa_fora_frota ? (
@@ -493,6 +497,7 @@ export default function ListaNotas() {
   const contadores = data?.contadores ?? null
   const paginacao = data?.paginacao ?? null
   const { data: gestores = [] } = useGestores()
+  const { data: filiais } = useFiliaisNotas()
   const enviarLoteMut = useEnviarLote()
   const adicionarLinkMut = useAdicionarAoLinkLote()
   const [linkLoteMsg, setLinkLoteMsg] = useState<string | null>(null)
@@ -592,6 +597,10 @@ export default function ListaNotas() {
     () => notas.filter((n) => selecionadas.has(n.id)),
     [notas, selecionadas],
   )
+  // Trilha A (achado B5): a seleção persiste ENTRE páginas, mas as validações e
+  // o modal só enxergavam a página atual — o admin confirmava N e o sistema
+  // enviava N+M. `foraDaPagina` deixa a diferença EXPLÍCITA em toda ação.
+  const foraDaPagina = selecionadas.size - notasSelecionadas.length
   const selecaoEnviavel =
     notasSelecionadas.length > 0 && notasSelecionadas.every((n) => ENVIAVEIS.has(n.status))
   const selecaoPagavel =
@@ -599,14 +608,18 @@ export default function ListaNotas() {
   const cnpjsSelecao = new Set(notasSelecionadas.map((n) => n.emitente_cnpj ?? ''))
   const mesmoFornecedor =
     cnpjsSelecao.size === 1 && !cnpjsSelecao.has('') && notasSelecionadas.length > 0
-  const podeGerarGuia = selecaoPagavel && mesmoFornecedor
+  // Guia precisa dos DADOS das notas (que só existem da página atual) — com
+  // seleção de outras páginas, bloqueia e explica em vez de gerar pela metade.
+  const podeGerarGuia = selecaoPagavel && mesmoFornecedor && foraDaPagina === 0
 
   // Por que o botão da guia está desabilitado (mostrado na barra)
   const motivoGuia = !selecaoPagavel
     ? 'Nota RECUSADA não entra em guia de pagamento — tire ela da seleção.'
     : !mesmoFornecedor
       ? 'A guia precisa de notas do MESMO fornecedor (mesmo CNPJ) — separe a seleção.'
-      : null
+      : foraDaPagina > 0
+        ? `Sua seleção tem ${foraDaPagina} nota(s) de outras páginas — a guia usa só as visíveis. Limpe a seleção ou filtre pelo fornecedor.`
+        : null
 
   // Callbacks ESTÁVEIS (useCallback) pra as linhas memoizadas — lê a seleção
   // atual via getState() pra não recriar a função a cada mudança de seleção.
@@ -676,13 +689,16 @@ export default function ListaNotas() {
     let ok = 0
     let pulada = 0
     let erro = 0
-    for (const nota of notasSelecionadas) {
+    // Trilha A (achado B5): itera a seleção COMPLETA (inclui outras páginas),
+    // igual ao contador exibido — antes processava só a página atual em silêncio.
+    const numeroPorId = new Map(notas.map((n) => [n.id, n.numero]))
+    for (const notaId of [...selecionadas]) {
       try {
-        await gerarDanfeNota(nota.id) // gera/atualiza no servidor (caminho único)
-        const url = await urlBlobProtegido(caminhoDanfe(nota.id))
+        await gerarDanfeNota(notaId) // gera/atualiza no servidor (caminho único)
+        const url = await urlBlobProtegido(caminhoDanfe(notaId))
         const a = document.createElement('a')
         a.href = url
-        a.download = `DANFE-${nota.numero ?? nota.id}.pdf`
+        a.download = `DANFE-${numeroPorId.get(notaId) ?? notaId}.pdf`
         document.body.appendChild(a)
         a.click()
         a.remove()
@@ -801,7 +817,10 @@ export default function ListaNotas() {
           rotulo="Filtrar por filial"
           opcoes={[
             { valor: '', label: 'Todas as filiais' },
-            ...OPCOES_EMPRESA.map((o) => ({ valor: o.valor, label: o.label })),
+            ...(filiais ?? []).map((f) => ({
+              valor: f.empresa_cnpj,
+              label: `${rotuloFilial(f.empresa_cnpj)} (${f.notas})`,
+            })),
           ]}
         />
 
@@ -1119,6 +1138,11 @@ export default function ListaNotas() {
             <p className="text-sm font-medium text-blue-900">
               {selecionadas.size} nota{selecionadas.size > 1 ? 's' : ''} selecionada
               {selecionadas.size > 1 ? 's' : ''}
+              {foraDaPagina > 0 && (
+                <span className="ml-1.5 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-800">
+                  {foraDaPagina} em outras páginas
+                </span>
+              )}
             </p>
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -1292,6 +1316,7 @@ export default function ListaNotas() {
                 <th className="px-4 py-3.5">Número</th>
                 <th className="px-4 py-3.5">Tipo</th>
                 <th className="px-4 py-3.5">UF</th>
+                <th className="px-4 py-3.5">Filial</th>
                 <th className="px-4 py-3.5">Placa</th>
                 <th className="px-4 py-3.5">Valor</th>
                 <th className="px-4 py-3.5">Aprovador</th>
@@ -1359,6 +1384,7 @@ export default function ListaNotas() {
       {confirmandoEnvio && (
         <ModalConfirmarEnvio
           notas={notasSelecionadas}
+          foraDaPagina={foraDaPagina}
           destinoOverride={gestores.find((g) => g.id === overrideGestor) ?? null}
           pedirEstoque={pedirEstoque}
           enviando={enviarLoteMut.isPending}

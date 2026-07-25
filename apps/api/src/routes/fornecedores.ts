@@ -697,6 +697,54 @@ fornecedoresRouter.put('/:id', async (c) => {
   });
 });
 
+// POST /api/fornecedores/:id/aplicar-categoria — retroage a categoria PADRÃO
+// do fornecedor às notas dele que estão SEM categoria (Trilha A do plano Mesa,
+// achado B7: 500/502 notas NULL porque a importação só preenche quando o
+// padrão já existia no dia). Só toca categoria NULL — nunca sobrescreve
+// escolha já feita. Auditado no fornecedor com a contagem.
+fornecedoresRouter.post('/:id/aplicar-categoria', async (c) => {
+  const id = c.req.param('id');
+  const fornecedor = await c.env.DB.prepare(
+    'SELECT id, cnpj, nome, categoria_padrao FROM fornecedores WHERE id = ?'
+  )
+    .bind(id)
+    .first<{ id: string; cnpj: string; nome: string; categoria_padrao: string | null }>();
+  if (!fornecedor) return c.json({ ok: false, erro: 'Fornecedor não encontrado.' }, 404);
+  if (!fornecedor.categoria_padrao) {
+    return c.json({ ok: false, erro: 'Este fornecedor não tem categoria padrão definida.' }, 400);
+  }
+
+  const cnpj14 = limparCnpj(fornecedor.cnpj);
+  const agora = new Date().toISOString();
+  const r = await c.env.DB.prepare(
+    `UPDATE notas SET categoria = ?, atualizada_em = ?
+      WHERE emitente_cnpj = ? AND categoria IS NULL`
+  )
+    .bind(fornecedor.categoria_padrao, agora, cnpj14)
+    .run();
+
+  await c.env.DB.prepare(
+    `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+     VALUES (?, NULL, 'fornecedor_editado', ?, ?, ?, ?)`
+  )
+    .bind(
+      crypto.randomUUID(),
+      JSON.stringify({
+        fornecedor_id: fornecedor.id,
+        fornecedor_nome: fornecedor.nome,
+        acao: 'categoria_retroativa',
+        categoria: fornecedor.categoria_padrao,
+        notas_atualizadas: r.meta.changes,
+      }),
+      c.req.header('cf-connecting-ip') ?? null,
+      c.req.header('user-agent') ?? null,
+      agora
+    )
+    .run();
+
+  return c.json({ ok: true, notas_atualizadas: r.meta.changes });
+});
+
 // POST /api/fornecedores/merge — funde dois cadastros duplicados (Opção A,
 // combinada com o usuário em 09/07/2026): o VENCEDOR herda os campos que não
 // tem; o PERDEDOR é apagado. Só entre o MESMO CNPJ (variação de formatação) ou

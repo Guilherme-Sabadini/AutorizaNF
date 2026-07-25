@@ -25,6 +25,7 @@ import { carregarFrota } from '../lib/frota';
 import { filtrarNfeCombustivel } from '../lib/filtro-nfe';
 import { gerarAvisoPrecoEntrada, gerarAvisoAcordadoFurado, gerarAvisoFornecedorNovo } from '../lib/avisos';
 import {
+  backfillVencimentos,
   buscarDuplicata,
   sugerirGestor,
   sugerirPorFornecedor,
@@ -331,6 +332,14 @@ export async function processarXmlImportado(
   const naturezaOperacao = dados.natureza_operacao;
   const dataEmissao = dados.data_emissao;
   const empresaCnpjNormalizado = normalizarCnpjValido(opts.empresaCnpjHeader ?? '') ?? null;
+  // Vencimento declarado no PRÓPRIO documento (dVenc da 1ª duplicata da NF-e,
+  // ou o que a IA leu na NFS-e). Trilha A do plano Mesa (achado B1): antes era
+  // jogado fora — o INSERT gravava NULL e 80% das autorizadas ficavam sem
+  // vencimento, cegando a fila a pagar. Só aceita AAAA-MM-DD.
+  const vencimentoDoc =
+    'vencimento' in dados && typeof dados.vencimento === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dados.vencimento)
+      ? dados.vencimento
+      : null;
 
   // Campos comuns do registro de descarte (quando algum filtro pegar).
   const baseDescarte = {
@@ -534,7 +543,7 @@ export async function processarXmlImportado(
          boleto_vencimento, boleto_valor, gestor_id, recorrente, recorrencia, categoria,
          snapshot_hash, snapshot_r2_key, snapshot_criado_em, placa, placas, placa_origem, placa_ausente,
          estoque, rota_estoque, itens_json, resumo_ia, descartada, descartada_em, empresa_cnpj, status, criada_em, atualizada_em
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, 0, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, ?, ?, ?, ?, 'recebida', ?, ?)`
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, 0, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, ?, ?, ?, ?, 'recebida', ?, ?)`
     )
       .bind(
         id,
@@ -550,6 +559,7 @@ export async function processarXmlImportado(
         naturezaOperacao,
         dataEmissao,
         arquivoKey,
+        vencimentoDoc,
         gestorId,
         categoria,
         snapshotHash,
@@ -789,6 +799,19 @@ importarRouter.post('/', async (c) => {
         201
       );
   }
+});
+
+// POST /api/importar/backfill-vencimentos — o MESMO backfill do admin, pela
+// porta da chave de importação (Trilha A, achado B1): é reparo de dado que a
+// própria importação deixou de gravar, então vive no mesmo domínio de
+// confiança da chave. Idempotente; repetir com ?cursor= até terminar=true.
+importarRouter.post('/backfill-vencimentos', async (c) => {
+  const r = await backfillVencimentos(
+    c.env,
+    c.req.query('cursor') ?? null,
+    c.req.header('cf-connecting-ip') ?? null
+  );
+  return c.json({ ok: true, ...r });
 });
 
 // POST /api/importar/danfse — recebe o DANFSe OFICIAL (PDF) que o baixador

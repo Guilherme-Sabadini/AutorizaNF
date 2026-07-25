@@ -30,6 +30,7 @@ import {
   ignorarAviso,
   listarAvisos,
   listarDescartes,
+  listarFiliaisNotas,
   recuperarDescarte,
   type FiltroDescartes,
   listarFilaPagar,
@@ -222,6 +223,7 @@ export const chaves = {
   descartes: (filtro: FiltroDescartes, pagina: number, porPagina = 50) =>
     ['descartes', filtro, pagina, porPagina] as const,
   descartesTodos: ['descartes'] as const,
+  filiaisNotas: ['notas-filiais'] as const,
 }
 
 // ---- Leituras ----
@@ -654,6 +656,16 @@ export function useAvisos(arquivados: boolean, pagina: number, porPagina = 50) {
   return useQuery({
     queryKey: chaves.avisos(arquivados, pagina, porPagina),
     queryFn: () => listarAvisos(arquivados, { pagina, por_pagina: porPagina }),
+  })
+}
+
+// Filiais que existem nas notas (Trilha A, achado B6) — alimenta o filtro da
+// tela Notas com dados reais, não lista fixa. Muda raramente: cache de 10 min.
+export function useFiliaisNotas() {
+  return useQuery({
+    queryKey: chaves.filiaisNotas,
+    queryFn: listarFiliaisNotas,
+    staleTime: 10 * 60 * 1000,
   })
 }
 
