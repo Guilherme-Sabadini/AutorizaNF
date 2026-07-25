@@ -20,6 +20,7 @@ import postitsRouter from './routes/postits';
 import publicoRouter from './routes/publico';
 import aprovadorRouter from './routes/aprovador';
 import importarRouter from './routes/importar';
+import descartesRouter from './routes/descartes';
 import adminRouter from './routes/admin';
 import usuariosRouter from './routes/usuarios';
 import {
@@ -30,7 +31,7 @@ import {
   exigirPapel,
   type Variables,
 } from './middleware/autenticacao';
-import { limparRegistrosAntigos } from './lib/limpeza';
+import { limparRegistrosAntigos, limparDescartesAntigos } from './lib/limpeza';
 import {
   gerarAvisosSlaParado,
   gerarAvisosContasRecorrentes,
@@ -122,6 +123,7 @@ const GRUPOS_OPERACIONAIS = [
   '/api/guias',
   '/api/avisos',
   '/api/lotes',
+  '/api/descartes',
 ];
 for (const base of GRUPOS_OPERACIONAIS) {
   app.use(base, exigirAutenticacao, bloquearEstoque, bloquearLeituraSomente);
@@ -176,6 +178,7 @@ app.route('/api/estoque', estoqueRouter);
 app.route('/api/lembretes', lembretesRouter);
 app.route('/api/postits', postitsRouter);
 app.route('/api/lotes', lotesRouter);
+app.route('/api/descartes', descartesRouter);
 app.route('/api/usuarios', usuariosRouter);
 
 // Importação automática de XML (baixador de NFS-e) — autenticada por chave
@@ -205,6 +208,13 @@ export default {
     ctx.waitUntil(
       limparRegistrosAntigos(env.DB).catch((erro) => {
         console.error('Limpeza periódica falhou:', erro);
+      })
+    );
+    // Lixeira da importação: descartes não-revisáveis com 90+ dias saem do
+    // banco e do R2 (mesma janela em que a Receita ainda re-entrega o XML).
+    ctx.waitUntil(
+      limparDescartesAntigos(env.DB, env.STORAGE).catch((erro) => {
+        console.error('Limpeza da lixeira da importação falhou:', erro);
       })
     );
     // Fase 2: o cron passou a AGIR sobre o SLA — nota parada há >48h vira aviso

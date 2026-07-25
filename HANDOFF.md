@@ -181,10 +181,51 @@ teste, builda o site, confere que o bundle não tem `localhost` e só então sob
 
 ---
 
-## 6. Estado do sistema (22/07/2026)
+## 6. Estado do sistema (24/07/2026)
 
-**No ar e em uso real.** Migrations até a **0048**. 16 suítes de teste
+**No ar e em uso real.** Migrations até a **0052**. 17 suítes de teste
 (`npm test` na pasta `apps/api`).
+
+### Custo 2.0 (24/07, no ar — migrations 0049–0051)
+
+Defesa na entrada: aviso no sino quando um item chega acima do preço padrão do
+histórico (`gerarAvisoPrecoEntrada`), quando fura um **preço acordado**
+cadastrado (tabela `precos_acordados`, casa por raiz de CNPJ + nome
+normalizado) e quando é a 1ª nota de um CNPJ (`fornecedor_novo`). Análise de
+**Lei de Benford** por fornecedor (`lib/benford.ts`, só aponta, nunca prova).
+Nota de POSTO agora é barrada pelo NOME do emitente (`emitenteEhPosto`,
+regex \bPOSTOS?\b) mesmo quando vem com peça/óleo junto. Aquisição de veículo
+(NCM 8701–8706) saiu do custo de operação por placa (capex).
+
+### "Nenhuma nota se perde" (24/07, no ar — fatias 1 e 2 de 6)
+
+Plano combinado com o Guilherme após o caso da nota 1879582 (sumiu sem rastro;
+diagnóstico: nunca chegou — 656/backlog, e não havia como saber). Causas raiz
+atacadas: (1) "li" e "guardei" andavam soltos; (2) descarte destruía
+informação; (3) silêncio sem alarme.
+
+- **Fatia 1 — Quarentena nos enviadores** (scripts locais, fora do repo):
+  `enviar-nfe.ps1` e `enviar-nfse.ps1` não "pulam" mais o erro 4xx — o arquivo
+  vai pra `quarentena\<cnpj>\` e TODA rodada tenta reenviar primeiro (autocura:
+  servidor corrigido → entra e sai sozinho). Overrides de teste por env var
+  (`AUTORIZANF_PASTA_BASE`/`AUTORIZANF_API_URL`) — nunca definir no agendador.
+- **Fatia 2 — Lixeira da importação** (migration **0052**): TODO descarte do
+  `/api/importar` deixa rastro em `descartes_importacao` + XML no R2
+  (`descartes/{ano}/{id}.xml`), com dedupe por SHA-256 (`visto_vezes`).
+  Categorias revisáveis (nao_reconhecido, combustivel_posto) aparecem na tela
+  **/lixeira** (link na tela Notas) com **Recuperar** — o XML re-entra pelo
+  MESMO processamento ignorando os filtros (`processarXmlImportado`, extraído
+  do handler; `routes/descartes.ts` chama com `ignorarFiltros=true`). XML que
+  nem a IA lê responde 200 `descartada` (custódia do servidor) em vez de 422.
+  Não-revisáveis (nao_destinatario etc.) somem após 90 dias (cron
+  `limparDescartesAntigos` — mesma janela da Receita).
+- **Fatias 3–6 (PENDENTES, combinadas):** alarmes no sino (robô mudo, 656 em
+  série, fila crescendo) + robô insistente com horários espalhados; livro-razão
+  de NSU com re-pedido de buraco; faxina única do passado (ZIP do e-CAC →
+  importação manual, dedupe separa); aviso "fornecedor recorrente sem nota no
+  mês". A KMM (sistema do contador) divide a cota do DFe e ninguém lá sabe o
+  intervalo de consulta — o robô deve APRENDER as janelas livres (tentar mais,
+  respeitar o bloqueio de 1h, priorizar filial atrasada).
 
 ### Áreas do menu
 

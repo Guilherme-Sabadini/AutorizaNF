@@ -37,6 +37,23 @@ export function classificarItem(descricao: string): Tipo {
   return 'outro';
 }
 
+/**
+ * O EMITENTE é um posto de combustível?  (decisão do Guilherme 24/07/2026)
+ *
+ * Nota de POSTO não entra no sistema, mesmo que venha com uma peça/óleo junto
+ * (a comprinha de posto costuma ter uma chave, uma palheta, um óleo do lado do
+ * combustível — e isso furava o filtro por item). Detecta pela palavra POSTO
+ * no nome (pega "AUTO POSTO", "POSTO X", "REDE DE POSTOS"). Usa limite de
+ * palavra (\b) pra NÃO pegar "COMPOSTO"/"IMPOSTO".
+ *
+ * Distribuidora de combustível de ESTOQUE (Vibra, Raízen, Greenchem...) NÃO tem
+ * "posto" no nome -> não cai aqui -> segue pela regra de valor (estoque entra).
+ */
+export function emitenteEhPosto(emitenteNome: string | null | undefined): boolean {
+  if (!emitenteNome) return false;
+  return /\bPOSTOS?\b/.test(normalizar(emitenteNome));
+}
+
 export type ResultadoFiltro = {
   /** true = descartar (não entra no sistema) */
   descartar: boolean;
@@ -55,8 +72,17 @@ export type ResultadoFiltro = {
  *   > R$1.000 (compra de estoque). Senão (posto/gasolina) -> descarta.
  *
  * Conservador com dinheiro: na dúvida (sem itens legíveis), NÃO descarta.
+ *
+ * `emitenteNome` (opcional): se o emitente for um POSTO, a nota é descartada
+ * ANTES de olhar os itens — pega a comprinha de posto mesmo quando ela traz uma
+ * peça/óleo junto (que fazia a nota escapar por "tem item não-combustível").
  */
-export function filtrarNfeCombustivel(itens: ItemFiltro[]): ResultadoFiltro {
+export function filtrarNfeCombustivel(itens: ItemFiltro[], emitenteNome?: string | null): ResultadoFiltro {
+  // Posto pelo EMITENTE: descarta direto (mesmo com peça/óleo junto).
+  if (emitenteEhPosto(emitenteNome)) {
+    return { descartar: true, motivo: 'emitente e posto de combustivel', diesel_centavos: 0, arla_centavos: 0 };
+  }
+
   if (!itens || itens.length === 0) {
     return { descartar: false, motivo: 'sem itens (mantida por seguranca)', diesel_centavos: 0, arla_centavos: 0 };
   }

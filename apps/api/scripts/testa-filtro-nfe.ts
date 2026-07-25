@@ -3,6 +3,7 @@
 import {
   filtrarNfeCombustivel,
   classificarItem,
+  emitenteEhPosto,
   LIMITE_DIESEL_CENTAVOS,
   LIMITE_ARLA_CENTAVOS,
 } from '../src/lib/filtro-nfe.ts';
@@ -89,6 +90,51 @@ teste(
 // ---- borda: sem itens -> mantida por seguranca ----
 teste('sem itens -> nao descarta (seguranca)', desc([]), false);
 teste('valor null nao quebra', desc([{ descricao: 'DIESEL', valor: null }]), true);
+
+// ---- emitente POSTO (regra 24/07/2026): descarta pelo emitente ----
+const descComEmit = (
+  itens: { descricao: string; valor: number | null }[],
+  emit: string | null | undefined,
+) => filtrarNfeCombustivel(itens, emit).descartar;
+
+teste('emitenteEhPosto: AUTO POSTO', emitenteEhPosto('AUTO POSTO M FRUTAL LTDA'), true);
+teste('emitenteEhPosto: POSTO X', emitenteEhPosto('POSTO AMIGAOZAO DE ITUPEVA'), true);
+teste('emitenteEhPosto: REDE DE POSTOS', emitenteEhPosto('REDE DE POSTOS MARAJO CUIABA LTDA'), true);
+teste('emitenteEhPosto: minusculo/acentuado', emitenteEhPosto('Auto Pôsto Silva'), true);
+teste('emitenteEhPosto: NAO pega COMPOSTO', emitenteEhPosto('ADUBOS COMPOSTO ORGANICO LTDA'), false);
+teste('emitenteEhPosto: distribuidora Raizen -> false', emitenteEhPosto('RAIZEN S.A.'), false);
+teste('emitenteEhPosto: Vibra -> false', emitenteEhPosto('VIBRA ENERGIA S.A'), false);
+teste('emitenteEhPosto: vazio/nulo', emitenteEhPosto(null), false);
+
+// posto vaza HOJE por ter peca junto -> com o emitente, DESCARTA
+teste(
+  'posto com peca (chave) + emitente posto -> DESCARTA',
+  descComEmit([{ descricao: 'CHAVE COMBINADA 13MM', valor: 1199 }], 'AUTO POSTO M FRUTAL LTDA'),
+  true,
+);
+teste(
+  'posto gasolina + oleo + emitente posto -> DESCARTA',
+  descComEmit(
+    [
+      { descricao: 'GASOLINA COMUM', valor: 3304 },
+      { descricao: 'PETRONAS SPRINTA T300', valor: 2790 },
+    ],
+    'POSTO AMIGAOZAO DE ITUPEVA',
+  ),
+  true,
+);
+// distribuidora de estoque (nao e posto) continua entrando
+teste(
+  'diesel estoque Raizen (nao posto) -> ENTRA',
+  descComEmit([{ descricao: 'OLEO DIESEL B S10', valor: 2955875 }], 'RAIZEN S.A.'),
+  false,
+);
+// peca de verdade (fornecedor nao-posto) continua entrando
+teste(
+  'peca fornecedor nao-posto -> ENTRA',
+  descComEmit([{ descricao: 'FILTRO DE OLEO', valor: 12000 }], 'PRATAO COMERCIO DE PECAS'),
+  false,
+);
 
 console.log(`\nFiltro NF-e: ${passou} passaram, ${falhou} falharam.`);
 if (falhou > 0) process.exit(1);

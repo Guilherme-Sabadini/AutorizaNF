@@ -29,6 +29,9 @@ import {
   gerarGuia,
   ignorarAviso,
   listarAvisos,
+  listarDescartes,
+  recuperarDescarte,
+  type FiltroDescartes,
   listarFilaPagar,
   listarFornecedoresPagina,
   listarGestores,
@@ -42,6 +45,17 @@ import {
   painelCusto,
   comparacaoCusto,
   movimentoCusto,
+  ppvCusto,
+  maverickCusto,
+  abcCusto,
+  cpiCusto,
+  cuboCusto,
+  consolidacaoCusto,
+  roiCusto,
+  benfordCusto,
+  acionarAchado,
+  type EixoAbc,
+  type EixoCubo,
   custoVeiculos,
   fichaVeiculo,
   listarVeiculos,
@@ -164,6 +178,28 @@ export const chaves = {
     ] as const,
   custoTrocas: (dias: PeriodoVeiculo, c?: ControlesLente) =>
     ['custo', 'trocas', dias, c?.busca ?? '', c?.pagina ?? 1, c?.por_pagina ?? 30] as const,
+  custoPpv: (c?: ControlesLente) =>
+    [
+      'custo',
+      'ppv',
+      c?.fornecedor ?? '',
+      c?.categoria ?? '',
+      String(c?.dias ?? ''),
+      c?.busca ?? '',
+      c?.pagina ?? 1,
+      c?.por_pagina ?? 30,
+    ] as const,
+  custoMaverick: (c?: ControlesLente) =>
+    [
+      'custo',
+      'maverick',
+      c?.fornecedor ?? '',
+      c?.categoria ?? '',
+      String(c?.dias ?? ''),
+      c?.busca ?? '',
+      c?.pagina ?? 1,
+      c?.por_pagina ?? 30,
+    ] as const,
   categoriasPeca: () => ['custo', 'categorias-peca'] as const,
   itensCategoria: () => ['custo', 'itens-categoria'] as const,
   veiculos: (params: { busca: string; ativo?: '1' | '0'; pagina: number; por_pagina?: number }) =>
@@ -183,6 +219,9 @@ export const chaves = {
   configuracoes: ['configuracoes'] as const,
   lembretes: ['lembretes'] as const,
   lembretesContador: ['lembretes', 'contador'] as const,
+  descartes: (filtro: FiltroDescartes, pagina: number, porPagina = 50) =>
+    ['descartes', filtro, pagina, porPagina] as const,
+  descartesTodos: ['descartes'] as const,
 }
 
 // ---- Leituras ----
@@ -251,6 +290,28 @@ export function useMovimentoCusto(
   })
 }
 
+/** PPV — quanto se pagou acima do preço-padrão de cada item (o número do mês). */
+export function usePpvCusto(ativo: boolean, controles?: ControlesLente) {
+  return useQuery({
+    queryKey: chaves.custoPpv(controles),
+    queryFn: () => ppvCusto(controles),
+    enabled: ativo,
+    placeholderData: (anterior) => anterior,
+    staleTime: 5 * 60 * 1000,
+  })
+}
+
+/** Maverick — comprou do caro tendo o barato; soma o R$ vazado. */
+export function useMaverickCusto(ativo: boolean, controles?: ControlesLente) {
+  return useQuery({
+    queryKey: chaves.custoMaverick(controles),
+    queryFn: () => maverickCusto(controles),
+    enabled: ativo,
+    placeholderData: (anterior) => anterior,
+    staleTime: 5 * 60 * 1000,
+  })
+}
+
 /** Custo por veículo (placa). `ativo` só busca quando a lente está aberta. */
 export function useCustoVeiculos(dias: PeriodoVeiculo, ativo: boolean) {
   return useQuery({
@@ -291,6 +352,79 @@ export function useGastoCategoria(dias: PeriodoVeiculo, ativo: boolean) {
     queryFn: () => gastoPorCategoria(dias),
     enabled: ativo,
     staleTime: 5 * 60 * 1000,
+  })
+}
+
+/** Curva ABC (80/20): onde o gasto se concentra, por produto ou fornecedor. */
+export function useAbcCusto(eixo: EixoAbc, ativo: boolean, filtros?: FiltrosCusto) {
+  return useQuery({
+    queryKey: ['custo', 'abc', eixo, filtros?.fornecedor ?? '', filtros?.categoria ?? '', String(filtros?.dias ?? '')] as const,
+    queryFn: () => abcCusto(eixo, filtros),
+    enabled: ativo,
+    placeholderData: (anterior) => anterior,
+    staleTime: 5 * 60 * 1000,
+  })
+}
+
+/** CPI: inflação real da cesta (índice de preço próprio). */
+export function useCpiCusto(meses: number, ativo: boolean, filtros?: FiltrosCusto) {
+  return useQuery({
+    queryKey: ['custo', 'cpi', meses, filtros?.fornecedor ?? '', filtros?.categoria ?? '', String(filtros?.dias ?? '')] as const,
+    queryFn: () => cpiCusto(meses, filtros),
+    enabled: ativo,
+    placeholderData: (anterior) => anterior,
+    staleTime: 5 * 60 * 1000,
+  })
+}
+
+/** Cubo de gastos (cross-tab de dois eixos). */
+export function useCuboCusto(linha: EixoCubo, coluna: EixoCubo, ativo: boolean, filtros?: FiltrosCusto) {
+  return useQuery({
+    queryKey: ['custo', 'cubo', linha, coluna, filtros?.fornecedor ?? '', filtros?.categoria ?? '', String(filtros?.dias ?? '')] as const,
+    queryFn: () => cuboCusto(linha, coluna, filtros),
+    enabled: ativo,
+    placeholderData: (anterior) => anterior,
+    staleTime: 5 * 60 * 1000,
+  })
+}
+
+/** Consolidação de fornecedores por categoria. */
+export function useConsolidacaoCusto(ativo: boolean, filtros?: FiltrosCusto) {
+  return useQuery({
+    queryKey: ['custo', 'consolidacao', filtros?.fornecedor ?? '', filtros?.categoria ?? '', String(filtros?.dias ?? '')] as const,
+    queryFn: () => consolidacaoCusto(filtros),
+    enabled: ativo,
+    placeholderData: (anterior) => anterior,
+    staleTime: 5 * 60 * 1000,
+  })
+}
+
+/** Benford: valores das notas que fogem da curva (forense). */
+export function useBenfordCusto(ativo: boolean) {
+  return useQuery({
+    queryKey: ['custo', 'benford'] as const,
+    queryFn: () => benfordCusto(),
+    enabled: ativo,
+    staleTime: 5 * 60 * 1000,
+  })
+}
+
+/** ROI: funil "apontado → agido" por mês. */
+export function useRoiCusto(meses: number, ativo: boolean) {
+  return useQuery({
+    queryKey: ['custo', 'roi', meses] as const,
+    queryFn: () => roiCusto(meses),
+    enabled: ativo,
+    staleTime: 5 * 60 * 1000,
+  })
+}
+
+/** Marca que agiu num achado (registra na auditoria e revalida o ROI). */
+export function useAcionarAchado() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: acionarAchado,
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['custo', 'roi'] }),
   })
 }
 
@@ -520,6 +654,27 @@ export function useAvisos(arquivados: boolean, pagina: number, porPagina = 50) {
   return useQuery({
     queryKey: chaves.avisos(arquivados, pagina, porPagina),
     queryFn: () => listarAvisos(arquivados, { pagina, por_pagina: porPagina }),
+  })
+}
+
+// Lixeira da importação (24/07/2026) — o que a porta automática filtrou.
+export function useDescartes(filtro: FiltroDescartes, pagina: number, porPagina = 50) {
+  return useQuery({
+    queryKey: chaves.descartes(filtro, pagina, porPagina),
+    queryFn: () => listarDescartes(filtro, { pagina, por_pagina: porPagina }),
+  })
+}
+
+// Recuperar descarte: o XML re-entra ignorando os filtros e vira nota normal.
+// Invalida a lixeira E as listas de notas (a nota nova precisa aparecer).
+export function useRecuperarDescarte() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (id: string) => recuperarDescarte(id),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: chaves.descartesTodos })
+      qc.invalidateQueries({ queryKey: chaves.notasTodas })
+    },
   })
 }
 

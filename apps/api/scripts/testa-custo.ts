@@ -18,6 +18,8 @@ import {
   panoramaProdutos,
   panoramaMovimento,
   custoPorVeiculo,
+  tetoOutlierTukey,
+  ehAquisicaoVeiculo,
   fichaVeiculo,
   chaveProduto,
   rankingFornecedores,
@@ -34,6 +36,15 @@ import {
   sugerirJuncoes,
   gastoPorCategoria,
   itensCarosDoFornecedor,
+  calcularPpv,
+  detectarMaverick,
+  curvaAbc,
+  indiceCestaCpi,
+  spendCube,
+  consolidacaoFornecedor,
+  avaliarPrecosAcordados,
+  type PrecoAcordado,
+  type ItemParaAcordado,
   type CanonicoParaJuntar,
   type RegraCategoriaPeca,
   type VeiculoFrota,
@@ -467,6 +478,8 @@ function ih(p: Partial<ItemHistorico> & { cnpj: string; preco: number }): ItemHi
     quantidade: p.quantidade ?? 10,
     preco: p.preco,
     data: p.data ?? '2026-05-01',
+    categoria_confirmada: p.categoria_confirmada ?? null,
+    modelo: p.modelo ?? null,
   };
 }
 
@@ -1139,6 +1152,314 @@ console.log('\n--- panoramaMovimento (sobe, cai, neutro, curto) ---');
   verificar('Fornecedor caro: casa por RAIZ (filial conta junto)', itensCarosDoFornecedor(negoc, '22222222000199').itens.length === dB.itens.length);
   // Fornecedor que só tem o mais barato → nada a cobrar dele.
   verificar('Fornecedor barato: sem itens caros', itensCarosDoFornecedor(negoc, '11111111000101').itens.length === 0);
+}
+
+// ---------- Capex (aquisição de veículo) vs opex ----------
+{
+  console.log('\n--- ehAquisicaoVeiculo (NCM 8701-8706) ---');
+  verificar('Caminhão trator 8701 = capex', ehAquisicaoVeiculo('87012100') === true);
+  verificar('Caminhão 8704 = capex', ehAquisicaoVeiculo('87042390') === true);
+  verificar('Chassi 8706 = capex', ehAquisicaoVeiculo('8706') === true);
+  verificar('Autopeça 8708 NÃO é capex', ehAquisicaoVeiculo('87089990') === false);
+  verificar('Pneu 4011 NÃO é capex', ehAquisicaoVeiculo('40111000') === false);
+  verificar('Diesel 2710 NÃO é capex', ehAquisicaoVeiculo('27101921') === false);
+  verificar('NCM nulo não quebra', ehAquisicaoVeiculo(null) === false);
+  verificar('NCM curto não quebra', ehAquisicaoVeiculo('87') === false);
+
+  const agora = Date.parse('2026-07-24T12:00:00Z');
+  const gastoItens: ItemHistorico[] = [
+    item({ ncm: '87012100', descricao: 'CAMINHAO VOLVO', preco: 90000000, quantidade: 1, data: '2026-07-10', nota_id: 'cap1' }),
+    item({ ncm: '87012100', descricao: 'CAMINHAO VOLVO', preco: 90000000, quantidade: 1, data: '2026-07-10', nota_id: 'cap1' }),
+    item({ ncm: '40111000', descricao: 'PNEU', preco: 200000, quantidade: 2, data: '2026-07-11', nota_id: 'n2' }),
+  ];
+  const g = gastoPorCategoria(gastoItens, [], { agora, dias: 90 });
+  verificar('Capex fora das categorias (total só do pneu)', g.total === 400000, String(g.total));
+  verificar('Capex somado à parte (2×R$900k)', g.capex.total === 180000000, String(g.capex.total));
+  verificar('Capex conta 2 itens', g.capex.itens === 2, String(g.capex.itens));
+  verificar('Capex conta 1 nota', g.capex.notas === 1, String(g.capex.notas));
+  verificar('Nenhuma categoria vira o valor do caminhão', g.categorias.every((c) => c.total <= 400000));
+}
+
+// ---------- "Gasto alto" robusto (outlier de Tukey) ----------
+{
+  console.log('\n--- tetoOutlierTukey (não gritar lobo) ---');
+  verificar('Menos de 5 pontos → null (sem curva)', tetoOutlierTukey([100, 200, 300, 400]) === null);
+  // Frota uniforme ~R$6k: NINGUÉM é outlier (o bug antigo do 2×mediana marcava todos).
+  const uniforme = [600000, 610000, 590000, 620000, 605000, 595000, 615000];
+  const teto = tetoOutlierTukey(uniforme)!;
+  verificar('Frota uniforme: teto acima de todos', uniforme.every((x) => x <= teto), String(teto));
+  // Um veículo dispara → é outlier.
+  const comOutlier = [100000, 120000, 110000, 130000, 90000, 105000, 5000000];
+  const teto2 = tetoOutlierTukey(comOutlier)!;
+  verificar('Outlier real fica acima do teto', 5000000 > teto2 && 130000 < teto2, String(teto2));
+
+  const agora = Date.parse('2026-07-24T12:00:00Z');
+  const notasV = [100000, 120000, 110000, 130000, 90000, 105000, 5000000].map((v, i) => ({
+    id: `n${i}`, placas: [`PL${i}A0${i}0`], valor: v, data: '2026-07-15',
+  }));
+  const vs = custoPorVeiculo(notasV, [], { agora, dias: 90 });
+  const altos = vs.filter((v) => v.alto);
+  verificar('custoPorVeiculo: só o outlier é "alto"', altos.length === 1 && altos[0].total === 5000000, String(altos.length));
+  const poucos = custoPorVeiculo(
+    [{ id: 'a', placas: ['AAA1A11'], valor: 999999, data: '2026-07-15' }],
+    [], { agora, dias: 90 }
+  );
+  verificar('Frota de 1 veículo: ninguém é "alto"', poucos.every((v) => !v.alto));
+
+  // Capex sai do custo por veículo (não vira gasto da placa).
+  const comCapex = custoPorVeiculo(
+    [{ id: 'truck', placas: ['RSS1360'], valor: 360000000, data: '2026-07-10' },
+     { id: 'm1', placas: ['ABC1D23'], valor: 500000, data: '2026-07-11' }],
+    [], { agora, dias: 90, capexNotaIds: new Set(['truck']) }
+  );
+  verificar('Capex excluído do custo por veículo', comCapex.every((v) => v.placa !== 'RSS1360') && comCapex.length === 1);
+}
+
+// ---------- Grau de identidade (mesmo item? faixas) ----------
+{
+  console.log('\n--- alerta_identidade (mín. diferenças: mesmo × não-mesmo) ---');
+  const base = { ncm: 'Z', descricao: 'FILTRO', unidade: 'UN', quantidade: 1, data: '2026-01-01' };
+  // 20% de diferença → normal, é oportunidade "ok".
+  const ok = panoramaProdutos([
+    item({ ...base, cnpj: '11111111000101', fornecedor: 'A', preco: 1000 }),
+    item({ ...base, cnpj: '22222222000102', fornecedor: 'B', preco: 1200 }),
+  ])[0];
+  verificar('20%: alerta ok, conta como economia', ok.alerta_identidade === 'ok' && !ok.suspeita_item_diferente);
+  // 60% → faixa "conferir": CONTA, mas com aviso.
+  const conf = panoramaProdutos([
+    item({ ...base, cnpj: '11111111000101', fornecedor: 'A', preco: 1000 }),
+    item({ ...base, cnpj: '22222222000102', fornecedor: 'B', preco: 1600 }),
+  ])[0];
+  verificar('60%: alerta conferir', conf.alerta_identidade === 'conferir');
+  verificar('60%: ainda CONTA (não é suspeita)', conf.suspeita_item_diferente === false);
+  verificar('60%: motivo pede confirmar', /confirme que é a mesma peça/i.test(conf.motivo));
+  // 170% → suspeita: fora da conta.
+  const susp = panoramaProdutos([
+    item({ ...base, cnpj: '11111111000101', fornecedor: 'A', preco: 1000 }),
+    item({ ...base, cnpj: '22222222000102', fornecedor: 'B', preco: 2700 }),
+  ])[0];
+  verificar('170%: alerta suspeita', susp.alerta_identidade === 'suspeita');
+  verificar('170%: fora da conta', susp.suspeita_item_diferente === true && susp.economia_anual === 0);
+  // 1500% (16×) → erro de quantidade: fora da conta, mensagem específica.
+  const erro = panoramaProdutos([
+    item({ ...base, cnpj: '11111111000101', fornecedor: 'A', preco: 1000 }),
+    item({ ...base, cnpj: '22222222000102', fornecedor: 'B', preco: 16000 }),
+  ])[0];
+  verificar('1500%: alerta erro_quantidade', erro.alerta_identidade === 'erro_quantidade');
+  verificar('1500%: fora da conta', erro.suspeita_item_diferente === true);
+  verificar('1500%: motivo fala em quantidade', /quantidade/i.test(erro.motivo));
+  // compararProdutos (lente enxuta) mantém 'conferir', tira suspeita/erro.
+  const enxuta = compararProdutosEntreFornecedores([
+    item({ ...base, cnpj: '11111111000101', fornecedor: 'A', preco: 1000 }),
+    item({ ...base, cnpj: '22222222000102', fornecedor: 'B', preco: 1600 }),
+    item({ ncm: 'Y', descricao: 'BOMBA', unidade: 'UN', quantidade: 1, data: '2026-01-01', cnpj: '33333333000103', fornecedor: 'C', preco: 1000 }),
+    item({ ncm: 'Y', descricao: 'BOMBA', unidade: 'UN', quantidade: 1, data: '2026-01-01', cnpj: '44444444000104', fornecedor: 'D', preco: 3000 }),
+  ]);
+  verificar('Lente enxuta mantém "conferir" (60%) e tira "suspeita" (200%)', enxuta.length === 1 && enxuta[0].descricao === 'FILTRO');
+}
+
+// ===========================================================================
+// FATIA 1 — PPV + Maverick
+// ===========================================================================
+console.log('\n--- Fatia 1: PPV (variação de preço de compra) ---');
+{
+  // Produto com histórico: 3 compras do MESMO fornecedor, a última 30% mais cara.
+  // Padrão = mediana(100,100,130) = 100; a 3ª paga R$0,30/un a mais × 10 un = 300.
+  const itens = [
+    ih({ cnpj: '11111111000101', canonico_id: 'ppv1', preco: 100, quantidade: 10, nota_id: 'n1', data: '2026-01-05' }),
+    ih({ cnpj: '11111111000101', canonico_id: 'ppv1', preco: 100, quantidade: 10, nota_id: 'n2', data: '2026-02-05' }),
+    ih({ cnpj: '11111111000101', canonico_id: 'ppv1', preco: 130, quantidade: 10, nota_id: 'n3', data: '2026-03-10' }),
+    // Produto com histórico raso (2 compras) → fica FORA (sem base pra padrão).
+    ih({ cnpj: '33333333000103', canonico_id: 'curto', preco: 500, quantidade: 1, nota_id: 'c1', data: '2026-01-01' }),
+    ih({ cnpj: '33333333000103', canonico_id: 'curto', preco: 900, quantidade: 1, nota_id: 'c2', data: '2026-02-01' }),
+  ];
+  const r = calcularPpv(itens);
+  verificar('PPV: total pago acima do padrão = R$3,00 (300c)', r.total_acima === 300, String(r.total_acima));
+  verificar('PPV: líquido = 300 (nada abaixo)', r.total_liquido === 300 && r.total_abaixo === 0, `${r.total_liquido}/${r.total_abaixo}`);
+  verificar('PPV: 1 produto analisado, 1 sem base (histórico raso)', r.produtos_analisados === 1 && r.produtos_sem_base === 1, `${r.produtos_analisados}/${r.produtos_sem_base}`);
+  verificar('PPV: 1 ofensor, excesso 10%, ppv 300, 3 notas',
+    r.ofensores.length === 1 && r.ofensores[0].excesso_pct === 10 && r.ofensores[0].ppv === 300 && r.ofensores[0].compras === 3,
+    `${r.ofensores.length}/${r.ofensores[0]?.excesso_pct}/${r.ofensores[0]?.ppv}/${r.ofensores[0]?.compras}`);
+  verificar('PPV: série tem 3 meses e março concentra o excesso',
+    r.serie.length === 3 && r.serie.find((m) => m.mes === '2026-03')?.acima === 300,
+    JSON.stringify(r.serie));
+
+  // Produto SUSPEITO (diferença > 100% entre fornecedores = peça diferente) fica
+  // fora do PPV — a dispersão não é preço, é identidade errada.
+  const suspeito = [
+    ih({ cnpj: '11111111000101', canonico_id: 's', preco: 100, quantidade: 5, nota_id: 'a', data: '2026-01-01' }),
+    ih({ cnpj: '11111111000101', canonico_id: 's', preco: 100, quantidade: 5, nota_id: 'b', data: '2026-02-01' }),
+    ih({ cnpj: '22222222000102', canonico_id: 's', preco: 400, quantidade: 5, nota_id: 'd', data: '2026-03-01' }),
+  ];
+  verificar('PPV: produto suspeito (diferença absurda) fica fora', calcularPpv(suspeito).produtos_analisados === 0, String(calcularPpv(suspeito).produtos_analisados));
+}
+
+console.log('\n--- Fatia 1: Maverick (compra fora do padrão) ---');
+{
+  // A (barato) vende a R$1,00; B (caro) a R$1,30. Comprou 10 un do B → vazou
+  // (130−100)×10 = 300c. Diferença 30% (&lt;45%) → "ok", entra na conta.
+  const itens = [
+    ih({ cnpj: '11111111000101', fornecedor: 'A Barato', canonico_id: 'q', preco: 100, quantidade: 100, nota_id: 'a1', data: '2026-01-10' }),
+    ih({ cnpj: '11111111000101', fornecedor: 'A Barato', canonico_id: 'q', preco: 100, quantidade: 100, nota_id: 'a2', data: '2026-02-10' }),
+    ih({ cnpj: '22222222000102', fornecedor: 'B Caro', canonico_id: 'q', preco: 130, quantidade: 10, nota_id: 'b1', data: '2026-03-15' }),
+  ];
+  const r = detectarMaverick(itens);
+  verificar('Maverick: vazado total = R$3,00 (300c)', r.total_vazado === 300, String(r.total_vazado));
+  verificar('Maverick: 1 ofensor (B), excesso 30%, 10 un',
+    r.ofensores.length === 1 && r.ofensores[0].fornecedor === 'B Caro' && r.ofensores[0].excesso_pct === 30 && r.ofensores[0].unidades === 10,
+    `${r.ofensores.length}/${r.ofensores[0]?.excesso_pct}/${r.ofensores[0]?.unidades}`);
+  verificar('Maverick: aponta o mais barato (A)', r.ofensores[0]?.mais_barato_fornecedor === 'A Barato', r.ofensores[0]?.mais_barato_fornecedor);
+  verificar('Maverick: série soma o mesmo total do vazamento',
+    r.serie.reduce((s, m) => s + m.vazado, 0) === r.total_vazado, JSON.stringify(r.serie));
+
+  // Matriz e filial da MESMA empresa NÃO viram maverick (raiz igual).
+  const mesmaEmpresa = [
+    ih({ cnpj: '11111111000101', fornecedor: 'ALIS matriz', canonico_id: 'z', preco: 100, quantidade: 10, nota_id: 'm1', data: '2026-01-01' }),
+    ih({ cnpj: '11111111000188', fornecedor: 'ALIS filial', canonico_id: 'z', preco: 200, quantidade: 10, nota_id: 'm2', data: '2026-02-01' }),
+  ];
+  verificar('Maverick: matriz×filial da mesma empresa não vaza', detectarMaverick(mesmaEmpresa).total_vazado === 0, String(detectarMaverick(mesmaEmpresa).total_vazado));
+}
+
+console.log('\n--- Fatia 3: preço ACORDADO (combinado) x pago ---');
+{
+  const acordo = (over: Partial<PrecoAcordado> = {}): PrecoAcordado => ({
+    id: 'a1',
+    descricao: 'FILTRO COMB',
+    nome_norm: normalizarNomeProduto('FILTRO COMB'),
+    ncm: null,
+    numero_peca: null,
+    preco_centavos: 1000, // R$10,00/un combinado
+    unidade: 'UN',
+    vigente_de: null,
+    ...over,
+  });
+  const item = (over: Partial<ItemParaAcordado> = {}): ItemParaAcordado => ({
+    descricao: 'FILTRO COMB',
+    ncm: null,
+    unidade: 'UN',
+    preco_atual: 1000,
+    quantidade_atual: 10,
+    ...over,
+  });
+
+  // Pagou R$11 (10% acima do combinado R$10) → furo de (1100−1000)×10 = 1000c.
+  const f1 = avaliarPrecosAcordados([item({ preco_atual: 1100 })], [acordo()]);
+  verificar('Acordado: furo detectado', f1.length === 1, String(f1.length));
+  verificar('Acordado: excesso 10% e R$10 nesta nota (1000c)',
+    f1[0]?.excesso_pct === 10 && f1[0]?.excesso_nesta_nota === 1000,
+    `${f1[0]?.excesso_pct}/${f1[0]?.excesso_nesta_nota}`);
+
+  // Dentro da tolerância (2%) NÃO acusa.
+  verificar('Acordado: 1% acima fica dentro da tolerância',
+    avaliarPrecosAcordados([item({ preco_atual: 1010 })], [acordo()]).length === 0, 'ok');
+
+  // Preço igual/abaixo do combinado nunca é furo.
+  verificar('Acordado: pagou o combinado → sem furo',
+    avaliarPrecosAcordados([item({ preco_atual: 1000 })], [acordo()]).length === 0, 'ok');
+
+  // Nome diferente não casa (conservador).
+  verificar('Acordado: item de outro nome não casa',
+    avaliarPrecosAcordados([item({ descricao: 'PNEU 295', preco_atual: 9999 })], [acordo()]).length === 0, 'ok');
+
+  // Unidade canônica diferente (L x UN) não compara.
+  verificar('Acordado: unidade diferente não compara',
+    avaliarPrecosAcordados([item({ unidade: 'L', preco_atual: 5000 })], [acordo({ unidade: 'UN' })]).length === 0, 'ok');
+
+  // Número de peça: se ambos têm e diferem, não casa.
+  verificar('Acordado: nº de peça diferente não casa',
+    avaliarPrecosAcordados(
+      [item({ descricao: '2277129 FILTRO COMB', preco_atual: 5000 })],
+      [acordo({ descricao: '9999999 FILTRO COMB', numero_peca: '9999999' })]
+    ).length === 0, 'ok');
+
+  // vigente_de no futuro: acordo ainda não vale pra essa data.
+  verificar('Acordado: acordo futuro não vale ainda',
+    avaliarPrecosAcordados([item({ preco_atual: 2000 })], [acordo({ vigente_de: '2026-12-01' })], { data: '2026-07-01' }).length === 0, 'ok');
+
+  // Entre dois acordos que casam, usa o MENOR (mais protege).
+  verificar('Acordado: usa o menor preço combinado',
+    avaliarPrecosAcordados([item({ preco_atual: 1200 })], [acordo({ id: 'x', preco_centavos: 1500 }), acordo({ id: 'y', preco_centavos: 1000 })])[0]?.preco_acordado === 1000,
+    'ok');
+}
+
+console.log('\n--- Fatia 4: curva ABC ---');
+{
+  // 3 itens: 80, 15, 5 (de 100). A = 80 (80%), B = 15 (95%), C = 5.
+  const r = curvaAbc([
+    { chave: 'a', rotulo: 'A', gasto: 8000 },
+    { chave: 'b', rotulo: 'B', gasto: 1500 },
+    { chave: 'c', rotulo: 'C', gasto: 500 },
+  ]);
+  verificar('ABC: total = 10000', r.total === 10000, String(r.total));
+  verificar('ABC: 1º item é classe A (80%)', r.itens[0].classe === 'A' && r.itens[0].acumulado_pct === 80, `${r.itens[0].classe}/${r.itens[0].acumulado_pct}`);
+  verificar('ABC: 2º item é B (acum 95%)', r.itens[1].classe === 'B' && r.itens[1].acumulado_pct === 95, `${r.itens[1].classe}/${r.itens[1].acumulado_pct}`);
+  verificar('ABC: 3º item é C', r.itens[2].classe === 'C', r.itens[2].classe);
+  verificar('ABC: contagem A/B/C = 1/1/1', r.contagem.A === 1 && r.contagem.B === 1 && r.contagem.C === 1, JSON.stringify(r.contagem));
+  verificar('ABC: ordena do maior pro menor', r.itens[0].gasto === 8000 && r.itens[2].gasto === 500, 'ok');
+  verificar('ABC: ignora gasto <= 0', curvaAbc([{ chave: 'x', rotulo: 'X', gasto: 0 }]).itens.length === 0, 'ok');
+
+  // Item dominante (sozinho > 80%) é sempre A, não C.
+  const dom = curvaAbc([
+    { chave: 'g', rotulo: 'Gigante', gasto: 9980 },
+    { chave: 'p', rotulo: 'Pequeno', gasto: 20 },
+  ]);
+  verificar('ABC: item dominante (99,8%) é classe A', dom.itens[0].classe === 'A', dom.itens[0].classe);
+}
+
+console.log('\n--- Fatia 4: índice de preço da cesta (CPI) ---');
+{
+  const AGORA = Date.parse('2026-03-20T12:00:00Z');
+  // Produto X (canônico cx): jan R$1,00 ×10 un; mar R$1,10 ×5 un (subiu 10%).
+  // Produto Y (canônico cy): jan R$2,00 ×1;  mar R$2,00 ×1 (estável).
+  // Laspeyres com pesos da base (X:10, Y:1): mar = (110×10+200×1)/(100×10+200×1)
+  //   = 1300/1200 = 108,33 → 108,3.
+  const itensCpi: ItemHistorico[] = [
+    ih({ canonico_id: 'cx', preco: 100, quantidade: 10, nota_id: 'x1', data: '2026-01-15' }),
+    ih({ canonico_id: 'cy', preco: 200, quantidade: 1, nota_id: 'y1', data: '2026-01-15' }),
+    ih({ canonico_id: 'cx', preco: 110, quantidade: 5, nota_id: 'x2', data: '2026-03-10' }),
+    ih({ canonico_id: 'cy', preco: 200, quantidade: 1, nota_id: 'y2', data: '2026-03-10' }),
+  ];
+  const cpi = indiceCestaCpi(itensCpi, { agora: AGORA, meses: 4 });
+  verificar('CPI: base é 2026-01', cpi.base_mes === '2026-01', String(cpi.base_mes));
+  verificar('CPI: índice atual ~108,3 (peso do X domina)', cpi.indice_atual === 108.3, String(cpi.indice_atual));
+  verificar('CPI: variação +8,3%', cpi.variacao_pct === 8.3, String(cpi.variacao_pct));
+  verificar('CPI: base sempre 100', cpi.serie.find((p) => p.mes === '2026-01')?.indice === 100, JSON.stringify(cpi.serie.find((p) => p.mes === '2026-01')));
+  verificar('CPI: puxador é o X (+10%)', cpi.puxadores[0]?.variacao_pct === 10, JSON.stringify(cpi.puxadores[0]));
+
+  // Sem dado → tudo null, não quebra.
+  const vazio = indiceCestaCpi([], { agora: AGORA, meses: 3 });
+  verificar('CPI: sem dado devolve base null', vazio.base_mes === null && vazio.indice_atual === null, 'ok');
+}
+
+console.log('\n--- Fatia 4: cubo de gastos (cross-tab) ---');
+{
+  const itensCubo: ItemHistorico[] = [
+    ih({ cnpj: '11111111000101', fornecedor: 'A', categoria_confirmada: 'motor', preco: 100, quantidade: 10 }),
+    ih({ cnpj: '22222222000102', fornecedor: 'B', categoria_confirmada: 'motor', preco: 50, quantidade: 10 }),
+    ih({ cnpj: '11111111000101', fornecedor: 'A', categoria_confirmada: 'pneu', preco: 200, quantidade: 5 }),
+  ];
+  const cubo = spendCube(itensCubo, 'categoria', 'fornecedor');
+  verificar('Cubo: total = 2500', cubo.total === 2500, String(cubo.total));
+  const motor = cubo.linhas.find((l) => l.rotulo === 'motor');
+  verificar('Cubo: linha motor total 1500', motor?.total === 1500, String(motor?.total));
+  verificar('Cubo: célula motor×A = 1000', motor?.celulas.find((c) => c.coluna === 'A')?.gasto === 1000, JSON.stringify(motor?.celulas));
+  verificar('Cubo: linha pneu×B = 0', cubo.linhas.find((l) => l.rotulo === 'pneu')?.celulas.find((c) => c.coluna === 'B')?.gasto === 0, 'ok');
+}
+
+console.log('\n--- Fatia 4: consolidação por categoria ---');
+{
+  const itensCons: ItemHistorico[] = [
+    ih({ cnpj: '11111111000101', fornecedor: 'A', categoria_confirmada: 'motor', preco: 100, quantidade: 10, nota_id: 'a' }),
+    ih({ cnpj: '22222222000102', fornecedor: 'B', categoria_confirmada: 'motor', preco: 50, quantidade: 5, nota_id: 'b' }),
+    ih({ cnpj: '11111111000101', fornecedor: 'A', categoria_confirmada: 'pneu', preco: 200, quantidade: 5, nota_id: 'c' }),
+  ];
+  const cons = consolidacaoFornecedor(itensCons);
+  const motor = cons.find((x) => x.categoria === 'motor');
+  verificar('Consolidação: motor tem 2 fornecedores', motor?.fornecedores === 2, String(motor?.fornecedores));
+  verificar('Consolidação: motor gasto = 1250', motor?.gasto_total === 1250, String(motor?.gasto_total));
+  verificar('Consolidação: líder da motor é A (gasta mais)', motor?.lider === 'A', String(motor?.lider));
+  verificar('Consolidação: concentração 100% (só 2 forn)', motor?.concentracao_pct === 100, String(motor?.concentracao_pct));
+  verificar('Consolidação: economia_anual é número >= 0', typeof motor?.economia_anual === 'number' && (motor?.economia_anual ?? -1) >= 0, String(motor?.economia_anual));
 }
 
 // ---------- Resumo ----------

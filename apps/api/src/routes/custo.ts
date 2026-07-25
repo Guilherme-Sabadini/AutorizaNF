@@ -18,6 +18,7 @@ import {
   panoramaMovimento,
   chaveProduto,
   custoPorModelo,
+  ehAquisicaoVeiculo,
   classificarPeca,
   rankingFornecedores,
   melhorFornecedorPorCategoria,
@@ -30,6 +31,17 @@ import {
   sugerirJuncoes,
   gastoPorCategoria,
   itensCarosDoFornecedor,
+  calcularPpv,
+  detectarMaverick,
+  curvaAbc,
+  indiceCestaCpi,
+  spendCube,
+  consolidacaoFornecedor,
+  type EixoCubo,
+  normalizarNomeProduto,
+  extrairNumeroPeca,
+  unidadeCanonica,
+  raizCnpj,
   type CanonicoParaJuntar,
   type FiltrosCusto,
   type ItemHistorico,
@@ -46,6 +58,8 @@ import {
   type CategoriaPeca,
 } from '../lib/custo-consulta';
 import { limparNomeProduto } from '../lib/custo';
+import { analisarBenford, MIN_AMOSTRA_BENFORD, type ResultadoBenford } from '../lib/benford';
+import { normalizarCnpj } from '../lib/cnpj';
 import { normalizarPlacas } from '../lib/placa';
 import { sugerirCategoriasComIa } from '../lib/ia-categoria';
 import { lerPaginacao } from '../lib/paginacao';
@@ -280,6 +294,56 @@ custoRouter.get('/movimento', async (c) => {
     c.req.query('por_pagina')
   );
   return c.json({ ok: true, linhas: pagina, paginacao, contadores, lente, modo });
+});
+
+// ---------------------------------------------------------------------------
+// GET /api/custo/ppv — PPV (variação de preço de compra): quanto se pagou acima
+// do preço-padrão de cada item no período, em REAIS. A métrica nº 1 das grandes.
+// Devolve o total (a manchete), a série mês a mês e o ranking de ofensores.
+// Aceita os mesmos filtros/busca/paginação das outras lentes.
+// ---------------------------------------------------------------------------
+custoRouter.get('/ppv', async (c) => {
+  const filtros = lerFiltrosCusto(c);
+  const itens = await itensFiltrados(c, filtros);
+  const r = calcularPpv(itens);
+  const busca = (c.req.query('busca') ?? '').trim();
+  const filtrados = r.ofensores.filter((o) => casaBusca(busca, o.descricao, o.ncm, o.fornecedor));
+  const { pagina, paginacao } = paginarLista(filtrados, c.req.query('pagina'), c.req.query('por_pagina'));
+  return c.json({
+    ok: true,
+    total_acima: r.total_acima,
+    total_abaixo: r.total_abaixo,
+    total_liquido: r.total_liquido,
+    serie: r.serie,
+    ofensores: pagina,
+    paginacao,
+    produtos_analisados: r.produtos_analisados,
+    produtos_sem_base: r.produtos_sem_base,
+  });
+});
+
+// ---------------------------------------------------------------------------
+// GET /api/custo/maverick — compra fora do padrão: comprou do fornecedor mais
+// caro existindo o mais barato conhecido pro MESMO item. Soma o R$ vazado.
+// Reusa a trava de identidade de `panoramaProdutos` (nunca item suspeito).
+// ---------------------------------------------------------------------------
+custoRouter.get('/maverick', async (c) => {
+  const filtros = lerFiltrosCusto(c);
+  const itens = await itensFiltrados(c, filtros);
+  const r = detectarMaverick(itens);
+  const busca = (c.req.query('busca') ?? '').trim();
+  const filtrados = r.ofensores.filter((o) =>
+    casaBusca(busca, o.descricao, o.ncm, o.fornecedor, o.mais_barato_fornecedor)
+  );
+  const { pagina, paginacao } = paginarLista(filtrados, c.req.query('pagina'), c.req.query('por_pagina'));
+  return c.json({
+    ok: true,
+    total_vazado: r.total_vazado,
+    serie: r.serie,
+    ofensores: pagina,
+    paginacao,
+    produtos_analisados: r.produtos_analisados,
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -664,7 +728,7 @@ custoRouter.get('/modelos', async (c) => {
       `SELECT id, valor, criada_em, data_emissao, placa, placas FROM notas WHERE ${filtroPlaca}`
     ),
     c.env.DB.prepare(
-      `SELECT i.nota_id, i.descricao, i.descricao_base, i.valor_total
+      `SELECT i.nota_id, i.descricao, i.descricao_base, i.valor_total, i.ncm
          FROM nota_itens i JOIN notas n ON n.id = i.nota_id
         WHERE ${filtroPlacaN}`
     ),
@@ -688,18 +752,24 @@ custoRouter.get('/modelos', async (c) => {
     placas: lerPlacas(n.placas, n.placa),
   }));
 
-  const itens: ItemVeiculo[] = ((itensRes.results ?? []) as Array<{
+  const itensCru = ((itensRes.results ?? []) as Array<{
     nota_id: string;
     descricao: string;
     descricao_base: string | null;
     valor_total: number | null;
-  }>)
-    .filter((i) => i.valor_total != null && i.valor_total > 0)
-    .map((i) => ({
-      nota_id: i.nota_id,
-      descricao: limparNomeProduto(i.descricao_base ?? i.descricao),
-      valor: i.valor_total as number,
-    }));
+    ncm: string | null;
+  }>).filter((i) => i.valor_total != null && i.valor_total > 0);
+
+  // Aquisição de veículo (capex, NCM 8701–8706) sai do custo por modelo.
+  const capexNotaIds = new Set(
+    itensCru.filter((i) => ehAquisicaoVeiculo(i.ncm)).map((i) => i.nota_id)
+  );
+
+  const itens: ItemVeiculo[] = itensCru.map((i) => ({
+    nota_id: i.nota_id,
+    descricao: limparNomeProduto(i.descricao_base ?? i.descricao),
+    valor: i.valor_total as number,
+  }));
 
   const frota = (frotaRes.results ?? []) as unknown as VeiculoFrota[];
   const categorias = (categoriasRes.results ?? []) as unknown as CategoriaPeca[];
@@ -721,7 +791,7 @@ custoRouter.get('/modelos', async (c) => {
     })),
   ];
 
-  const modelos = custoPorModelo(notas, itens, frotaCompleta, { agora: Date.now(), dias });
+  const modelos = custoPorModelo(notas, itens, frotaCompleta, { agora: Date.now(), dias, capexNotaIds });
   const grupoSemCadastro = modelos.find((m) => m.modelo === MODELO_SEM_CADASTRO);
 
   // Pra cada modelo, classifica os itens que mais pesaram e diz o que a tabela
@@ -991,6 +1061,328 @@ custoRouter.delete('/categorias-peca/:id', async (c) => {
 });
 
 // ---------------------------------------------------------------------------
+// CRUD /api/custo/precos-acordados — Fatia 3: "combinei R$ X/un pra a peça Y".
+// Casa por RAIZ do CNPJ + nome normalizado do produto; na ENTRADA da nota o
+// gancho compara o preço pago e avisa no sino se furou (gerarAvisoAcordadoFurado).
+// ---------------------------------------------------------------------------
+interface PrecoAcordadoLinha {
+  id: string;
+  cnpj_raiz: string;
+  descricao: string;
+  nome_norm: string;
+  ncm: string | null;
+  numero_peca: string | null;
+  preco_centavos: number;
+  unidade: string | null;
+  vigente_de: string | null;
+  observacao: string | null;
+  criado_em: string;
+  atualizado_em: string;
+}
+
+/** Valida o corpo de criar/editar um preço acordado. Devolve erro ou os campos. */
+function validarAcordo(
+  corpo: Record<string, unknown>
+): { erro: string } | {
+  descricao: string;
+  preco_centavos: number;
+  unidade: string | null;
+  ncm: string | null;
+  vigente_de: string | null;
+  observacao: string | null;
+} {
+  const descricao = String(corpo.descricao ?? '').trim();
+  if (descricao.length < 2 || descricao.length > 120)
+    return { erro: 'A descrição do item precisa ter de 2 a 120 letras.' };
+
+  const preco = Number(corpo.preco_centavos);
+  if (!Number.isFinite(preco) || !Number.isInteger(preco) || preco <= 0)
+    return { erro: 'O preço combinado precisa ser um valor em centavos maior que zero.' };
+
+  const unidade = corpo.unidade ? unidadeCanonica(String(corpo.unidade)) : null;
+  const ncm = corpo.ncm ? String(corpo.ncm).replace(/\D/g, '') || null : null;
+
+  let vigente_de: string | null = null;
+  if (corpo.vigente_de) {
+    const v = String(corpo.vigente_de).slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return { erro: 'A data "vigente a partir de" precisa ser AAAA-MM-DD.' };
+    vigente_de = v;
+  }
+
+  const observacao = String(corpo.observacao ?? '').trim() || null;
+  return { descricao, preco_centavos: preco, unidade, ncm, vigente_de, observacao };
+}
+
+custoRouter.get('/precos-acordados', async (c) => {
+  const cnpj = c.req.query('cnpj');
+  let sql = `SELECT id, cnpj_raiz, descricao, nome_norm, ncm, numero_peca, preco_centavos,
+                    unidade, vigente_de, observacao, criado_em, atualizado_em
+               FROM precos_acordados`;
+  const binds: string[] = [];
+  if (cnpj) {
+    sql += ' WHERE cnpj_raiz = ?';
+    binds.push(raizCnpj(cnpj)); // raizCnpj já limpa e corta os 8 primeiros
+  }
+  sql += ' ORDER BY descricao';
+  const { results } = await c.env.DB.prepare(sql).bind(...binds).all<PrecoAcordadoLinha>();
+  return c.json({ ok: true, acordos: results ?? [] });
+});
+
+custoRouter.post('/precos-acordados', async (c) => {
+  const corpo = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  const cnpj = normalizarCnpj(corpo.cnpj);
+  if (!cnpj) return c.json({ ok: false, erro: 'Informe um CNPJ de fornecedor válido.' }, 400);
+  const v = validarAcordo(corpo);
+  if ('erro' in v) return c.json({ ok: false, erro: v.erro }, 400);
+
+  const id = crypto.randomUUID();
+  const agora = new Date().toISOString();
+  await c.env.DB.prepare(
+    `INSERT INTO precos_acordados
+       (id, cnpj_raiz, descricao, nome_norm, ncm, numero_peca, preco_centavos, unidade, vigente_de, observacao, criado_em, atualizado_em)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  )
+    .bind(
+      id,
+      raizCnpj(cnpj),
+      v.descricao,
+      normalizarNomeProduto(v.descricao),
+      v.ncm,
+      extrairNumeroPeca(v.descricao),
+      v.preco_centavos,
+      v.unidade,
+      v.vigente_de,
+      v.observacao,
+      agora,
+      agora
+    )
+    .run();
+
+  await auditar(c, 'preco_acordado_criado', { id, cnpj_raiz: raizCnpj(cnpj), descricao: v.descricao, por: quem(c) });
+  return c.json({ ok: true, id }, 201);
+});
+
+custoRouter.put('/precos-acordados/:id', async (c) => {
+  const id = c.req.param('id');
+  const corpo = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  const atual = await c.env.DB.prepare('SELECT id FROM precos_acordados WHERE id = ?')
+    .bind(id)
+    .first();
+  if (!atual) return c.json({ ok: false, erro: 'Preço acordado não encontrado.' }, 404);
+
+  const v = validarAcordo(corpo);
+  if ('erro' in v) return c.json({ ok: false, erro: v.erro }, 400);
+
+  await c.env.DB.prepare(
+    `UPDATE precos_acordados
+        SET descricao = ?, nome_norm = ?, ncm = ?, numero_peca = ?, preco_centavos = ?,
+            unidade = ?, vigente_de = ?, observacao = ?, atualizado_em = ?
+      WHERE id = ?`
+  )
+    .bind(
+      v.descricao,
+      normalizarNomeProduto(v.descricao),
+      v.ncm,
+      extrairNumeroPeca(v.descricao),
+      v.preco_centavos,
+      v.unidade,
+      v.vigente_de,
+      v.observacao,
+      new Date().toISOString(),
+      id
+    )
+    .run();
+
+  await auditar(c, 'preco_acordado_editado', { id, descricao: v.descricao, por: quem(c) });
+  return c.json({ ok: true });
+});
+
+custoRouter.delete('/precos-acordados/:id', async (c) => {
+  const id = c.req.param('id');
+  const atual = await c.env.DB.prepare('SELECT descricao FROM precos_acordados WHERE id = ?')
+    .bind(id)
+    .first<{ descricao: string }>();
+  if (!atual) return c.json({ ok: false, erro: 'Preço acordado não encontrado.' }, 404);
+
+  await c.env.DB.prepare('DELETE FROM precos_acordados WHERE id = ?').bind(id).run();
+  await auditar(c, 'preco_acordado_excluido', { id, descricao: atual.descricao, por: quem(c) });
+  return c.json({ ok: true });
+});
+
+// ---------------------------------------------------------------------------
+// GET /api/custo/abc — curva ABC (80/20): onde o gasto se concentra, por
+// PRODUTO (?eixo=produto, padrão) ou por FORNECEDOR (?eixo=fornecedor).
+// ---------------------------------------------------------------------------
+custoRouter.get('/abc', async (c) => {
+  const filtros = lerFiltrosCusto(c);
+  const itens = await itensFiltrados(c, filtros);
+  const eixo = c.req.query('eixo') === 'fornecedor' ? 'fornecedor' : 'produto';
+
+  const acc = new Map<string, { rotulo: string; gasto: number }>();
+  for (const it of itens) {
+    const gasto = it.preco > 0 && it.quantidade > 0 ? it.preco * it.quantidade : 0;
+    if (gasto <= 0) continue;
+    let chave: string | null;
+    let rotulo: string;
+    if (eixo === 'fornecedor') {
+      chave = raizCnpj(it.cnpj);
+      rotulo = it.fornecedor ?? chave ?? '—';
+    } else {
+      chave = chaveProduto(it);
+      rotulo = limparNomeProduto(it.descricao) || it.descricao;
+    }
+    if (!chave) continue;
+    const a = acc.get(chave) ?? { rotulo, gasto: 0 };
+    a.gasto += gasto;
+    if (rotulo) a.rotulo = rotulo; // mantém um nome legível pro grupo
+    acc.set(chave, a);
+  }
+
+  const entradas = [...acc.entries()].map(([chave, a]) => ({ chave, rotulo: a.rotulo, gasto: Math.round(a.gasto) }));
+  const resumo = curvaAbc(entradas);
+  return c.json({ ok: true, eixo, ...resumo, itens: resumo.itens.slice(0, 200) });
+});
+
+// ---------------------------------------------------------------------------
+// GET /api/custo/cpi — índice de preço da CESTA (inflação real do que você
+// compra), matched-basket de Laspeyres. ?meses=12 (1..36).
+// ---------------------------------------------------------------------------
+custoRouter.get('/cpi', async (c) => {
+  const meses = Math.min(Math.max(Number(c.req.query('meses')) || 12, 1), 36);
+  const filtros = lerFiltrosCusto(c);
+  const itens = await itensFiltrados(c, filtros);
+  const resumo = indiceCestaCpi(itens, { agora: Date.now(), meses });
+  return c.json({ ok: true, meses, ...resumo });
+});
+
+// ---------------------------------------------------------------------------
+// GET /api/custo/cubo — cruza dois eixos (fornecedor × categoria × veículo).
+// ?linha=categoria&coluna=fornecedor (padrão).
+// ---------------------------------------------------------------------------
+const EIXOS_CUBO: EixoCubo[] = ['fornecedor', 'categoria', 'modelo'];
+custoRouter.get('/cubo', async (c) => {
+  const filtros = lerFiltrosCusto(c);
+  const itens = await itensFiltrados(c, filtros);
+  const linha = (EIXOS_CUBO.includes(c.req.query('linha') as EixoCubo) ? c.req.query('linha') : 'categoria') as EixoCubo;
+  let coluna = (EIXOS_CUBO.includes(c.req.query('coluna') as EixoCubo) ? c.req.query('coluna') : 'fornecedor') as EixoCubo;
+  if (coluna === linha) coluna = EIXOS_CUBO.find((e) => e !== linha)!; // eixos iguais não fazem cubo
+  const resumo = spendCube(itens, linha, coluna);
+  return c.json({ ok: true, ...resumo, linhas: resumo.linhas.slice(0, 60) });
+});
+
+// ---------------------------------------------------------------------------
+// GET /api/custo/consolidacao — onde a compra está pulverizada e quanto dá pra
+// economizar juntando no mais barato, por categoria.
+// ---------------------------------------------------------------------------
+custoRouter.get('/consolidacao', async (c) => {
+  const filtros = lerFiltrosCusto(c);
+  const itens = await itensFiltrados(c, filtros);
+  const categorias = consolidacaoFornecedor(itens);
+  return c.json({
+    ok: true,
+    categorias,
+    economia_total: categorias.reduce((s, x) => s + x.economia_anual, 0),
+  });
+});
+
+// ---------------------------------------------------------------------------
+// GET /api/custo/benford — Fatia 6: distribuição do 1º dígito dos valores das
+// notas contra a Lei de Benford (geral + por fornecedor com amostra grande).
+// Só APONTA "vale conferir" — Benford é indício, nunca prova.
+// ---------------------------------------------------------------------------
+custoRouter.get('/benford', async (c) => {
+  const { results } = await c.env.DB.prepare(
+    `SELECT valor, emitente_cnpj, emitente_nome
+       FROM notas
+      WHERE status != 'recusada' AND descartada = 0 AND valor IS NOT NULL AND valor > 0`
+  ).all<{ valor: number; emitente_cnpj: string | null; emitente_nome: string | null }>();
+
+  const todos = (results ?? []).map((r) => r.valor);
+  const geral = analisarBenford(todos);
+
+  // Por fornecedor (raiz), só quem tem amostra suficiente pra Benford dizer algo.
+  const porForn = new Map<string, { nome: string; valores: number[] }>();
+  for (const r of results ?? []) {
+    const raiz = raizCnpj(r.emitente_cnpj) || '—';
+    const a = porForn.get(raiz) ?? { nome: r.emitente_nome ?? raiz, valores: [] };
+    a.valores.push(r.valor);
+    if (r.emitente_nome) a.nome = r.emitente_nome;
+    porForn.set(raiz, a);
+  }
+
+  const fornecedores = [...porForn.entries()]
+    .map(([raiz, a]) => {
+      const b = analisarBenford(a.valores);
+      return b ? { raiz, fornecedor: a.nome, ...b } : null;
+    })
+    .filter((x): x is { raiz: string; fornecedor: string } & ResultadoBenford => x != null)
+    // Os que mais fogem da curva primeiro.
+    .sort((x, y) => y.mad - x.mad);
+
+  return c.json({
+    ok: true,
+    min_amostra: MIN_AMOSTRA_BENFORD,
+    geral,
+    fornecedores,
+    suspeitos: fornecedores.filter((f) => f.suspeito).length,
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Fatia 5 — ROI: marcar "agi neste achado" (auditoria) + funil do mês.
+// ---------------------------------------------------------------------------
+// POST /api/custo/acionar — registra que o Guilherme AGIU numa recomendação.
+custoRouter.post('/acionar', async (c) => {
+  const corpo = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  const descricao = String(corpo.descricao ?? '').trim();
+  if (descricao.length < 2) return c.json({ ok: false, erro: 'Faltou a descrição do achado.' }, 400);
+  const economia = Number(corpo.economia_estimada);
+  const economia_estimada = Number.isFinite(economia) && economia > 0 ? Math.round(economia) : 0;
+
+  await auditar(c, 'achado_custo_acionado', {
+    chave: corpo.chave ? String(corpo.chave) : null,
+    descricao: descricao.slice(0, 200),
+    fornecedor: corpo.fornecedor ? String(corpo.fornecedor).slice(0, 120) : null,
+    origem: corpo.origem ? String(corpo.origem).slice(0, 40) : null,
+    economia_estimada,
+    por: quem(c),
+  });
+  return c.json({ ok: true }, 201);
+});
+
+// GET /api/custo/roi — funil "apontado → agido" por mês (últimos ?meses=12).
+custoRouter.get('/roi', async (c) => {
+  const meses = Math.min(Math.max(Number(c.req.query('meses')) || 12, 1), 36);
+  const { results } = await c.env.DB.prepare(
+    `SELECT strftime('%Y-%m', criado_em, '-3 hours') AS mes,
+            COUNT(*) AS acoes,
+            COALESCE(SUM(CAST(json_extract(detalhes, '$.economia_estimada') AS INTEGER)), 0) AS economia
+       FROM eventos_auditoria
+      WHERE tipo_evento = 'achado_custo_acionado'
+      GROUP BY mes
+      ORDER BY mes`
+  ).all<{ mes: string; acoes: number; economia: number }>();
+
+  // Esqueleto dos últimos N meses (fuso BR), preenchendo com os agregados.
+  const fim = new Date(Date.now() - 3 * 60 * 60 * 1000);
+  const chaves: string[] = [];
+  for (let i = meses - 1; i >= 0; i--) {
+    const d = new Date(Date.UTC(fim.getUTCFullYear(), fim.getUTCMonth() - i, 1));
+    chaves.push(`${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`);
+  }
+  const porMes = new Map((results ?? []).map((r) => [r.mes, r]));
+  const serie = chaves.map((mes) => ({
+    mes,
+    acoes: porMes.get(mes)?.acoes ?? 0,
+    economia: porMes.get(mes)?.economia ?? 0,
+  }));
+
+  const total_acoes = (results ?? []).reduce((s, r) => s + r.acoes, 0);
+  const total_economia = (results ?? []).reduce((s, r) => s + r.economia, 0);
+  return c.json({ ok: true, meses, serie, total_acoes, total_economia });
+});
+
+// ---------------------------------------------------------------------------
 // GET /api/custo/itens-categoria — itens canônicos com a SUGESTÃO da tabela e a
 // categoria CONFIRMADA (o "sistema sugere, eu confirmo").
 // ---------------------------------------------------------------------------
@@ -1163,6 +1555,8 @@ custoRouter.get('/gasto-categoria', async (c) => {
     variacao_pct:
       gasto.total_anterior > 0 ? Math.round((gasto.total / gasto.total_anterior - 1) * 100) : null,
     servico: { total: Math.round(servico), notas: servico_notas },
+    // Aquisição de veículo (capex) à parte — não é gasto de operação.
+    capex: gasto.capex,
   });
 });
 

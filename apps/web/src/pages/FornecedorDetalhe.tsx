@@ -34,6 +34,9 @@ import {
   listarGestores,
   listarGuiasFornecedor,
   listarNotasFornecedor,
+  listarPrecosAcordados,
+  criarPrecoAcordado,
+  excluirPrecoAcordado,
   obterFornecedor,
   type CamposEditaveisFornecedor,
   type Categoria,
@@ -43,6 +46,7 @@ import {
   type Gestor,
   type GuiaFornecedor,
   type NotaDoFornecedor,
+  type PrecoAcordado,
   type ScoreFornecedor,
   type TipoPix,
 } from '../lib/api'
@@ -246,6 +250,160 @@ function vencimentoPadrao(prazoDias: number | null): string {
   const d = new Date()
   d.setDate(d.getDate() + (prazoDias && prazoDias > 0 ? prazoDias : 7))
   return d.toISOString().slice(0, 10)
+}
+
+// Custo 2.0 (Fatia 3) — Preços COMBINADOS deste fornecedor. "Combinei R$ X/un
+// pra a peça Y"; quando uma nota deste CNPJ chega com o item acima do combinado,
+// cai um aviso no sino (preco_acordado_furado). Casa por raiz do CNPJ + nome do
+// item. Cadastro simples: adicionar + remover (editar = remover e recadastrar).
+function PrecosAcordados({ cnpj }: { cnpj: string }) {
+  const [lista, setLista] = useState<PrecoAcordado[]>([])
+  const [carregando, setCarregando] = useState(true)
+  const [descricao, setDescricao] = useState('')
+  const [preco, setPreco] = useState('')
+  const [unidade, setUnidade] = useState('')
+  const [vigenteDe, setVigenteDe] = useState('')
+  const [salvando, setSalvando] = useState(false)
+
+  async function recarregar() {
+    try {
+      setLista(await listarPrecosAcordados(cnpj))
+    } catch {
+      // silencioso: a seção some se não carregar
+    } finally {
+      setCarregando(false)
+    }
+  }
+  useEffect(() => {
+    void recarregar()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cnpj])
+
+  async function adicionar() {
+    const centavos = reaisParaCentavos(preco)
+    if (descricao.trim().length < 2) {
+      toast.error('Escreva o nome do item (ex.: "filtro de combustível").')
+      return
+    }
+    if (centavos == null) {
+      toast.error('Informe o preço combinado por unidade (ex.: 10,00).')
+      return
+    }
+    setSalvando(true)
+    try {
+      await criarPrecoAcordado({
+        cnpj,
+        descricao: descricao.trim(),
+        preco_centavos: centavos,
+        unidade: unidade.trim() || null,
+        ncm: null,
+        vigente_de: vigenteDe || null,
+        observacao: null,
+      })
+      setDescricao('')
+      setPreco('')
+      setUnidade('')
+      setVigenteDe('')
+      await recarregar()
+      toast.success('Preço combinado salvo.')
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Não deu pra salvar.')
+    } finally {
+      setSalvando(false)
+    }
+  }
+
+  async function remover(id: string) {
+    try {
+      await excluirPrecoAcordado(id)
+      setLista((l) => l.filter((a) => a.id !== id))
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Não deu pra remover.')
+    }
+  }
+
+  return (
+    <div className="card space-y-5 p-6">
+      <div>
+        <h3 className="font-semibold text-[var(--texto)]">Preços combinados</h3>
+        <p className="mt-0.5 text-sm text-[var(--texto-2)]">
+          "Combinei R$ X por unidade pra tal item." Quando uma nota deste fornecedor
+          chegar com o item acima do combinado, cai um aviso no sino — com a
+          contestação pronta. Só aponta, não trava nada.
+        </p>
+      </div>
+
+      {!carregando && lista.length > 0 && (
+        <div className="divide-y divide-[var(--separador)] overflow-hidden rounded-2xl border border-[var(--separador)]">
+          {lista.map((a) => (
+            <div key={a.id} className="flex items-center justify-between gap-3 px-4 py-3">
+              <div className="min-w-0">
+                <p className="truncate text-sm font-medium text-[var(--texto)]">{a.descricao}</p>
+                <p className="text-xs text-[var(--texto-2)]">
+                  {dinheiro(a.preco_centavos)}
+                  {a.unidade ? `/${a.unidade}` : ''}
+                  {a.vigente_de ? ` · a partir de ${dataBr(a.vigente_de)}` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => remover(a.id)}
+                className="shrink-0 rounded-full p-1.5 text-[var(--texto-2)] hover:bg-[var(--fundo-sutil)] hover:text-red-600"
+                title="Remover"
+              >
+                <X />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_130px_90px]">
+        <div>
+          <Rotulo>Item combinado</Rotulo>
+          <input
+            value={descricao}
+            onChange={(e) => setDescricao(e.target.value)}
+            placeholder="Ex.: filtro de combustível"
+            className="campo"
+          />
+        </div>
+        <div>
+          <Rotulo>Preço/un (R$)</Rotulo>
+          <input
+            value={preco}
+            onChange={(e) => setPreco(e.target.value)}
+            inputMode="decimal"
+            placeholder="10,00"
+            className="campo"
+          />
+        </div>
+        <div>
+          <Rotulo>Unidade</Rotulo>
+          <input
+            value={unidade}
+            onChange={(e) => setUnidade(e.target.value)}
+            placeholder="UN"
+            className="campo"
+          />
+        </div>
+      </div>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <Rotulo>Vale a partir de (opcional)</Rotulo>
+          <input
+            type="date"
+            value={vigenteDe}
+            onChange={(e) => setVigenteDe(e.target.value)}
+            className="campo w-auto"
+          />
+        </div>
+        <button type="button" onClick={adicionar} disabled={salvando} className="btn-primary px-6">
+          {salvando ? 'Salvando…' : 'Adicionar'}
+        </button>
+      </div>
+    </div>
+  )
 }
 
 // Estágio 6 — Guia de pagamento AVULSA (sem NF), a partir das opções do
@@ -887,6 +1045,8 @@ export default function FornecedorDetalhe() {
           </div>
         </div>
       )}
+
+      {aba === 'padroes' && fornecedor && <PrecosAcordados cnpj={fornecedor.cnpj} />}
 
       {/* ---- Aba Notas ---- */}
       {aba === 'notas' && (

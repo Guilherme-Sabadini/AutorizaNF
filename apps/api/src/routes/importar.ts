@@ -7,6 +7,13 @@
 // e cadastra como "recebida" com o gestor apenas SUGERIDO — nada é enviado a
 // ninguém (o admin tria na tela Notas). Reaproveita os helpers do notas.ts pra
 // não duplicar a lógica de dedupe/sugestão/snapshot/enriquecimento.
+//
+// LIXEIRA (24/07/2026): nada mais é descartado em silêncio. Todo XML filtrado
+// (posto, não-destinatário, evento, não reconhecido...) deixa RASTRO na tabela
+// `descartes_importacao` + cópia no R2, com dedupe por hash. As categorias
+// revisáveis aparecem na tela Lixeira e podem ser RECUPERADAS — o XML re-entra
+// pelo MESMO processamento, só que ignorando os filtros (processarXmlImportado
+// com ignorarFiltros=true, chamado por routes/descartes.ts).
 import { Hono } from 'hono';
 import { parseDocumentoFiscal, type DadosDocumentoFiscal } from '../lib/parser-fiscal';
 import { parseNfseNacional } from '../lib/parser-nfse-nacional';
@@ -16,6 +23,7 @@ import { normalizarCnpj, normalizarCnpjValido } from '../lib/cnpj';
 import { escolherPlacaComFrota } from '../lib/placa';
 import { carregarFrota } from '../lib/frota';
 import { filtrarNfeCombustivel } from '../lib/filtro-nfe';
+import { gerarAvisoPrecoEntrada, gerarAvisoAcordadoFurado, gerarAvisoFornecedorNovo } from '../lib/avisos';
 import {
   buscarDuplicata,
   sugerirGestor,
@@ -72,46 +80,166 @@ importarRouter.use('*', async (c, next) => {
   await next();
 });
 
-importarRouter.post('/', async (c) => {
-  // Aceita DUAS formas de envio (o script usa a 1ª, mais simples/robusta):
-  //  1) XML cru no corpo (Content-Type application/xml ou octet-stream) — o
-  //     nome do arquivo pode vir no header X-Nome-Arquivo (opcional);
-  //  2) multipart/form-data no campo 'arquivo' (curl, testes manuais).
-  const contentType = (c.req.header('content-type') || '').toLowerCase();
-  let bytes: ArrayBuffer;
-  let nomeArquivo = c.req.header('x-nome-arquivo') || 'importado.xml';
+// ---------------------------------------------------------------------------
+// Lixeira da importação — registro de TODO descarte (migration 0052)
+// ---------------------------------------------------------------------------
 
-  if (contentType.includes('multipart/form-data')) {
-    let corpo: Record<string, string | File>;
+export type CategoriaDescarte =
+  | 'nao_reconhecido'
+  | 'evento'
+  | 'propria_empresa'
+  | 'nota_de_entrada'
+  | 'nao_destinatario'
+  | 'combustivel_posto';
+
+/** Categorias que valem revisão humana na tela Lixeira. As demais são lixo
+ *  legítimo em volume (carga de terceiros, eventos) — registradas, mas fora
+ *  da tela por padrão. */
+const CATEGORIAS_REVISAVEIS: CategoriaDescarte[] = ['nao_reconhecido', 'combustivel_posto'];
+
+type InfoDescarte = {
+  categoria: CategoriaDescarte;
+  motivo: string | null;
+  tipo?: string | null;
+  chave_acesso?: string | null;
+  numero?: string | null;
+  serie?: string | null;
+  emitente_nome?: string | null;
+  emitente_cnpj?: string | null;
+  destinatario_cnpj?: string | null;
+  valor?: number | null;
+  data_emissao?: string | null;
+  empresa_cnpj?: string | null;
+  nome_arquivo?: string | null;
+};
+
+/**
+ * Grava o rastro de um descarte: linha em `descartes_importacao` + XML no R2.
+ * Dedupe por hash do arquivo (reenvio só incrementa visto_vezes). NUNCA lança —
+ * falha aqui não pode derrubar a importação; devolve o id da linha (nova ou
+ * existente) ou null quando não conseguiu registrar.
+ */
+async function registrarDescarte(
+  env: Bindings,
+  bytes: ArrayBuffer,
+  info: InfoDescarte
+): Promise<string | null> {
+  try {
+    const hash = await sha256Hex(bytes);
+    const agora = new Date().toISOString();
+
+    const existente = await env.DB.prepare('SELECT id FROM descartes_importacao WHERE hash = ?')
+      .bind(hash)
+      .first<{ id: string }>();
+    if (existente) {
+      await env.DB.prepare(
+        'UPDATE descartes_importacao SET visto_vezes = visto_vezes + 1, atualizado_em = ? WHERE id = ?'
+      )
+        .bind(agora, existente.id)
+        .run();
+      return existente.id;
+    }
+
+    const id = crypto.randomUUID();
+    const r2Key = `descartes/${agora.slice(0, 4)}/${id}.xml`;
+    await env.STORAGE.put(r2Key, bytes, { httpMetadata: { contentType: 'application/xml' } });
+
     try {
-      corpo = await c.req.parseBody();
-    } catch {
-      return c.json({ ok: false, erro: "Envie o XML no campo 'arquivo' (multipart)." }, 400);
+      await env.DB.prepare(
+        `INSERT INTO descartes_importacao (
+           id, hash, categoria, motivo, revisavel, tipo, chave_acesso, numero, serie,
+           emitente_nome, emitente_cnpj, destinatario_cnpj, valor, data_emissao,
+           empresa_cnpj, nome_arquivo, xml_r2_key, status, nota_id, visto_vezes,
+           criado_em, atualizado_em
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'descartado', NULL, 1, ?, ?)`
+      )
+        .bind(
+          id,
+          hash,
+          info.categoria,
+          info.motivo,
+          CATEGORIAS_REVISAVEIS.includes(info.categoria) ? 1 : 0,
+          info.tipo ?? null,
+          info.chave_acesso ?? null,
+          info.numero ?? null,
+          info.serie ?? null,
+          info.emitente_nome ?? null,
+          info.emitente_cnpj ?? null,
+          info.destinatario_cnpj ?? null,
+          info.valor ?? null,
+          info.data_emissao ?? null,
+          info.empresa_cnpj ?? null,
+          info.nome_arquivo ?? null,
+          r2Key,
+          agora,
+          agora
+        )
+        .run();
+    } catch (erro) {
+      const mensagem = erro instanceof Error ? erro.message : String(erro);
+      if (mensagem.includes('UNIQUE')) {
+        // Corrida: outra chamada registrou o mesmo arquivo. Limpa o órfão do R2
+        // e devolve a linha que ganhou.
+        await env.STORAGE.delete(r2Key);
+        const outro = await env.DB.prepare('SELECT id FROM descartes_importacao WHERE hash = ?')
+          .bind(hash)
+          .first<{ id: string }>();
+        return outro?.id ?? null;
+      }
+      throw erro;
     }
-    const arquivo = corpo['arquivo'];
-    if (!(arquivo instanceof File)) {
-      return c.json({ ok: false, erro: "Envie o XML no campo 'arquivo'." }, 400);
-    }
-    if (arquivo.size > TAMANHO_MAXIMO) {
-      return c.json({ ok: false, erro: 'Arquivo muito grande — o limite é 10 MB.' }, 400);
-    }
-    bytes = await arquivo.arrayBuffer();
-    nomeArquivo = arquivo.name || nomeArquivo;
-  } else {
-    // Corpo cru: os bytes do XML direto.
-    bytes = await c.req.arrayBuffer();
-    if (bytes.byteLength === 0) {
-      return c.json({ ok: false, erro: 'Corpo vazio — envie o XML no corpo da requisição.' }, 400);
-    }
-    if (bytes.byteLength > TAMANHO_MAXIMO) {
-      return c.json({ ok: false, erro: 'Arquivo muito grande — o limite é 10 MB.' }, 400);
-    }
+    return id;
+  } catch (erro) {
+    console.error('registrarDescarte falhou (a importação segue normal):', erro);
+    return null;
   }
+}
+
+// ---------------------------------------------------------------------------
+// Núcleo do processamento — compartilhado entre o POST /api/importar e a
+// RECUPERAÇÃO da lixeira (routes/descartes.ts, com ignorarFiltros=true).
+// ---------------------------------------------------------------------------
+
+export type OpcoesImportacao = {
+  nomeArquivo: string;
+  /** Header X-Empresa-Cnpj cru (CNPJ da caixa/certificado de onde o XML saiu). */
+  empresaCnpjHeader: string | null;
+  ip: string | null;
+  userAgent: string;
+  /** Agenda trabalho em background sem travar a resposta. */
+  waitUntil: (p: Promise<unknown>) => void;
+  /** true = recuperação da lixeira: pula os filtros de descarte. */
+  ignorarFiltros?: boolean;
+};
+
+export type ResultadoImportacao =
+  | { resultado: 'erro'; http: 400 | 422; erro: string; descarte_id?: string | null }
+  /** XML real que não conseguimos ler — ficou GUARDADO na lixeira (revisável). */
+  | { resultado: 'guardado_lixeira'; motivo: string; descarte_id: string }
+  | { resultado: 'ignorada'; motivo: string; detalhe?: string; descarte_id?: string | null }
+  | { resultado: 'duplicada'; nota_id: string | null; status?: string }
+  | {
+      resultado: 'criada';
+      nota_id: string;
+      descartada: boolean;
+      tipo: string;
+      emitente_nome: string;
+      valor: number | null;
+      gestor_sugerido: string | null;
+    };
+
+export async function processarXmlImportado(
+  env: Bindings,
+  bytes: ArrayBuffer,
+  opts: OpcoesImportacao
+): Promise<ResultadoImportacao> {
+  const nomeArquivo = opts.nomeArquivo;
+  const ignorarFiltros = opts.ignorarFiltros === true;
 
   const xmlTexto = new TextDecoder().decode(bytes);
   // Descarta cedo o que claramente não é XML (evita gravar lixo).
   if (!xmlTexto.trimStart().startsWith('<')) {
-    return c.json({ ok: false, erro: 'O conteúdo não parece ser XML.' }, 400);
+    return { resultado: 'erro', http: 400, erro: 'O conteúdo não parece ser XML.' };
   }
 
   // --- lê a nota: NF-e/CT-e por estrutura > NFS-e nacional por estrutura >
@@ -130,11 +258,43 @@ importarRouter.post('/', async (c) => {
       origemLeitura = 'nfse-nacional';
     } else if (nfse.motivo === 'evento') {
       // Evento (cancelamento/substituição): reconhecido e ignorado de propósito.
-      return c.json({ ok: true, resultado: 'ignorada', motivo: 'evento' });
-    } else if (c.env.ANTHROPIC_API_KEY) {
-      const viaIa = await extrairNfseTextoComIa(xmlTexto, c.env.ANTHROPIC_API_KEY);
+      const descarteId = ignorarFiltros
+        ? null
+        : await registrarDescarte(env, bytes, {
+            categoria: 'evento',
+            motivo: 'evento de NFS-e (cancelamento/substituicao)',
+            empresa_cnpj: normalizarCnpjValido(opts.empresaCnpjHeader ?? '') ?? null,
+            nome_arquivo: nomeArquivo,
+          });
+      return { resultado: 'ignorada', motivo: 'evento', descarte_id: descarteId };
+    } else {
+      // Não bateu NENHUMA estrutura conhecida. Tenta a IA; se nem ela ler, o
+      // documento NÃO se perde: fica guardado na lixeira como revisável.
+      let viaIa: Awaited<ReturnType<typeof extrairNfseTextoComIa>> = null;
+      if (env.ANTHROPIC_API_KEY) {
+        viaIa = await extrairNfseTextoComIa(xmlTexto, env.ANTHROPIC_API_KEY);
+      }
       if (!viaIa || viaIa.valor === null) {
-        return c.json({ ok: false, erro: 'XML não reconhecido como nota fiscal.' }, 422);
+        const descarteId = ignorarFiltros
+          ? null
+          : await registrarDescarte(env, bytes, {
+              categoria: 'nao_reconhecido',
+              motivo: env.ANTHROPIC_API_KEY
+                ? 'XML nao reconhecido (nem por estrutura, nem pela IA)'
+                : 'XML nao reconhecido (IA indisponivel no servidor)',
+              empresa_cnpj: normalizarCnpjValido(opts.empresaCnpjHeader ?? '') ?? null,
+              nome_arquivo: nomeArquivo,
+            });
+        if (descarteId) {
+          return {
+            resultado: 'guardado_lixeira',
+            motivo: 'nao_reconhecido',
+            descarte_id: descarteId,
+          };
+        }
+        // Sem registro (lixeira falhou ou recuperação): devolve o erro antigo —
+        // o enviador guarda o arquivo na quarentena dele.
+        return { resultado: 'erro', http: 422, erro: 'XML não reconhecido como nota fiscal.' };
       }
       dados = {
         tipo: 'nfse',
@@ -151,8 +311,6 @@ importarRouter.post('/', async (c) => {
         vencimento: viaIa.vencimento,
       };
       origemLeitura = 'ia';
-    } else {
-      return c.json({ ok: false, erro: 'XML não reconhecido como nota fiscal.' }, 422);
     }
   }
 
@@ -160,11 +318,6 @@ importarRouter.post('/', async (c) => {
   let emitenteCnpj: string | null = null;
   if (dados.emitente_cnpj) {
     emitenteCnpj = normalizarCnpjValido(dados.emitente_cnpj) ?? normalizarCnpj(dados.emitente_cnpj);
-  }
-
-  // Nota EMITIDA pela própria empresa (prestador = Barbieri) não é conta a pagar.
-  if (emitenteCnpj && RAIZES_PROPRIAS.some((raiz) => emitenteCnpj!.startsWith(raiz))) {
-    return c.json({ ok: true, resultado: 'ignorada', motivo: 'emitida_pela_propria_empresa' });
   }
 
   const emitenteNome = (dados.emitente_nome || '').trim() || 'Prestador não identificado';
@@ -177,6 +330,31 @@ importarRouter.post('/', async (c) => {
   const ufEmitente = dados.uf_emitente;
   const naturezaOperacao = dados.natureza_operacao;
   const dataEmissao = dados.data_emissao;
+  const empresaCnpjNormalizado = normalizarCnpjValido(opts.empresaCnpjHeader ?? '') ?? null;
+
+  // Campos comuns do registro de descarte (quando algum filtro pegar).
+  const baseDescarte = {
+    tipo,
+    chave_acesso: chaveAcesso,
+    numero,
+    serie,
+    emitente_nome: emitenteNome,
+    emitente_cnpj: emitenteCnpj,
+    valor,
+    data_emissao: dataEmissao,
+    empresa_cnpj: empresaCnpjNormalizado,
+    nome_arquivo: nomeArquivo,
+  };
+
+  // Nota EMITIDA pela própria empresa (prestador = Barbieri) não é conta a pagar.
+  if (!ignorarFiltros && emitenteCnpj && RAIZES_PROPRIAS.some((raiz) => emitenteCnpj!.startsWith(raiz))) {
+    const descarteId = await registrarDescarte(env, bytes, {
+      ...baseDescarte,
+      categoria: 'propria_empresa',
+      motivo: 'emitente e do proprio grupo (raiz propria)',
+    });
+    return { resultado: 'ignorada', motivo: 'emitida_pela_propria_empresa', descarte_id: descarteId };
+  }
 
   // --- filtro "é NOSSA compra?" (só NF-e; CT-e e NFS-e não têm esses campos) ---
   // Duas coisas que o XML afirma e não dependem de interpretação:
@@ -193,21 +371,32 @@ importarRouter.post('/', async (c) => {
   //
   // Sem o header (upload manual antigo) o item 2 não roda — não dá pra saber
   // quem "somos" naquele envio, e barrar no escuro seria pior que deixar passar.
-  if (tipo === 'nfe') {
+  if (!ignorarFiltros && tipo === 'nfe') {
     const tipoOperacao = 'tipo_operacao' in dados ? dados.tipo_operacao : null;
     if (tipoOperacao === '0') {
-      return c.json({ ok: true, resultado: 'ignorada', motivo: 'nota_de_entrada' });
+      const descarteId = await registrarDescarte(env, bytes, {
+        ...baseDescarte,
+        categoria: 'nota_de_entrada',
+        motivo: 'tpNF=0 (nota de ENTRADA do emitente - devolucao/retorno)',
+      });
+      return { resultado: 'ignorada', motivo: 'nota_de_entrada', descarte_id: descarteId };
     }
 
     const destinatarioCnpj = 'destinatario_cnpj' in dados ? dados.destinatario_cnpj : null;
-    const nossoCnpj = normalizarCnpj(c.req.header('x-empresa-cnpj') ?? '');
+    const nossoCnpj = normalizarCnpj(opts.empresaCnpjHeader ?? '');
     if (nossoCnpj && destinatarioCnpj && destinatarioCnpj.slice(0, 8) !== nossoCnpj.slice(0, 8)) {
-      return c.json({
-        ok: true,
+      const descarteId = await registrarDescarte(env, bytes, {
+        ...baseDescarte,
+        categoria: 'nao_destinatario',
+        motivo: `destinatario ${destinatarioCnpj} (provavelmente so transportamos)`,
+        destinatario_cnpj: destinatarioCnpj,
+      });
+      return {
         resultado: 'ignorada',
         motivo: 'nao_somos_destinatario',
         detalhe: `destinatário ${destinatarioCnpj} (provavelmente só transportamos)`,
-      });
+        descarte_id: descarteId,
+      };
     }
   }
 
@@ -215,35 +404,45 @@ importarRouter.post('/', async (c) => {
   // POSTO (diesel/arla/gasolina abaixo do limite); mantém o ESTOQUE (diesel
   // > R$5.500, arla > R$1.000) e qualquer nota não-combustível. Decisão de
   // dinheiro: roda no servidor (testável), não no baixador. ---
-  if (tipo === 'nfe') {
+  if (!ignorarFiltros && tipo === 'nfe') {
     const itensNota = 'itens' in dados ? dados.itens : [];
-    const filtro = filtrarNfeCombustivel(itensNota);
+    const filtro = filtrarNfeCombustivel(itensNota, emitenteNome);
     if (filtro.descartar) {
-      return c.json({ ok: true, resultado: 'ignorada', motivo: 'combustivel_posto', detalhe: filtro.motivo });
+      const descarteId = await registrarDescarte(env, bytes, {
+        ...baseDescarte,
+        categoria: 'combustivel_posto',
+        motivo: filtro.motivo,
+      });
+      return {
+        resultado: 'ignorada',
+        motivo: 'combustivel_posto',
+        detalhe: filtro.motivo,
+        descarte_id: descarteId,
+      };
     }
   }
 
   // --- duplicidade: por chave quando existe; senão CNPJ + número + série ---
-  const duplicata = await buscarDuplicata(c.env.DB, {
+  const duplicata = await buscarDuplicata(env.DB, {
     chaveAcesso,
     cnpj: emitenteCnpj,
     numero,
     serie,
   });
   if (duplicata) {
-    return c.json({ ok: true, resultado: 'duplicada', nota_id: duplicata.id, status: duplicata.status });
+    return { resultado: 'duplicada', nota_id: duplicata.id, status: duplicata.status };
   }
 
   // --- política do fornecedor (categoria/estoque/placa dispensada/resumo) ---
   // Lida ANTES do gestor: a avaliação de regra (abaixo) usa a categoria padrão.
-  const politica = await politicaDoFornecedor(c.env.DB, emitenteCnpj);
+  const politica = await politicaDoFornecedor(env.DB, emitenteCnpj);
 
   // --- gestor SUGERIDO: fornecedor (CNPJ) > filial (mesma raiz) > regra > UF ---
-  let gestorId = await sugerirPorFornecedor(c.env.DB, emitenteCnpj);
+  let gestorId = await sugerirPorFornecedor(env.DB, emitenteCnpj);
   if (!gestorId) {
-    const filial = await buscarPossivelFilial(c.env.DB, emitenteCnpj);
+    const filial = await buscarPossivelFilial(env.DB, emitenteCnpj);
     if (filial?.destinatario_id) {
-      const ativo = await c.env.DB.prepare('SELECT id FROM gestores WHERE id = ? AND ativo = 1')
+      const ativo = await env.DB.prepare('SELECT id FROM gestores WHERE id = ? AND ativo = 1')
         .bind(filial.destinatario_id)
         .first();
       if (ativo) gestorId = filial.destinatario_id;
@@ -265,7 +464,7 @@ importarRouter.post('/', async (c) => {
   // com revisão humana).
   if (!gestorId) {
     const dReg = dados as { itens_descricoes?: string[]; info_complementar?: string | null };
-    const regraImportacao = escolherRegra(await carregarRegrasAtivas(c.env.DB), {
+    const regraImportacao = escolherRegra(await carregarRegrasAtivas(env.DB), {
       cnpj14: emitenteCnpj,
       categoria: politica?.categoria_padrao ?? null,
       valor,
@@ -276,18 +475,18 @@ importarRouter.post('/', async (c) => {
       ].join(' '),
     });
     if (regraImportacao?.entao_gestor_id) {
-      const ativo = await c.env.DB.prepare('SELECT id FROM gestores WHERE id = ? AND ativo = 1')
+      const ativo = await env.DB.prepare('SELECT id FROM gestores WHERE id = ? AND ativo = 1')
         .bind(regraImportacao.entao_gestor_id)
         .first();
       if (ativo) gestorId = regraImportacao.entao_gestor_id;
     }
   }
-  if (!gestorId) gestorId = await sugerirGestor(c.env.DB, ufEmitente);
+  if (!gestorId) gestorId = await sugerirGestor(env.DB, ufEmitente);
 
   // Tipo do gestor sugerido (pra regra do "falta a placa")
   let gestorEhManutencao = false;
   if (gestorId) {
-    const g = await c.env.DB.prepare('SELECT tipo FROM gestores WHERE id = ?')
+    const g = await env.DB.prepare('SELECT tipo FROM gestores WHERE id = ?')
       .bind(gestorId)
       .first<{ tipo: string }>();
     gestorEhManutencao = g?.tipo === 'manutencao';
@@ -304,7 +503,7 @@ importarRouter.post('/', async (c) => {
   // --- placa: regex sobre o texto do XML, PREFERINDO a que está na frota
   // cadastrada (fonte da verdade — resolve "pescou a sequência errada"). A IA de
   // reforço roda no background. ---
-  const frota = await carregarFrota(c.env.DB);
+  const frota = await carregarFrota(env.DB);
   const placa = escolherPlacaComFrota([xmlTexto], frota);
   const placaOrigem: 'regex' | null = placa ? 'regex' : null;
   const placaAusente =
@@ -313,22 +512,22 @@ importarRouter.post('/', async (c) => {
   // Empresa (tomadora) dona da nota: vem do header X-Empresa-Cnpj que o
   // baixador manda (ele sabe de qual pasta/CNPJ o XML saiu). Normaliza; se vier
   // torto/ausente, fica NULL (empresa desconhecida) — não bloqueia o cadastro.
-  const empresaCnpj = normalizarCnpjValido(c.req.header('x-empresa-cnpj') || '') ?? null;
+  const empresaCnpj = empresaCnpjNormalizado;
 
   // --- grava arquivo + snapshot no R2 ---
   const id = crypto.randomUUID();
   const agora = new Date().toISOString();
   const arquivoKey = `notas/${id}/documento.xml`;
-  await c.env.STORAGE.put(arquivoKey, bytes, { httpMetadata: { contentType: 'application/xml' } });
+  await env.STORAGE.put(arquivoKey, bytes, { httpMetadata: { contentType: 'application/xml' } });
   const snapshotHash = await sha256Hex(bytes);
   const snapshotKey = `snapshots/${agora.slice(0, 4)}/${id}/original.xml`;
-  if (!(await c.env.STORAGE.head(snapshotKey))) {
-    await c.env.STORAGE.put(snapshotKey, bytes, { httpMetadata: { contentType: 'application/xml' } });
+  if (!(await env.STORAGE.head(snapshotKey))) {
+    await env.STORAGE.put(snapshotKey, bytes, { httpMetadata: { contentType: 'application/xml' } });
   }
 
   // --- insere a nota (status "recebida") ---
   try {
-    await c.env.DB.prepare(
+    await env.DB.prepare(
       `INSERT INTO notas (
          id, tipo, chave_acesso, numero, serie, emitente_nome, emitente_cnpj, uf_emitente,
          valor, valor_bruto, natureza_operacao, data_emissao, arquivo_r2_key, boleto_r2_key,
@@ -374,25 +573,30 @@ importarRouter.post('/', async (c) => {
     if (mensagem.includes('UNIQUE')) {
       // Corrida: outra chamada cadastrou a mesma nota. Limpa os órfãos e responde
       // como duplicada (a garantia final é a constraint do banco).
-      await c.env.STORAGE.delete(arquivoKey);
-      await c.env.STORAGE.delete(snapshotKey);
-      const existente = await buscarDuplicata(c.env.DB, { chaveAcesso, cnpj: emitenteCnpj, numero, serie });
-      return c.json({ ok: true, resultado: 'duplicada', nota_id: existente?.id ?? null });
+      await env.STORAGE.delete(arquivoKey);
+      await env.STORAGE.delete(snapshotKey);
+      const existente = await buscarDuplicata(env.DB, { chaveAcesso, cnpj: emitenteCnpj, numero, serie });
+      return { resultado: 'duplicada', nota_id: existente?.id ?? null };
     }
     throw erro;
   }
 
   // --- auditoria: registra que veio da importação automática ---
-  await c.env.DB.prepare(
+  await env.DB.prepare(
     `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
      VALUES (?, ?, 'upload', ?, ?, ?, ?)`
   )
     .bind(
       crypto.randomUUID(),
       id,
-      JSON.stringify({ nome_arquivo: nomeArquivo, tipo, origem: 'importacao', leitura: origemLeitura }),
-      c.req.header('cf-connecting-ip') ?? null,
-      'importacao-automatica',
+      JSON.stringify({
+        nome_arquivo: nomeArquivo,
+        tipo,
+        origem: ignorarFiltros ? 'recuperacao_lixeira' : 'importacao',
+        leitura: origemLeitura,
+      }),
+      opts.ip,
+      opts.userAgent,
       agora
     )
     .run();
@@ -405,9 +609,9 @@ importarRouter.post('/', async (c) => {
   const itensParaCusto = 'itens' in dados ? dados.itens : [];
   if (tipo === 'nfe' && itensParaCusto.length > 0) {
     try {
-      await c.env.DB.batch(
+      await env.DB.batch(
         itensParaCusto.map((it, idx) =>
-          c.env.DB.prepare(
+          env.DB.prepare(
             `INSERT INTO nota_itens
                (id, nota_id, emitente_cnpj, indice, codigo, ncm, descricao,
                 descricao_base, unidade, quantidade_e4, valor_unitario_e6,
@@ -431,68 +635,160 @@ importarRouter.post('/', async (c) => {
         )
       );
       // Etapa 7: atribui o item canônico aos itens recém-gravados.
-      await atribuirCanonicosDeNotas(c.env.DB, [id]);
+      await atribuirCanonicosDeNotas(env.DB, [id]);
     } catch (erro) {
       console.error('nota_itens (importação): falha ao gravar itens (nota já criada):', erro);
     }
+
+    // Custo 2.0 (Fatia 2): defesa na entrada — se algum item veio acima do preço
+    // padrão do próprio histórico, cai um aviso no sino. Em background, nunca
+    // trava a importação; só APONTA (regra da casa).
+    opts.waitUntil(
+      Promise.all([
+        gerarAvisoPrecoEntrada(env.DB, id).catch(() => false),
+        gerarAvisoAcordadoFurado(env.DB, id).catch(() => false),
+      ])
+    );
   }
+
+  // Custo 2.0 (Fatia 6): primeira nota deste CNPJ → aviso "fornecedor novo".
+  // Vale pra qualquer tipo (não só NF-e com itens). Background, nunca trava.
+  opts.waitUntil(gerarAvisoFornecedorNovo(env.DB, id).catch(() => false));
 
   // "Aprende pelo CNPJ" o destinatário (só na 1ª vez) — não bloqueia. Fornecedor
   // novo cuja sugestão veio só da UF fica com padrão VAZIO (gestorAprendivel
   // null): o cadastro nasce com o nome, e o padrão é decisão do admin.
   try {
-    await memorizarFornecedor(c.env.DB, emitenteCnpj, emitenteNome, gestorAprendivel);
+    await memorizarFornecedor(env.DB, emitenteCnpj, emitenteNome, gestorAprendivel);
   } catch (erro) {
     console.error('Falha ao memorizar fornecedor na importação (ignorada):', erro);
   }
 
   // Resumo de IA + placa em background (não trava a resposta). Não sobrescreve o
   // resumo padrão do fornecedor (UPDATE ... WHERE resumo_ia IS NULL).
-  const enriquecer = enriquecerNotaEmBackground(c.env, id, {
-    tipo,
-    emitenteNome,
-    emitenteCnpj,
-    valor,
-    naturezaOperacao,
-    dataEmissao,
-    gestorEhManutencao,
-    placaJaEncontrada: placa !== null,
-    itensDescricoes: [],
-    infoComplementar: null,
-    textoDocumento: xmlTexto,
-  });
-  try {
-    c.executionCtx.waitUntil(enriquecer);
-  } catch {
-    void enriquecer;
-  }
+  opts.waitUntil(
+    enriquecerNotaEmBackground(env, id, {
+      tipo,
+      emitenteNome,
+      emitenteCnpj,
+      valor,
+      naturezaOperacao,
+      dataEmissao,
+      gestorEhManutencao,
+      placaJaEncontrada: placa !== null,
+      itensDescricoes: [],
+      infoComplementar: null,
+      textoDocumento: xmlTexto,
+    })
+  );
 
   // DANFE (documento auxiliar) a partir do XML de NF-e — em background. Gera o
   // PDF que abre bonitinho no celular. montarDanfeNFe devolve null pra CT-e, então
   // isso só age em NF-e. Não trava a resposta nem quebra o cadastro se falhar.
   if (tipo === 'nfe') {
-    const gerarDanfe = gerarEGuardarDanfe(c.env, id, xmlTexto).catch((erro) => {
-      console.error('Geração do DANFE na importação falhou (não bloqueia):', erro);
-      return null;
-    });
-    try {
-      c.executionCtx.waitUntil(gerarDanfe);
-    } catch {
-      void gerarDanfe;
-    }
+    opts.waitUntil(
+      gerarEGuardarDanfe(env, id, xmlTexto).catch((erro) => {
+        console.error('Geração do DANFE na importação falhou (não bloqueia):', erro);
+        return null;
+      })
+    );
   }
 
-  return c.json({
-    ok: true,
-    resultado: descartar ? 'descartada' : 'criada',
+  return {
+    resultado: 'criada',
     nota_id: id,
-    status: 'recebida',
     descartada: descartar,
     tipo,
     emitente_nome: emitenteNome,
     valor,
     gestor_sugerido: gestorId,
-  }, 201);
+  };
+}
+
+importarRouter.post('/', async (c) => {
+  // Aceita DUAS formas de envio (o script usa a 1ª, mais simples/robusta):
+  //  1) XML cru no corpo (Content-Type application/xml ou octet-stream) — o
+  //     nome do arquivo pode vir no header X-Nome-Arquivo (opcional);
+  //  2) multipart/form-data no campo 'arquivo' (curl, testes manuais).
+  const contentType = (c.req.header('content-type') || '').toLowerCase();
+  let bytes: ArrayBuffer;
+  let nomeArquivo = c.req.header('x-nome-arquivo') || 'importado.xml';
+
+  if (contentType.includes('multipart/form-data')) {
+    let corpo: Record<string, string | File>;
+    try {
+      corpo = await c.req.parseBody();
+    } catch {
+      return c.json({ ok: false, erro: "Envie o XML no campo 'arquivo' (multipart)." }, 400);
+    }
+    const arquivo = corpo['arquivo'];
+    if (!(arquivo instanceof File)) {
+      return c.json({ ok: false, erro: "Envie o XML no campo 'arquivo'." }, 400);
+    }
+    if (arquivo.size > TAMANHO_MAXIMO) {
+      return c.json({ ok: false, erro: 'Arquivo muito grande — o limite é 10 MB.' }, 400);
+    }
+    bytes = await arquivo.arrayBuffer();
+    nomeArquivo = arquivo.name || nomeArquivo;
+  } else {
+    // Corpo cru: os bytes do XML direto.
+    bytes = await c.req.arrayBuffer();
+    if (bytes.byteLength === 0) {
+      return c.json({ ok: false, erro: 'Corpo vazio — envie o XML no corpo da requisição.' }, 400);
+    }
+    if (bytes.byteLength > TAMANHO_MAXIMO) {
+      return c.json({ ok: false, erro: 'Arquivo muito grande — o limite é 10 MB.' }, 400);
+    }
+  }
+
+  const r = await processarXmlImportado(c.env, bytes, {
+    nomeArquivo,
+    empresaCnpjHeader: c.req.header('x-empresa-cnpj') ?? null,
+    ip: c.req.header('cf-connecting-ip') ?? null,
+    userAgent: 'importacao-automatica',
+    waitUntil: (p) => {
+      try {
+        c.executionCtx.waitUntil(p);
+      } catch {
+        void p;
+      }
+    },
+  });
+
+  switch (r.resultado) {
+    case 'erro':
+      return c.json({ ok: false, erro: r.erro, descarte_id: r.descarte_id ?? undefined }, r.http);
+    case 'guardado_lixeira':
+      // O documento NÃO se perdeu: está na lixeira, revisável. Responde como
+      // "descartada" (2xx) pro enviador avançar sem quarentena — a custódia
+      // agora é do servidor.
+      return c.json({ ok: true, resultado: 'descartada', motivo: r.motivo, descarte_id: r.descarte_id });
+    case 'ignorada':
+      return c.json({
+        ok: true,
+        resultado: 'ignorada',
+        motivo: r.motivo,
+        detalhe: r.detalhe,
+        descarte_id: r.descarte_id ?? undefined,
+      });
+    case 'duplicada':
+      return c.json({ ok: true, resultado: 'duplicada', nota_id: r.nota_id, status: r.status });
+    case 'criada':
+      return c.json(
+        {
+          ok: true,
+          resultado: r.descartada ? 'descartada' : 'criada',
+          nota_id: r.nota_id,
+          status: 'recebida',
+          descartada: r.descartada,
+          tipo: r.tipo,
+          emitente_nome: r.emitente_nome,
+          valor: r.valor,
+          gestor_sugerido: r.gestor_sugerido,
+        },
+        201
+      );
+  }
 });
 
 // POST /api/importar/danfse — recebe o DANFSe OFICIAL (PDF) que o baixador

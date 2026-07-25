@@ -336,6 +336,10 @@ export interface LinhaProduto extends OportunidadeEconomia {
   artefatos_ignorados: number
   /** Diferença grande demais pra ser a mesma peça: confira antes de acreditar. */
   suspeita_item_diferente: boolean
+  /** Grau de confiança "é o mesmo item?" pela diferença de preço:
+   *  ok = normal · conferir = 45–100% (conta, mas confirme) ·
+   *  suspeita = 100–400% (fora da conta) · erro_quantidade = ≥400% (fora). */
+  alerta_identidade: 'ok' | 'conferir' | 'suspeita' | 'erro_quantidade'
   /** A economia anual foi projetada em cima de repetição real? */
   projecao_confiavel: boolean
 }
@@ -458,6 +462,8 @@ export interface CustoVeiculo {
   tipo: string | null
   marca_modelo: string | null
   ano_modelo: number | null
+  /** Outlier de gasto de verdade (Tukey), calculado no servidor. */
+  alto: boolean
 }
 
 export interface CustoVeiculos {
@@ -471,8 +477,10 @@ export interface CustoVeiculos {
   nao_cadastrados: number
   /** Total de veículos no cadastro. */
   frota_total: number
-  /** Mediana dos gastos (pra marcar "alto"). */
+  /** Mediana dos gastos (referência). */
   mediana: number
+  /** Aquisição de veículo (capex) à parte — fora do custo por veículo. */
+  capex: { total: number; notas: number }
 }
 
 /** Custo por veículo (placa) no período, em cima do cadastro da frota. */
@@ -486,6 +494,7 @@ export async function custoVeiculos(dias: PeriodoVeiculo): Promise<CustoVeiculos
     nao_cadastrados: d.nao_cadastrados,
     frota_total: d.frota_total,
     mediana: d.mediana,
+    capex: d.capex ?? { total: 0, notas: 0 },
   }
 }
 
@@ -560,6 +569,266 @@ export async function movimentoCusto(
     `/api/custo/movimento?lente=${lente}${qs ? `&${qs}` : ''}`,
   )
   return { linhas: d.linhas, paginacao: d.paginacao, contadores: d.contadores }
+}
+
+// ---- Fatia 1: PPV (variação de preço de compra) + Maverick (fora do padrão) ----
+
+export interface PontoPpv {
+  /** AAAA-MM. */
+  mes: string
+  /** Variação líquida (acima − abaixo) no mês, centavos. */
+  ppv: number
+  /** Pago acima do padrão no mês, centavos. */
+  acima: number
+  /** Pago abaixo do padrão no mês, centavos. */
+  abaixo: number
+}
+
+export interface OfensorPpv {
+  chave: string
+  ncm: string
+  descricao: string
+  unidade: string | null
+  cnpj: string | null
+  fornecedor: string | null
+  /** Preço-padrão do item (mediana do histórico), centavos/unidade. */
+  preco_padrao: number
+  /** Preço médio pago por este fornecedor, centavos/unidade. */
+  preco_pago: number
+  excesso_pct: number
+  unidades: number
+  compras: number
+  /** PPV deste fornecedor neste item, centavos. */
+  ppv: number
+}
+
+export interface PpvCusto {
+  /** Σ pago acima do padrão no período (a manchete), centavos. */
+  total_acima: number
+  total_abaixo: number
+  total_liquido: number
+  serie: PontoPpv[]
+  ofensores: OfensorPpv[]
+  paginacao: Paginacao
+  produtos_analisados: number
+  produtos_sem_base: number
+}
+
+/** PPV: quanto se pagou acima do preço-padrão de cada item, em reais. */
+export async function ppvCusto(c?: ControlesLente): Promise<PpvCusto> {
+  const qs = qsLente(c)
+  const d = await requisitar<{ ok: true } & PpvCusto>(`/api/custo/ppv${qs ? `?${qs}` : ''}`)
+  return {
+    total_acima: d.total_acima,
+    total_abaixo: d.total_abaixo,
+    total_liquido: d.total_liquido,
+    serie: d.serie,
+    ofensores: d.ofensores,
+    paginacao: d.paginacao,
+    produtos_analisados: d.produtos_analisados,
+    produtos_sem_base: d.produtos_sem_base,
+  }
+}
+
+export interface PontoMaverick {
+  /** AAAA-MM. */
+  mes: string
+  vazado: number
+}
+
+export interface OfensorMaverick {
+  chave: string
+  ncm: string
+  descricao: string
+  unidade: string | null
+  cnpj: string | null
+  fornecedor: string | null
+  seu_preco: number
+  mais_barato_fornecedor: string
+  mais_barato_preco: number
+  excesso_pct: number
+  unidades: number
+  compras: number
+  /** Vazado (centavos) = (seu_preco − mais_barato) × unidades. */
+  vazado: number
+}
+
+export interface MaverickCusto {
+  /** Σ do vazado no período, centavos. */
+  total_vazado: number
+  serie: PontoMaverick[]
+  ofensores: OfensorMaverick[]
+  paginacao: Paginacao
+  produtos_analisados: number
+}
+
+/** Maverick: comprou do caro tendo o barato — o R$ deixado na mesa. */
+export async function maverickCusto(c?: ControlesLente): Promise<MaverickCusto> {
+  const qs = qsLente(c)
+  const d = await requisitar<{ ok: true } & MaverickCusto>(`/api/custo/maverick${qs ? `?${qs}` : ''}`)
+  return {
+    total_vazado: d.total_vazado,
+    serie: d.serie,
+    ofensores: d.ofensores,
+    paginacao: d.paginacao,
+    produtos_analisados: d.produtos_analisados,
+  }
+}
+
+// ---- Fatia 4: curva ABC + índice de preço da cesta (CPI) ----
+
+export type EixoAbc = 'produto' | 'fornecedor'
+export type ClasseAbc = 'A' | 'B' | 'C'
+
+export interface ItemAbc {
+  chave: string
+  rotulo: string
+  gasto: number
+  participacao_pct: number
+  acumulado_pct: number
+  classe: ClasseAbc
+}
+
+export interface AbcCusto {
+  eixo: EixoAbc
+  itens: ItemAbc[]
+  total: number
+  contagem: { A: number; B: number; C: number }
+  gasto: { A: number; B: number; C: number }
+}
+
+/** Curva ABC (80/20): onde o gasto se concentra, por produto ou fornecedor. */
+export async function abcCusto(eixo: EixoAbc, f?: FiltrosCusto): Promise<AbcCusto> {
+  const base = qsFiltros(f)
+  const qs = [`eixo=${eixo}`, base].filter(Boolean).join('&')
+  const d = await requisitar<{ ok: true } & AbcCusto>(`/api/custo/abc?${qs}`)
+  return { eixo: d.eixo, itens: d.itens, total: d.total, contagem: d.contagem, gasto: d.gasto }
+}
+
+export interface PontoCpi {
+  mes: string
+  indice: number | null
+  itens: number
+}
+
+export interface CpiCusto {
+  base_mes: string | null
+  indice_atual: number | null
+  variacao_pct: number | null
+  serie: PontoCpi[]
+  puxadores: { descricao: string; variacao_pct: number; peso_pct: number }[]
+}
+
+/** CPI: inflação real da sua cesta (cesta fixa de Laspeyres). */
+export async function cpiCusto(meses = 12, f?: FiltrosCusto): Promise<CpiCusto> {
+  const base = qsFiltros(f)
+  const qs = [`meses=${meses}`, base].filter(Boolean).join('&')
+  const d = await requisitar<{ ok: true } & CpiCusto>(`/api/custo/cpi?${qs}`)
+  return {
+    base_mes: d.base_mes,
+    indice_atual: d.indice_atual,
+    variacao_pct: d.variacao_pct,
+    serie: d.serie,
+    puxadores: d.puxadores,
+  }
+}
+
+// ---- Fatia 4 (resto): cubo de gastos + consolidação de fornecedores ----
+
+export type EixoCubo = 'fornecedor' | 'categoria' | 'modelo'
+
+export interface CuboCusto {
+  linha_eixo: EixoCubo
+  coluna_eixo: EixoCubo
+  colunas: string[]
+  linhas: { rotulo: string; total: number; celulas: { coluna: string; gasto: number }[] }[]
+  total: number
+}
+
+/** Cubo: cruza dois eixos (fornecedor × categoria × veículo). */
+export async function cuboCusto(linha: EixoCubo, coluna: EixoCubo, f?: FiltrosCusto): Promise<CuboCusto> {
+  const base = qsFiltros(f)
+  const qs = [`linha=${linha}`, `coluna=${coluna}`, base].filter(Boolean).join('&')
+  const d = await requisitar<{ ok: true } & CuboCusto>(`/api/custo/cubo?${qs}`)
+  return { linha_eixo: d.linha_eixo, coluna_eixo: d.coluna_eixo, colunas: d.colunas, linhas: d.linhas, total: d.total }
+}
+
+export interface ConsolidacaoCategoria {
+  categoria: string
+  gasto_total: number
+  fornecedores: number
+  concentracao_pct: number
+  lider: string | null
+  economia_anual: number
+}
+
+export interface ConsolidacaoCusto {
+  categorias: ConsolidacaoCategoria[]
+  economia_total: number
+}
+
+/** Consolidação: onde a compra está pulverizada e quanto dá pra economizar. */
+export async function consolidacaoCusto(f?: FiltrosCusto): Promise<ConsolidacaoCusto> {
+  const qs = qsFiltros(f)
+  const d = await requisitar<{ ok: true } & ConsolidacaoCusto>(`/api/custo/consolidacao${qs ? `?${qs}` : ''}`)
+  return { categorias: d.categorias, economia_total: d.economia_total }
+}
+
+// ---- Fatia 5: ROI (marcar "agi" + funil do mês) ----
+
+export interface RoiCusto {
+  serie: { mes: string; acoes: number; economia: number }[]
+  total_acoes: number
+  total_economia: number
+}
+
+export async function roiCusto(meses = 12): Promise<RoiCusto> {
+  const d = await requisitar<{ ok: true } & RoiCusto>(`/api/custo/roi?meses=${meses}`)
+  return { serie: d.serie, total_acoes: d.total_acoes, total_economia: d.total_economia }
+}
+
+// ---- Fatia 6: Benford (forense) ----
+
+export type NivelBenford = 'conforme' | 'aceitavel' | 'marginal' | 'fora'
+
+export interface ResultadoBenford {
+  total: number
+  distribuicao: { digito: number; esperado_pct: number; observado_pct: number; contagem: number }[]
+  mad: number
+  nivel: NivelBenford
+  suspeito: boolean
+}
+
+export interface FornecedorBenford extends ResultadoBenford {
+  raiz: string
+  fornecedor: string
+}
+
+export interface BenfordCusto {
+  min_amostra: number
+  geral: ResultadoBenford | null
+  fornecedores: FornecedorBenford[]
+  suspeitos: number
+}
+
+/** Lei de Benford: valores das notas que fogem da curva (indício, não prova). */
+export async function benfordCusto(): Promise<BenfordCusto> {
+  const d = await requisitar<{ ok: true } & BenfordCusto>('/api/custo/benford')
+  return { min_amostra: d.min_amostra, geral: d.geral, fornecedores: d.fornecedores, suspeitos: d.suspeitos }
+}
+
+export async function acionarAchado(dados: {
+  chave?: string | null
+  descricao: string
+  fornecedor?: string | null
+  origem?: string
+  economia_estimada?: number
+}): Promise<void> {
+  await requisitar('/api/custo/acionar', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(dados),
+  })
 }
 
 export async function serieCusto(meses = 12, fornecedor?: string): Promise<SerieCusto> {
@@ -951,6 +1220,59 @@ export async function excluirCategoriaPeca(id: string): Promise<void> {
   await requisitar(`/api/custo/categorias-peca/${id}`, { method: 'DELETE' })
 }
 
+// ---------- Preços acordados (Custo 2.0, Fatia 3) ----------
+
+export interface PrecoAcordado {
+  id: string
+  cnpj_raiz: string
+  descricao: string
+  nome_norm: string
+  ncm: string | null
+  numero_peca: string | null
+  preco_centavos: number
+  unidade: string | null
+  vigente_de: string | null
+  observacao: string | null
+}
+
+export type DadosPrecoAcordado = {
+  cnpj?: string
+  descricao: string
+  preco_centavos: number
+  unidade: string | null
+  ncm: string | null
+  vigente_de: string | null
+  observacao: string | null
+}
+
+/** Preços combinados de um fornecedor (por CNPJ; casa a raiz matriz/filial). */
+export async function listarPrecosAcordados(cnpj: string): Promise<PrecoAcordado[]> {
+  const d = await requisitar<{ ok: true; acordos: PrecoAcordado[] }>(
+    `/api/custo/precos-acordados?cnpj=${encodeURIComponent(cnpj)}`
+  )
+  return d.acordos
+}
+
+export async function criarPrecoAcordado(dados: DadosPrecoAcordado): Promise<{ id: string }> {
+  return requisitar('/api/custo/precos-acordados', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(dados),
+  })
+}
+
+export async function editarPrecoAcordado(id: string, dados: DadosPrecoAcordado): Promise<void> {
+  await requisitar(`/api/custo/precos-acordados/${id}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(dados),
+  })
+}
+
+export async function excluirPrecoAcordado(id: string): Promise<void> {
+  await requisitar(`/api/custo/precos-acordados/${id}`, { method: 'DELETE' })
+}
+
 export interface ItemComCategoria {
   id: string
   nome: string
@@ -1198,6 +1520,8 @@ export interface GastoPorCategoria {
   variacao_pct: number | null
   /** Gasto com serviço (NFS-e) e NF-e sem itemização — fora da conta por peça. */
   servico: { total: number; notas: number }
+  /** Aquisição de veículo (capex) — à parte, não é custo de operação. */
+  capex: { total: number; itens: number; notas: number }
 }
 
 export async function gastoPorCategoria(dias: PeriodoVeiculo): Promise<GastoPorCategoria> {
@@ -2879,6 +3203,9 @@ export type TipoAviso =
   | 'lote_concluido'
   | 'estoque_acao'
   | 'troca_precipitada'
+  | 'preco_acima_padrao'
+  | 'preco_acordado_furado'
+  | 'fornecedor_novo'
 export type SeveridadeAviso = 'info' | 'atencao'
 export type StatusAviso = 'aberto' | 'resolvido' | 'ignorado'
 
@@ -2937,6 +3264,77 @@ export async function listarAvisos(
 export async function contadorAvisos(): Promise<number> {
   const dados = await requisitar<{ ok: true; nao_lidos: number }>('/api/avisos/contador')
   return dados.nao_lidos
+}
+
+// ---- Lixeira da importação (24/07/2026) ----
+// Tudo que a porta automática (/api/importar) filtra deixa rastro; as
+// categorias revisáveis aparecem na tela Lixeira e podem ser recuperadas.
+
+export type CategoriaDescarte =
+  | 'nao_reconhecido'
+  | 'evento'
+  | 'propria_empresa'
+  | 'nota_de_entrada'
+  | 'nao_destinatario'
+  | 'combustivel_posto'
+
+export interface DescarteImportacao {
+  id: string
+  categoria: CategoriaDescarte
+  motivo: string | null
+  revisavel: number
+  tipo: string | null
+  chave_acesso: string | null
+  numero: string | null
+  serie: string | null
+  emitente_nome: string | null
+  emitente_cnpj: string | null
+  destinatario_cnpj: string | null
+  valor: number | null
+  data_emissao: string | null
+  empresa_cnpj: string | null
+  nome_arquivo: string | null
+  status: 'descartado' | 'recuperado'
+  nota_id: string | null
+  visto_vezes: number
+  criado_em: string
+  atualizado_em: string
+}
+
+export type FiltroDescartes = 'revisaveis' | 'todos' | 'recuperados'
+
+export async function listarDescartes(
+  filtro: FiltroDescartes,
+  paginacao: { pagina: number; por_pagina?: number },
+): Promise<{ descartes: DescarteImportacao[]; revisaveis: number; paginacao: Paginacao }> {
+  const query = new URLSearchParams({ filtro, pagina: String(paginacao.pagina) })
+  if (paginacao.por_pagina) query.set('por_pagina', String(paginacao.por_pagina))
+  const dados = await requisitar<{
+    ok: true
+    descartes: DescarteImportacao[]
+    contadores: { revisaveis: number }
+    paginacao: Paginacao
+  }>(`/api/descartes?${query.toString()}`)
+  return {
+    descartes: dados.descartes,
+    revisaveis: dados.contadores.revisaveis,
+    paginacao: dados.paginacao,
+  }
+}
+
+/** Recupera um descarte: o XML re-entra ignorando os filtros e vira nota. */
+export async function recuperarDescarte(
+  id: string,
+): Promise<{ nota_id: string; ja_existia: boolean }> {
+  return requisitar<{ ok: true; nota_id: string; ja_existia: boolean }>(
+    `/api/descartes/${id}/recuperar`,
+    { method: 'POST' },
+  )
+}
+
+/** Caminho do XML original (baixar via fetch autenticado + blob). */
+export function caminhoXmlDescarte(id: string): string {
+  return `/api/descartes/${id}/xml`
 }
 
 export async function marcarAvisosLidos(): Promise<void> {

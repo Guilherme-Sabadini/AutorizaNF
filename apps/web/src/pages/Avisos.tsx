@@ -40,6 +40,9 @@ const TIPO_INFO: Record<TipoAviso, { label: string; Icone: typeof FileText }> = 
   lote_concluido: { label: 'Lote conferido', Icone: ClipboardText },
   estoque_acao: { label: 'Ação do estoque', Icone: Package },
   troca_precipitada: { label: 'Troca antes da hora', Icone: Timer },
+  preco_acima_padrao: { label: 'Preço acima do padrão', Icone: Eye },
+  preco_acordado_furado: { label: 'Acima do combinado', Icone: Eye },
+  fornecedor_novo: { label: 'Fornecedor novo', Icone: Buildings },
 }
 
 // Comparação lado a lado, destacando em âmbar as linhas em que A ≠ B

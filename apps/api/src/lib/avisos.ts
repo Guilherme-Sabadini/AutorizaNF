@@ -6,7 +6,7 @@
 import { avisoTipoAtivo } from './configuracoes.ts';
 import { proximoVencimento, somarDias } from './recorrencia.ts';
 import { trocasPrecipitadas } from './custo.ts';
-import { carregarComprasDePeca } from './custo-consulta.ts';
+import { carregarComprasDePeca, avaliarCustoDaNota, avaliarAcordadosDaNota } from './custo-consulta.ts';
 
 export type TipoAviso =
   | 'duplicata'
@@ -18,7 +18,10 @@ export type TipoAviso =
   | 'conta_recorrente'
   | 'lote_concluido'
   | 'estoque_acao'
-  | 'troca_precipitada';
+  | 'troca_precipitada'
+  | 'preco_acima_padrao'
+  | 'preco_acordado_furado'
+  | 'fornecedor_novo';
 export type SeveridadeAviso = 'info' | 'atencao';
 
 /** Uma linha da comparação lado a lado da tela de avisos */
@@ -187,6 +190,146 @@ export async function gerarAvisosTrocaPrecipitada(db: D1Database, agora: Date): 
   } catch (erro) {
     console.error('Falha ao gerar avisos de troca precipitada (ignorada):', erro);
     return 0;
+  }
+}
+
+// ---- Preço acima do padrão na ENTRADA (Custo 2.0, Fatia 2) ----
+
+/** R$ mínimo de excesso NESTA nota pra virar aviso — evita barulho de centavos. */
+export const EXCESSO_MINIMO_AVISO_CENTAVOS = 5000; // R$ 50,00
+
+/**
+ * Roda a tríade de custo na nota recém-cadastrada (só NF-e com itemização) e,
+ * se algum item passou do preço-padrão do próprio histórico (mediana do MESMO
+ * código, 3+ compras, acima do limiar) com excesso relevante nesta nota, cria
+ * UM aviso "preço acima do padrão" no sino — com a frase de contestação pronta.
+ *
+ * SÓ APONTA (regra da casa): não bloqueia nada, roda em background, nunca lança.
+ * Dedupe por nota (`preco_acima_padrao:<nota_id>`): um aviso por nota, não um por
+ * item. `avaliarCustoDaNota` é o MESMO motor do painel `GET /:id/custo`.
+ */
+export async function gerarAvisoPrecoEntrada(db: D1Database, notaId: string): Promise<boolean> {
+  try {
+    const { fornecedor, achados } = await avaliarCustoDaNota(db, notaId);
+    // Só os achados que pesam de verdade nesta nota (acima do piso de R$).
+    const relevantes = achados.filter((a) => a.excesso_nesta_nota >= EXCESSO_MINIMO_AVISO_CENTAVOS);
+    if (relevantes.length === 0) return false;
+
+    const pior = relevantes[0]; // já vem ordenado por custo futuro
+    const totalNota = relevantes.reduce((s, a) => s + a.excesso_nesta_nota, 0);
+    const totalFuturo = relevantes.reduce((s, a) => s + a.custo_futuro_12m, 0);
+    const reais = (centavos: number) =>
+      (centavos / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+
+    const nomeForn = fornecedor ?? 'o fornecedor';
+    const titulo =
+      relevantes.length === 1
+        ? `Preço acima do padrão: ${pior.descricao} +${pior.excesso_pct}%`
+        : `${relevantes.length} itens acima do padrão em ${nomeForn}`;
+    const descricao =
+      `"${pior.descricao}" veio ${pior.excesso_pct}% acima do que temos pago (${reais(pior.preco_atual)} vs ${reais(pior.preco_justo)}).` +
+      ` Esta nota paga ${reais(totalNota)} a mais` +
+      (totalFuturo > 0 ? ` e, no seu volume, isso vira ${reais(totalFuturo)} em 12 meses.` : '.') +
+      ` Contestação sugerida: ${pior.contestacao}`;
+
+    await criarAviso(db, {
+      tipo: 'preco_acima_padrao',
+      severidade: 'atencao',
+      titulo,
+      descricao,
+      chave: `preco_acima_padrao:${notaId}`,
+      payload: { nota_id: notaId },
+    });
+    return true;
+  } catch (erro) {
+    console.error('Falha ao gerar aviso de preço na entrada (ignorada):', erro);
+    return false;
+  }
+}
+
+// ---- Preço ACORDADO furado na ENTRADA (Custo 2.0, Fatia 3) ----
+
+/**
+ * Compara os itens da nota recém-cadastrada com os preços COMBINADOS do
+ * fornecedor (tabela precos_acordados) e, se algum veio acima do combinado
+ * (além da tolerância de arredondamento), cria UM aviso 'preco_acordado_furado'
+ * no sino — com a frase de contestação pronta ("combinamos R$X, veio R$Y").
+ *
+ * SÓ APONTA, background, nunca lança. Dedupe por nota. Diferente do
+ * 'preco_acima_padrao' (que aprende sozinho pela mediana), aqui o padrão é o que
+ * VOCÊ combinou — então qualquer excesso conta, não precisa de 3+ compras.
+ */
+export async function gerarAvisoAcordadoFurado(db: D1Database, notaId: string): Promise<boolean> {
+  try {
+    const { fornecedor, furos } = await avaliarAcordadosDaNota(db, notaId);
+    if (furos.length === 0) return false;
+
+    const pior = furos[0];
+    const totalNota = furos.reduce((s, f) => s + f.excesso_nesta_nota, 0);
+    const reais = (centavos: number) =>
+      (centavos / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+
+    const nomeForn = fornecedor ?? 'o fornecedor';
+    const titulo =
+      furos.length === 1
+        ? `Acima do combinado: ${pior.descricao} +${pior.excesso_pct}%`
+        : `${furos.length} itens acima do combinado em ${nomeForn}`;
+    const descricao =
+      `Combinamos ${reais(pior.preco_acordado)} para "${pior.descricao}", mas veio ${reais(pior.preco_pago)} (${pior.excesso_pct}% acima).` +
+      (totalNota > 0 ? ` Esta nota paga ${reais(totalNota)} a mais que o combinado.` : '') +
+      ` Contestação sugerida: ${pior.contestacao}`;
+
+    await criarAviso(db, {
+      tipo: 'preco_acordado_furado',
+      severidade: 'atencao',
+      titulo,
+      descricao,
+      chave: `preco_acordado_furado:${notaId}`,
+      payload: { nota_id: notaId },
+    });
+    return true;
+  } catch (erro) {
+    console.error('Falha ao gerar aviso de preço acordado (ignorada):', erro);
+    return false;
+  }
+}
+
+// ---- Fornecedor NOVO na entrada (Custo 2.0, Fatia 6) ----
+
+/**
+ * Avisa no sino quando chega a PRIMEIRA nota de um CNPJ — "primeira vez que
+ * compramos deste fornecedor". Ajuda a conferir cadastro/dado de pagamento antes
+ * de pagar. Fornecedor novo = COUNT de notas (não descartadas) desse CNPJ == 1
+ * (a que acabou de entrar). Dedupe por CNPJ. Background, nunca lança.
+ */
+export async function gerarAvisoFornecedorNovo(db: D1Database, notaId: string): Promise<boolean> {
+  try {
+    const nota = await db
+      .prepare('SELECT emitente_cnpj, emitente_nome FROM notas WHERE id = ?')
+      .bind(notaId)
+      .first<{ emitente_cnpj: string | null; emitente_nome: string | null }>();
+    if (!nota?.emitente_cnpj) return false;
+
+    const cont = await db
+      .prepare(`SELECT COUNT(*) AS n FROM notas WHERE emitente_cnpj = ? AND descartada = 0`)
+      .bind(nota.emitente_cnpj)
+      .first<{ n: number }>();
+    if ((cont?.n ?? 0) !== 1) return false; // já compramos dele antes
+
+    await criarAviso(db, {
+      tipo: 'fornecedor_novo',
+      severidade: 'info',
+      titulo: `Fornecedor novo: ${nota.emitente_nome ?? 'sem nome'}`,
+      descricao:
+        `Primeira nota deste CNPJ (${nota.emitente_cnpj}). Vale conferir o cadastro e os dados de` +
+        ` pagamento antes de aprovar/pagar.`,
+      chave: `fornecedor_novo:${nota.emitente_cnpj}`,
+      payload: { nota_id: notaId },
+    });
+    return true;
+  } catch (erro) {
+    console.error('Falha ao gerar aviso de fornecedor novo (ignorada):', erro);
+    return false;
   }
 }
 

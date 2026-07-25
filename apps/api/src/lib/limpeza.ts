@@ -77,3 +77,42 @@ export async function limparRegistrosAntigos(db: D1Database): Promise<void> {
       `${cache.meta.changes} análise(s) em cache.`
   );
 }
+
+/**
+ * Limpeza da lixeira da importação (migration 0052): descartes NÃO-revisáveis
+ * (carga de terceiros, eventos, notas próprias) com mais de 90 dias saem do
+ * banco e do R2 — 90 dias é a mesma janela em que a Receita ainda permite
+ * re-baixar o documento, então nada vira irrecuperável antes da hora. Os
+ * REVISÁVEIS (posto, não reconhecido) e os RECUPERADOS ficam pra sempre (são
+ * poucos e são exatamente o histórico que interessa). Blocos de 200 por rodada
+ * (o cron é diário; fila grande esvazia em poucos dias).
+ */
+export async function limparDescartesAntigos(db: D1Database, storage: R2Bucket): Promise<void> {
+  const corte90d = new Date(Date.now() - 90 * DIA_MS).toISOString();
+
+  const antigos = await db
+    .prepare(
+      `SELECT id, xml_r2_key FROM descartes_importacao
+        WHERE revisavel = 0 AND status = 'descartado' AND criado_em < ?
+        LIMIT 200`
+    )
+    .bind(corte90d)
+    .all<{ id: string; xml_r2_key: string }>();
+
+  const linhas = antigos.results ?? [];
+  if (linhas.length === 0) return;
+
+  // R2 primeiro (aceita lista de chaves), depois as linhas em blocos de 50
+  // (limite de parâmetros do D1).
+  await storage.delete(linhas.map((l) => l.xml_r2_key));
+  for (let i = 0; i < linhas.length; i += 50) {
+    const bloco = linhas.slice(i, i + 50);
+    await db
+      .prepare(
+        `DELETE FROM descartes_importacao WHERE id IN (${bloco.map(() => '?').join(',')})`
+      )
+      .bind(...bloco.map((l) => l.id))
+      .run();
+  }
+  console.log(`Limpeza da lixeira da importação: ${linhas.length} descarte(s) antigos removidos.`);
+}

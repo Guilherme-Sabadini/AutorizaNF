@@ -28,6 +28,7 @@ const VeiculoDetalhe = lazy(() => import('./pages/VeiculoDetalhe'))
 const ItensCanonicos = lazy(() => import('./pages/ItensCanonicos'))
 const Configuracoes = lazy(() => import('./pages/Configuracoes'))
 const Avisos = lazy(() => import('./pages/Avisos'))
+const Lixeira = lazy(() => import('./pages/Lixeira'))
 const LoteDetalhe = lazy(() => import('./pages/LoteDetalhe'))
 const Regras = lazy(() => import('./pages/Regras'))
 const AreaEstoque = lazy(() => import('./pages/AreaEstoque'))
@@ -76,6 +77,7 @@ export default function App() {
               <Route path="/itens-canonicos" element={<ItensCanonicos />} />
               <Route path="/notas/:id" element={<DetalheNota />} />
               <Route path="/avisos" element={<Avisos />} />
+              <Route path="/lixeira" element={<Lixeira />} />
               <Route path="/lotes/:id" element={<LoteDetalhe />} />
               {/* Operacional: operador+ (visualizador não cria/importa) */}
               <Route element={<GuardaPapel permitir={podeEscreverOperacional} />}>

@@ -25,6 +25,7 @@ const suites = [
   'testa-filtro-nfe',
   'testa-olho',
   'testa-custo',
+  'testa-benford',
   'testa-canonico',
 ];
 

@@ -38,6 +38,9 @@ export const CONFIG_PADRAO: Configuracoes = {
     lote_concluido: true,
     estoque_acao: true,
     troca_precipitada: true,
+    preco_acima_padrao: true,
+    preco_acordado_furado: true,
+    fornecedor_novo: true,
   },
 };
 
@@ -52,6 +55,10 @@ export const TIPOS_AVISO = [
   'conta_recorrente',
   'lote_concluido',
   'estoque_acao',
+  'troca_precipitada',
+  'preco_acima_padrao',
+  'preco_acordado_furado',
+  'fornecedor_novo',
 ] as const;
 
 /** Prefixo canônico: 1–8 caracteres A–Z/0–9, maiúsculo. null se inválido. */

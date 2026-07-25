@@ -66,6 +66,9 @@ const AVISOS_INFO: { tipo: TipoAviso; label: string; ajuda: string }[] = [
   { tipo: 'lote_concluido', label: 'Lote conferido pelo gestor', ajuda: 'Um gestor concluiu a autorização de um lote enviado por link' },
   { tipo: 'estoque_acao', label: 'Ação do estoque', ajuda: 'O pessoal do estoque autorizou, recusou ou conferiu uma nota com código' },
   { tipo: 'troca_precipitada', label: 'Troca antes da hora', ajuda: 'A mesma peça essencial foi comprada de novo pro mesmo caminhão antes do intervalo esperado' },
+  { tipo: 'preco_acima_padrao', label: 'Preço acima do padrão', ajuda: 'Uma NF-e trouxe um item mais caro que o normal do próprio histórico daquele fornecedor' },
+  { tipo: 'preco_acordado_furado', label: 'Acima do combinado', ajuda: 'Chegou uma nota com item acima do preço que você combinou com o fornecedor' },
+  { tipo: 'fornecedor_novo', label: 'Fornecedor novo', ajuda: 'Primeira nota de um CNPJ — confira cadastro e dados de pagamento antes de pagar' },
 ]
 
 interface Rascunho {
@@ -145,6 +148,9 @@ function AjustesGerais() {
     lote_concluido: true,
     estoque_acao: true,
     troca_precipitada: true,
+    preco_acima_padrao: true,
+    preco_acordado_furado: true,
+    fornecedor_novo: true,
   })
 
   useEffect(() => {

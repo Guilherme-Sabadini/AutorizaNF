@@ -5,7 +5,14 @@ import { Hono } from 'hono';
 import { parseDocumentoFiscal, UFS_VALIDAS, type DadosDocumentoFiscal, type ItemNota } from '../lib/parser-fiscal';
 import { analisarPdfFiscal, extrairTextoPdf, type DadosDocumentoAmplo } from '../lib/parser-pdf';
 import { normalizarCnpj, normalizarCnpjValido } from '../lib/cnpj';
-import { acharNomeParecido, criarAviso, type ComparacaoCampo } from '../lib/avisos';
+import {
+  acharNomeParecido,
+  criarAviso,
+  gerarAvisoPrecoEntrada,
+  gerarAvisoAcordadoFurado,
+  gerarAvisoFornecedorNovo,
+  type ComparacaoCampo,
+} from '../lib/avisos';
 import { anexarPaginaCodigos } from '../lib/estoque-pdf';
 import { proximoVencimento } from '../lib/recorrencia';
 import { extrairPlacaDeTextos, escolherPlacaComFrota, normalizarPlaca, normalizarPlacas } from '../lib/placa';
@@ -19,20 +26,23 @@ import { PDFDocument } from 'pdf-lib';
 import { extrairNfseTextoComIa, arrayBufferParaBase64 } from '../lib/ia-extracao';
 import { buscarRecusaSemelhante } from '../lib/alertas';
 import {
-  avaliarItemNaEntrada,
-  precoUnitarioCentavos,
   compararProdutosEntreFornecedores,
   mudancasDePreco,
   custoPorVeiculo,
   medianaCentavos,
+  ehAquisicaoVeiculo,
   limparNomeProduto,
   unidadeCanonica,
-  type AchadoCusto,
   type ItemHistorico,
   type NotaVeiculo,
   type ItemVeiculo,
 } from '../lib/custo';
-import { SQL_ITENS_HISTORICO, dataDaCompra, derivarItens } from '../lib/custo-consulta';
+import {
+  SQL_ITENS_HISTORICO,
+  dataDaCompra,
+  derivarItens,
+  avaliarCustoDaNota,
+} from '../lib/custo-consulta';
 import { calcularSla, type EntradaDecidida, type EntradaPendente } from '../lib/sla';
 import {
   gerarToken,
@@ -1906,6 +1916,18 @@ notasRouter.post('/', async (c) => {
     } catch (erro) {
       console.error('nota_itens: falha ao gravar itens (nota já criada):', erro);
     }
+
+    // Custo 2.0 (Fatia 2): defesa na entrada — aviso no sino quando um item veio
+    // acima do preço padrão do próprio histórico. Background, nunca trava; só APONTA.
+    const avisoPreco = Promise.all([
+      gerarAvisoPrecoEntrada(c.env.DB, id).catch(() => false),
+      gerarAvisoAcordadoFurado(c.env.DB, id).catch(() => false),
+    ]);
+    try {
+      c.executionCtx.waitUntil(avisoPreco);
+    } catch {
+      void avisoPreco;
+    }
   }
 
   // --- regra aplicada (Fase 4): auditoria + AUTO-aprovação com os freios ---
@@ -2048,6 +2070,14 @@ notasRouter.post('/', async (c) => {
     c.executionCtx.waitUntil(avisosCadastro);
   } catch {
     void avisosCadastro;
+  }
+
+  // Custo 2.0 (Fatia 6): primeira nota deste CNPJ → aviso "fornecedor novo".
+  const avisoNovoForn = gerarAvisoFornecedorNovo(c.env.DB, id).catch(() => false);
+  try {
+    c.executionCtx.waitUntil(avisoNovoForn);
+  } catch {
+    void avisoNovoForn;
   }
 
   // Resumo de IA + placa (Etapa A): em background, DEPOIS da resposta — a
@@ -2277,7 +2307,9 @@ notasRouter.get('/lote-pdf', async (c) => {
   const { condicoes, parametros } = montarFiltrosNotas(c.req);
   condicoes.push('n.danfe_r2_key IS NOT NULL');
   const where = `WHERE ${condicoes.join(' AND ')}`;
-  const MAX = 80; // teto de segurança (memória do Worker); ajustável se precisar
+  // Teto de segurança (memória do Worker). Era 80; subiu pra 200 em 24/07/2026
+  // (pedido do Guilherme) — comprovado em teste de carga local com 200 DANFEs.
+  const MAX = 200;
 
   // Opção (NÃO é padrão): organizar por dia > fornecedor > filial.
   const organizado = c.req.query('ordenar') === 'organizado';
@@ -3527,7 +3559,7 @@ notasRouter.get('/custo-veiculos', async (c) => {
       `SELECT id, valor, criada_em, data_emissao, placa, placas FROM notas WHERE ${filtroPlaca}`
     ),
     c.env.DB.prepare(
-      `SELECT i.nota_id, i.descricao, i.descricao_base, i.valor_total
+      `SELECT i.nota_id, i.descricao, i.descricao_base, i.valor_total, i.ncm
          FROM nota_itens i JOIN notas n ON n.id = i.nota_id
         WHERE ${filtroPlacaN}`
     ),
@@ -3549,20 +3581,29 @@ notasRouter.get('/custo-veiculos', async (c) => {
     placas: lerPlacas(n.placas, n.placa),
   }));
 
-  const itens: ItemVeiculo[] = ((itensRes.results ?? []) as Array<{
+  const itensCru = ((itensRes.results ?? []) as Array<{
     nota_id: string;
     descricao: string;
     descricao_base: string | null;
     valor_total: number | null;
-  }>)
-    .filter((i) => i.valor_total != null && i.valor_total > 0)
-    .map((i) => ({
-      nota_id: i.nota_id,
-      descricao: limparNomeProduto(i.descricao_base ?? i.descricao),
-      valor: i.valor_total as number,
-    }));
+    ncm: string | null;
+  }>).filter((i) => i.valor_total != null && i.valor_total > 0);
 
-  const veiculos = custoPorVeiculo(notas, itens, { agora: Date.now(), dias });
+  // Notas que são AQUISIÇÃO de veículo (capex, NCM 8701–8706) — saem do custo de
+  // operação por veículo (senão 1 caminhão de R$900 mil vira "gasto" da placa).
+  const capexNotaIds = new Set(
+    itensCru.filter((i) => ehAquisicaoVeiculo(i.ncm)).map((i) => i.nota_id)
+  );
+  let capexTotal = 0;
+  for (const n of notas) if (capexNotaIds.has(n.id)) capexTotal += n.valor;
+
+  const itens: ItemVeiculo[] = itensCru.map((i) => ({
+    nota_id: i.nota_id,
+    descricao: limparNomeProduto(i.descricao_base ?? i.descricao),
+    valor: i.valor_total as number,
+  }));
+
+  const veiculos = custoPorVeiculo(notas, itens, { agora: Date.now(), dias, capexNotaIds });
 
   // Enriquece com o CADASTRO da frota (renavam/tipo/marca/ano) e marca quem NÃO
   // está cadastrado (placa numa nota mas fora da frota → erro de digitação ou
@@ -3598,8 +3639,11 @@ notasRouter.get('/custo-veiculos', async (c) => {
     com_custo: enriquecidos.length,
     nao_cadastrados: enriquecidos.filter((v) => !v.cadastrado).length,
     frota_total: reg.length,
-    // Mediana dos gastos → o front marca "alto" quem passa de ~2× a mediana.
+    // "Gasto alto" agora vem no campo `alto` de cada veículo (outlier de Tukey,
+    // calculado no motor). A mediana segue só como referência/exibição.
     mediana: medianaCentavos(veiculos.map((v) => v.total)),
+    // Aquisição de veículo (capex) mostrada à parte — fora do custo por veículo.
+    capex: { total: Math.round(capexTotal), notas: capexNotaIds.size },
   });
 });
 
@@ -3610,86 +3654,18 @@ notasRouter.get('/custo-veiculos', async (c) => {
 // pra todos os itens (regra de ouro: menos viagens ao D1).
 notasRouter.get('/:id/custo', async (c) => {
   const id = c.req.param('id');
-  const nota = await c.env.DB.prepare(
-    'SELECT id, emitente_cnpj, emitente_nome, criada_em FROM notas WHERE id = ?'
-  )
+  const nota = await c.env.DB.prepare('SELECT id FROM notas WHERE id = ?')
     .bind(id)
-    .first<{ id: string; emitente_cnpj: string | null; emitente_nome: string | null; criada_em: string }>();
+    .first<{ id: string }>();
   if (!nota) return c.json({ ok: false, erro: 'Nota não encontrada.' }, 404);
 
-  const { results: itens } = await c.env.DB.prepare(
-    `SELECT codigo, descricao, unidade, quantidade_e4, valor_unitario_e6, valor_total
-       FROM nota_itens WHERE nota_id = ? ORDER BY indice`
-  )
-    .bind(id)
-    .all<{
-      codigo: string | null;
-      descricao: string;
-      unidade: string | null;
-      quantidade_e4: number | null;
-      valor_unitario_e6: number | null;
-      valor_total: number | null;
-    }>();
-
-  const codigos = [...new Set(itens.map((i) => i.codigo).filter((x): x is string => !!x))];
-
-  // Histórico de compras do MESMO fornecedor pros códigos desta nota, antes dela.
-  const historicoPorCodigo = new Map<string, { data: string; preco: number; quantidade: number }[]>();
-  if (nota.emitente_cnpj && codigos.length > 0) {
-    const marcadores = codigos.map(() => '?').join(',');
-    const { results: hist } = await c.env.DB.prepare(
-      // Nota descartada não entra no "preço justo" aprendido do produto.
-      `SELECT i.codigo, i.criada_em, i.quantidade_e4, i.valor_unitario_e6, i.valor_total
-         FROM nota_itens i
-         JOIN notas n ON n.id = i.nota_id
-        WHERE i.emitente_cnpj = ? AND i.nota_id != ? AND i.criada_em < ?
-          AND n.descartada = 0
-          AND i.codigo IN (${marcadores})`
-    )
-      .bind(nota.emitente_cnpj, id, nota.criada_em, ...codigos)
-      .all<{
-        codigo: string;
-        criada_em: string;
-        quantidade_e4: number | null;
-        valor_unitario_e6: number | null;
-        valor_total: number | null;
-      }>();
-    for (const h of hist) {
-      const preco = precoUnitarioCentavos(h.valor_total, h.quantidade_e4, h.valor_unitario_e6);
-      if (preco == null) continue;
-      const lista = historicoPorCodigo.get(h.codigo) ?? [];
-      lista.push({
-        data: h.criada_em,
-        preco,
-        quantidade: h.quantidade_e4 != null && h.quantidade_e4 > 0 ? h.quantidade_e4 / 10000 : 0,
-      });
-      historicoPorCodigo.set(h.codigo, lista);
-    }
-  }
-
-  const achados: AchadoCusto[] = [];
-  for (const item of itens) {
-    if (!item.codigo) continue;
-    const precoAtual = precoUnitarioCentavos(item.valor_total, item.quantidade_e4, item.valor_unitario_e6);
-    if (precoAtual == null) continue;
-    const achado = avaliarItemNaEntrada({
-      descricao: item.descricao,
-      unidade: item.unidade,
-      preco_atual: precoAtual,
-      quantidade_atual: item.quantidade_e4 != null && item.quantidade_e4 > 0 ? item.quantidade_e4 / 10000 : 0,
-      historico: historicoPorCodigo.get(item.codigo) ?? [],
-    });
-    if (achado) achados.push(achado);
-  }
-
-  // Mais graves (maior custo futuro) primeiro.
-  achados.sort((a, b) => b.custo_futuro_12m - a.custo_futuro_12m);
+  const { fornecedor, total_itens, com_codigo, achados } = await avaliarCustoDaNota(c.env.DB, id);
 
   return c.json({
     ok: true,
-    fornecedor: nota.emitente_nome,
-    total_itens: itens.length,
-    com_codigo: codigos.length,
+    fornecedor,
+    total_itens,
+    com_codigo,
     achados,
     total_nesta_nota: achados.reduce((s, a) => s + a.excesso_nesta_nota, 0),
     total_futuro_12m: achados.reduce((s, a) => s + a.custo_futuro_12m, 0),

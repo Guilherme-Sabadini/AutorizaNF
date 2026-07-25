@@ -52,6 +52,17 @@ const LIMIAR_PCT = 8;
 // aparecendo, marcada — mas fora da conta da economia. Ver LinhaProduto.
 const LIMIAR_SUSPEITA_PCT = 100;
 
+// Faixa do MEIO: diferença relevante mas ainda plausível pro mesmo item — CONTA
+// como oportunidade, mas com o aviso "confirme que é a mesma peça" (pode ser
+// desconto de verdade OU peça trocada de nome parecido). Abaixo disso é normal.
+const LIMIAR_CONFERIR_PCT = 45;
+
+// Diferença absurda (≥5×, ou seja ≥400%): quase sempre QUANTIDADE lida 10×/100×
+// errada na nota, não peça diferente nem preço real. Também fica fora da conta,
+// mas com mensagem específica (o filtro de artefato por-fornecedor não pega o
+// caso de 1 preço só por fornecedor). Alinhado com FATOR_ARTEFATO=5 (5× = 400%).
+const LIMIAR_ERRO_QUANTIDADE_PCT = 400;
+
 /** Centavos → "R$ 1.234,56" (só pras frases prontas em pt-BR desta camada). */
 function reaisBr(centavos: number): string {
   return (centavos / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
@@ -374,6 +385,22 @@ export function raizCnpj(cnpj: string | null | undefined): string {
   return limpo.slice(0, 8) || limpo;
 }
 
+// NCM dos VEÍCULOS INTEIROS (capítulo 87, posições 8701–8706): caminhão,
+// trator, ônibus, automóvel, chassi com motor. É COMPRA DE BEM (capex), não
+// custo de operação — uma nota dessas (ex.: caminhão de R$900 mil) engoliria o
+// gasto real de manutenção nas lentes de Frota/Categoria. PEÇA de veículo é
+// 8708 (autopeças) e NÃO entra aqui — continua sendo custo de operação (opex).
+const NCM_AQUISICAO_VEICULO = new Set(['8701', '8702', '8703', '8704', '8705', '8706']);
+
+/**
+ * O item é a AQUISIÇÃO de um veículo inteiro (capex), não uma peça/serviço?
+ * Decide pelo NCM (8701–8706 = veículo completo). Autopeça (8708) é opex → false.
+ */
+export function ehAquisicaoVeiculo(ncm: string | null | undefined): boolean {
+  const n = (ncm ?? '').replace(/\D/g, '');
+  return n.length >= 4 && NCM_AQUISICAO_VEICULO.has(n.slice(0, 4));
+}
+
 /**
  * A TRÍADE do controle de custo, no momento em que a nota chega:
  *  1. aprende o PREÇO JUSTO (mediana do histórico do produto);
@@ -427,6 +454,120 @@ export function avaliarItemNaEntrada(e: EntradaItem): AchadoCusto | null {
     classificacao,
     contestacao,
   };
+}
+
+// ---- Fatia 3: preço ACORDADO (combinado) x preço pago ----
+
+/** Tolerância de arredondamento: só é "furo" se passar disto do combinado. */
+export const LIMIAR_ACORDADO_PCT = 2;
+
+/** Um preço combinado com o fornecedor (linha da tabela precos_acordados). */
+export interface PrecoAcordado {
+  id: string;
+  descricao: string;
+  nome_norm: string;
+  ncm: string | null;
+  numero_peca: string | null;
+  preco_centavos: number;
+  unidade: string | null;
+  vigente_de: string | null;
+}
+
+/** Um item da nota pronto pra comparar com o acordado (preço já por unidade). */
+export interface ItemParaAcordado {
+  descricao: string;
+  ncm: string | null;
+  unidade: string | null;
+  preco_atual: number; // centavos por unidade
+  quantidade_atual: number;
+}
+
+/** Um furo de preço combinado encontrado numa nota. */
+export interface FuroAcordado {
+  acordado_id: string;
+  descricao: string;
+  preco_acordado: number;
+  preco_pago: number;
+  excesso_pct: number;
+  excesso_por_unidade: number;
+  excesso_nesta_nota: number;
+  contestacao: string;
+}
+
+/**
+ * Um item da nota casa com um acordo? Regra CONSERVADORA (não acusar no escuro):
+ *  - nome normalizado IGUAL (normalizarNomeProduto dos dois);
+ *  - se AMBOS têm número de peça, precisam ser o mesmo;
+ *  - se AMBOS têm unidade canônica, precisam ser a mesma (não compara L com UN);
+ *  - o acordo já precisa estar vigente na data da compra (vigente_de <= data).
+ */
+function acordoCasaItem(
+  acordo: PrecoAcordado,
+  item: { nome_norm: string; ncm: string | null; unidade: string | null; numero_peca: string | null },
+  data: string | null
+): boolean {
+  if (acordo.nome_norm !== item.nome_norm) return false;
+  if (acordo.numero_peca && item.numero_peca && acordo.numero_peca !== item.numero_peca) return false;
+  const uA = unidadeCanonica(acordo.unidade);
+  const uI = unidadeCanonica(item.unidade);
+  if (uA && uI && uA !== uI) return false;
+  if (acordo.vigente_de && data && acordo.vigente_de.slice(0, 10) > data.slice(0, 10)) return false;
+  return true;
+}
+
+/**
+ * Compara os itens de UMA nota com os preços ACORDADOS do fornecedor e devolve
+ * os FUROS (pagou acima do combinado, além da tolerância de arredondamento).
+ * `data` é a data da compra (pra respeitar o vigente_de do acordo). Ordena do
+ * maior custo nesta nota pro menor.
+ */
+export function avaliarPrecosAcordados(
+  itens: ItemParaAcordado[],
+  acordos: PrecoAcordado[],
+  opts?: { data?: string | null }
+): FuroAcordado[] {
+  if (acordos.length === 0) return [];
+  const data = opts?.data ?? null;
+  const furos: FuroAcordado[] = [];
+
+  for (const item of itens) {
+    if (!(item.preco_atual > 0)) continue;
+    const chave = {
+      nome_norm: normalizarNomeProduto(item.descricao),
+      ncm: item.ncm,
+      unidade: item.unidade,
+      numero_peca: extrairNumeroPeca(item.descricao),
+    };
+    // Entre os acordos que casam, o MAIS CARO combinado é o mais recente/específico
+    // — mas o que importa é achar QUALQUER acordo válido; se houver vários,
+    // usa o de MENOR preço combinado (mais exigente = mais protege o Guilherme).
+    const candidatos = acordos.filter((a) => acordoCasaItem(a, chave, data));
+    if (candidatos.length === 0) continue;
+    const acordo = candidatos.reduce((min, a) => (a.preco_centavos < min.preco_centavos ? a : min));
+
+    if (item.preco_atual <= acordo.preco_centavos * (1 + LIMIAR_ACORDADO_PCT / 100)) continue;
+
+    const excesso_por_unidade = Math.round(item.preco_atual - acordo.preco_centavos);
+    const excesso_pct = Math.round((item.preco_atual / acordo.preco_centavos - 1) * 100);
+    const excesso_nesta_nota = Math.round(excesso_por_unidade * Math.max(item.quantidade_atual, 0));
+    const cUn = reaisUnidade(acordo.preco_centavos, acordo.unidade ?? item.unidade);
+    const pUn = reaisUnidade(item.preco_atual, item.unidade);
+    furos.push({
+      acordado_id: acordo.id,
+      descricao: acordo.descricao || item.descricao,
+      preco_acordado: acordo.preco_centavos,
+      preco_pago: item.preco_atual,
+      excesso_pct,
+      excesso_por_unidade,
+      excesso_nesta_nota,
+      contestacao:
+        `Olá! Tínhamos combinado ${cUn} para "${acordo.descricao || item.descricao}", ` +
+        `mas esta nota veio a ${pUn} (${excesso_pct}% acima do combinado). Podem ajustar, por favor? Obrigado.`,
+    });
+  }
+
+  furos.sort((a, b) => b.excesso_nesta_nota - a.excesso_nesta_nota);
+  return furos;
 }
 
 function reaisUnidade(centavos: number, unidade: string | null): string {
@@ -631,6 +772,20 @@ export interface LinhaProduto extends OportunidadeEconomia {
    * itens na tela "Itens" — aí a chave vira canônica e a suspeita cai sozinha).
    */
   suspeita_item_diferente: boolean;
+  /**
+   * Grau de confiança de que os fornecedores estão vendendo O MESMO item,
+   * derivado do tamanho da diferença de preço (o único sinal objetivo que temos
+   * sem alguém confirmar à mão). Do mais tranquilo ao mais grave:
+   *  - 'ok'             → diferença normal de mercado; é oportunidade real.
+   *  - 'conferir'       → diferença relevante (45–100%); CONTA, mas confirme que
+   *                       é a mesma peça (pode ser variação boa OU item trocado).
+   *  - 'suspeita'       → diferença grande (100–400%); provável peça diferente de
+   *                       nome parecido; FORA da conta até confirmar.
+   *  - 'erro_quantidade'→ diferença absurda (≥400% ≈ 5×); quase sempre quantidade
+   *                       lida 10×/100× errada na nota; FORA da conta.
+   * `identidade_confirmada` (alguém fundiu à mão) zera tudo pra 'ok'.
+   */
+  alerta_identidade: 'ok' | 'conferir' | 'suspeita' | 'erro_quantidade';
   /** True quando a economia anual foi projetada em cima de repetição real. */
   projecao_confiavel: boolean;
 }
@@ -704,8 +859,17 @@ export function panoramaProdutos(itens: ItemHistorico[]): LinhaProduto[] {
     // canônico sozinho não vale: ele é criado automaticamente pela chave
     // ncm|nome|unidade — que é exatamente o casamento que pode estar errado.
     const confirmadoPorPessoa = chave.startsWith('c:') && doGrupo.some((g) => g.identidade_confirmada);
+
+    // Grau de confiança pela diferença de preço (ver o campo alerta_identidade).
+    let alerta_identidade: LinhaProduto['alerta_identidade'] = 'ok';
+    if (!confirmadoPorPessoa && fornecedores.length >= 2) {
+      if (diferenca_pct >= LIMIAR_ERRO_QUANTIDADE_PCT) alerta_identidade = 'erro_quantidade';
+      else if (diferenca_pct >= LIMIAR_SUSPEITA_PCT) alerta_identidade = 'suspeita';
+      else if (diferenca_pct >= LIMIAR_CONFERIR_PCT) alerta_identidade = 'conferir';
+    }
+    // "Suspeita" (fora da conta) = os dois níveis graves; 'conferir' ainda CONTA.
     const suspeita_item_diferente =
-      !confirmadoPorPessoa && fornecedores.length >= 2 && diferenca_pct >= LIMIAR_SUSPEITA_PCT;
+      alerta_identidade === 'suspeita' || alerta_identidade === 'erro_quantidade';
 
     let estado: EstadoComparacao;
     let motivo: string;
@@ -717,9 +881,15 @@ export function panoramaProdutos(itens: ItemHistorico[]): LinhaProduto[] {
       motivo = `${fornecedores.length} fornecedores cobram o mesmo preço por este item — comparado, sem diferença.`;
     } else {
       estado = 'oportunidade';
-      motivo = suspeita_item_diferente
-        ? `Diferença de ${diferenca_pct}% entre ${mais_barato.fornecedor} e ${mais_caro.fornecedor} — grande demais pro mesmo item. Confira se não é peça de outro modelo com nome parecido; até confirmar, não entra na conta da economia.`
-        : `${mais_barato.fornecedor} é o mais barato entre ${fornecedores.length} fornecedores.`;
+      if (alerta_identidade === 'erro_quantidade') {
+        motivo = `Diferença de ${diferenca_pct}% entre ${mais_barato.fornecedor} e ${mais_caro.fornecedor} — grande demais pra ser preço. Quase sempre é quantidade digitada errada na nota (10×/100×). Confira a nota; fora da conta da economia.`;
+      } else if (alerta_identidade === 'suspeita') {
+        motivo = `Diferença de ${diferenca_pct}% entre ${mais_barato.fornecedor} e ${mais_caro.fornecedor} — grande demais pro mesmo item. Confira se não é peça de outro modelo com nome parecido; até confirmar, não entra na conta da economia.`;
+      } else if (alerta_identidade === 'conferir') {
+        motivo = `${mais_barato.fornecedor} é o mais barato (${diferenca_pct}% abaixo do mais caro). Diferença relevante — confirme que é a mesma peça antes de trocar.`;
+      } else {
+        motivo = `${mais_barato.fornecedor} é o mais barato entre ${fornecedores.length} fornecedores.`;
+      }
     }
 
     // Projeção só com repetição comprovada (volume_anual > 0) e sem suspeita.
@@ -755,6 +925,7 @@ export function panoramaProdutos(itens: ItemHistorico[]): LinhaProduto[] {
       notas,
       artefatos_ignorados: artefatos,
       suspeita_item_diferente,
+      alerta_identidade,
       projecao_confiavel: podeProjetar,
     });
   }
@@ -796,6 +967,7 @@ export function compararProdutosEntreFornecedores(itens: ItemHistorico[]): Oport
         notas,
         artefatos_ignorados,
         suspeita_item_diferente,
+        alerta_identidade,
         projecao_confiavel,
         ...op
       }) => op
@@ -1123,6 +1295,13 @@ export interface CustoVeiculo {
   variacao_pct: number | null;
   /** Itens que mais pesam no período (até 4), maior primeiro. */
   top_itens: { descricao: string; total: number }[];
+  /**
+   * Gasto REALMENTE fora da curva da frota — outlier de Tukey (acima de
+   * P75 + 1,5×IQR). NÃO é "acima da média" (isso marcaria quase todo mundo); é
+   * o teste de outlier de boxplot. Precisa de ≥5 veículos pra ter curva; senão
+   * ninguém é marcado. Capex já sai antes, então não contamina a régua.
+   */
+  alto: boolean;
 }
 
 /**
@@ -1132,11 +1311,12 @@ export interface CustoVeiculo {
 export function custoPorVeiculo(
   notas: NotaVeiculo[],
   itens: ItemVeiculo[],
-  opts: { agora: number; dias: number | null }
+  opts: { agora: number; dias: number | null; capexNotaIds?: Set<string> }
 ): CustoVeiculo[] {
   const janela = opts.dias != null ? opts.dias * MS_DIA : null;
   const inicioAtual = janela != null ? opts.agora - janela : -Infinity;
   const inicioPrior = janela != null ? opts.agora - 2 * janela : -Infinity;
+  const capex = opts.capexNotaIds ?? new Set<string>();
 
   const itensPorNota = new Map<string, ItemVeiculo[]>();
   for (const it of itens) {
@@ -1158,6 +1338,7 @@ export function custoPorVeiculo(
 
   for (const n of notas) {
     if (n.placas.length === 0 || !(n.valor > 0)) continue;
+    if (capex.has(n.id)) continue; // aquisição de veículo não é custo de operação
     const t = tempo(n.data);
     if (t == null) continue;
     const noAtual = t >= inicioAtual && t <= opts.agora;
@@ -1193,10 +1374,44 @@ export function custoPorVeiculo(
       notas: a.notas,
       variacao_pct: a.prior > 0 ? Math.round((a.total / a.prior - 1) * 100) : null,
       top_itens,
+      alto: false, // definido abaixo, quando há frota suficiente pra ter "curva"
     });
   }
   lista.sort((x, y) => y.total - x.total);
+
+  // "Gasto alto" = OUTLIER DE VERDADE (regra de Tukey do boxplot: acima de
+  // P75 + 1,5×IQR), não "acima da média" — que marcaria quase toda a frota
+  // quando a mediana é puxada pra baixo por veículos de 1–2 notinhas. Só marca
+  // com ≥5 veículos (senão não há curva) e exige o gasto ser >0 acima do teto.
+  const limite = tetoOutlierTukey(lista.map((v) => v.total));
+  if (limite != null) {
+    for (const v of lista) v.alto = v.total > limite;
+  }
   return lista;
+}
+
+/** P-ésimo percentil (0–100) de uma lista, por interpolação linear. */
+function percentil(valores: number[], p: number): number {
+  const ord = [...valores].filter((v) => Number.isFinite(v)).sort((a, b) => a - b);
+  if (ord.length === 0) return 0;
+  if (ord.length === 1) return ord[0];
+  const pos = (p / 100) * (ord.length - 1);
+  const base = Math.floor(pos);
+  const resto = pos - base;
+  return ord[base] + (ord[base + 1] !== undefined ? resto * (ord[base + 1] - ord[base]) : 0);
+}
+
+/**
+ * Teto de outlier de Tukey (P75 + 1,5×IQR) pra marcar "gasto alto" sem gritar
+ * lobo. Devolve null quando há menos de 5 pontos (sem curva, ninguém é outlier).
+ */
+export function tetoOutlierTukey(valores: number[]): number | null {
+  const v = valores.filter((x) => Number.isFinite(x) && x > 0);
+  if (v.length < 5) return null;
+  const q1 = percentil(v, 25);
+  const q3 = percentil(v, 75);
+  const iqr = q3 - q1;
+  return q3 + 1.5 * iqr;
 }
 
 /** Mediana pública dos gastos da frota (pra a rota sinalizar veículos "altos"). */
@@ -1700,7 +1915,7 @@ export function custoPorModelo(
   notas: NotaVeiculo[],
   itens: ItemVeiculo[],
   frota: VeiculoFrota[],
-  opts: { agora: number; dias: number | null }
+  opts: { agora: number; dias: number | null; capexNotaIds?: Set<string> }
 ): CustoModelo[] {
   const porPlaca = custoPorVeiculo(notas, itens, opts);
   const custoDaPlaca = new Map(porPlaca.map((v) => [v.placa, v]));
@@ -2248,9 +2463,14 @@ export interface GastoCategoria {
 
 export interface GastoPorCategoria {
   categorias: GastoCategoria[];
-  /** Total itemizado no período (só o que tem peça). */
+  /** Total itemizado no período (só o que tem peça) — já SEM capex. */
   total: number;
   total_anterior: number;
+  /**
+   * Aquisição de veículos (capex) no período, mostrada À PARTE — não é custo de
+   * operação. Fica fora de `categorias`/`total` pra não engolir a manutenção.
+   */
+  capex: { total: number; itens: number; notas: number };
 }
 
 /** Rótulo de item cuja categoria ninguém confirmou nem o sistema chuta. */
@@ -2285,6 +2505,9 @@ export function gastoPorCategoria(
 
   let total = 0;
   let total_anterior = 0;
+  let capexTotal = 0;
+  let capexItens = 0;
+  const capexNotas = new Set<string>();
   for (const it of itens) {
     if (it.status === 'recusada') continue;
     if (!(it.preco > 0)) continue;
@@ -2296,6 +2519,18 @@ export function gastoPorCategoria(
 
     const valor = it.preco * (it.quantidade > 0 ? it.quantidade : 0);
     if (!(valor > 0)) continue;
+
+    // Aquisição de veículo (capex) sai das categorias e vai pro bloco à parte —
+    // só o que caiu no período ATUAL (o anterior não é mostrado).
+    if (ehAquisicaoVeiculo(it.ncm)) {
+      if (noAtual) {
+        capexTotal += valor;
+        capexItens += 1;
+        if (it.nota_id) capexNotas.add(it.nota_id);
+      }
+      continue;
+    }
+
     const { categoria, confirmada } = resolverCategoriaItem(it, regras);
     const chave = categoria ?? CATEGORIA_NAO_CLASSIFICADA;
     const a = de(chave);
@@ -2323,7 +2558,12 @@ export function gastoPorCategoria(
     }))
     .sort((x, y) => y.total - x.total);
 
-  return { categorias, total: Math.round(total), total_anterior: Math.round(total_anterior) };
+  return {
+    categorias,
+    total: Math.round(total),
+    total_anterior: Math.round(total_anterior),
+    capex: { total: Math.round(capexTotal), itens: capexItens, notas: capexNotas.size },
+  };
 }
 
 /** Filtros que a área Custo aceita (F2). Campo vazio/ausente = não filtra. */
@@ -2521,4 +2761,756 @@ export function compararPecasPorFornecedorNoModelo(
   }
 
   return pecas.sort((a, b) => b.economia_anual - a.economia_anual);
+}
+
+// ===========================================================================
+// FATIA 1 — PPV (variação de preço de compra) + MAVERICK (compra fora do padrão).
+// As duas métricas nº 1 das grandes empresas de compras, ambas em REAIS. Puras e
+// testáveis; a rota carrega o histórico numa consulta só e chama aqui.
+//
+//  - PPV  = quanto se pagou ACIMA do preço-padrão do próprio item, item a item.
+//           Preço-padrão = mediana de TODO o histórico do item (o "normal" da
+//           casa). Mede o desvio do que você costuma pagar — pega até fornecedor
+//           único que foi encarecendo. Só conta item com histórico suficiente.
+//  - MAVERICK = comprou do fornecedor MAIS CARO existindo o MAIS BARATO conhecido
+//           pra o MESMO item. Reusa `panoramaProdutos` (a autoridade de "é a
+//           mesma peça?") — só entra oportunidade real, nunca item suspeito.
+//
+// Dinheiro em centavos; mês no fuso BR (UTC−3), igual a `serieMensal`.
+// ===========================================================================
+
+/** Mês AAAA-MM de uma data ISO, resolvido no fuso do Brasil (BRT = UTC−3). */
+function mesBrt(iso: string): string | null {
+  const t = tempo(iso);
+  if (t == null) return null;
+  const d = new Date(t - 3 * MS_DIA / 24);
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+/** Uma linha de compra já higienizada (preço válido, artefato de escala fora). */
+interface LinhaBruta {
+  raiz: string;
+  cnpj: string | null;
+  fornecedor: string | null;
+  nota_id: string | null;
+  preco: number;
+  quantidade: number;
+  data: string;
+}
+
+/** Um produto (chaveProduto) com suas linhas de compra agrupadas por empresa. */
+interface GrupoBruto {
+  chave: string;
+  ncm: string;
+  descricao: string;
+  unidade: string | null;
+  /** Linhas por RAIZ de CNPJ (matriz+filial juntas), já sem artefato de escala. */
+  porRaiz: Map<string, LinhaBruta[]>;
+  /** Todas as linhas higienizadas (achatadas), pra o preço-padrão do item. */
+  todas: LinhaBruta[];
+}
+
+/**
+ * Agrupa o histórico por PRODUTO (chaveProduto), como `panoramaProdutos` faz no
+ * começo: só a unidade dominante do grupo, e o artefato de escala (10×/100× por
+ * quantidade errada) descartado POR EMPRESA — igual ao ranking, pra não divergir.
+ */
+function agruparProdutoBruto(itens: ItemHistorico[]): GrupoBruto[] {
+  const porProduto = agruparPorProduto(itens);
+  const grupos: GrupoBruto[] = [];
+  for (const [chave, grupo] of porProduto) {
+    const ncm = grupo.find((g) => g.ncm)?.ncm ?? '';
+    const unidadeDom = nomeMaisComum(grupo.map((g) => g.unidade ?? '')) || null;
+    const doGrupo = grupo.filter((g) => (g.unidade ?? '') === (unidadeDom ?? ''));
+
+    const porRaiz = new Map<string, LinhaBruta[]>();
+    const todas: LinhaBruta[] = [];
+    // Junta por empresa e limpa o artefato de escala DENTRO de cada empresa.
+    const porEmpresa = new Map<string, ItemHistorico[]>();
+    for (const it of doGrupo) {
+      if (!it.cnpj) continue;
+      const raiz = raizCnpj(it.cnpj);
+      const l = porEmpresa.get(raiz) ?? [];
+      l.push(it);
+      porEmpresa.set(raiz, l);
+    }
+    for (const [raiz, its] of porEmpresa) {
+      const limpos = filtrarArtefatosDeEscala(its.map((i) => i.preco));
+      const ref = mediana(limpos);
+      const linhas: LinhaBruta[] = [];
+      for (const it of its) {
+        // Mesma trava do filtrarArtefatosDeEscala (FATOR_ARTEFATO = 5), mas
+        // mantendo o vínculo com a linha (data/quantidade/nota).
+        if (ref > 0 && (it.preco / ref >= FATOR_ARTEFATO || it.preco / ref <= 1 / FATOR_ARTEFATO)) continue;
+        const linha: LinhaBruta = {
+          raiz,
+          cnpj: it.cnpj,
+          fornecedor: it.fornecedor ?? null,
+          nota_id: it.nota_id ?? null,
+          preco: it.preco,
+          quantidade: it.quantidade > 0 ? it.quantidade : 0,
+          data: it.data,
+        };
+        linhas.push(linha);
+        todas.push(linha);
+      }
+      if (linhas.length > 0) porRaiz.set(raiz, linhas);
+    }
+    if (todas.length === 0) continue;
+    grupos.push({
+      chave,
+      ncm,
+      descricao: nomeMaisComum(doGrupo.map((g) => g.descricao)),
+      unidade: unidadeDom,
+      porRaiz,
+      todas,
+    });
+  }
+  return grupos;
+}
+
+/** Um mês do PPV: quanto foi pago acima (e abaixo) do padrão, em centavos. */
+export interface PontoPpv {
+  /** AAAA-MM. */
+  mes: string;
+  /** Variação líquida (acima − abaixo), centavos. Positivo = pagou a mais. */
+  ppv: number;
+  /** Só o que foi pago ACIMA do padrão no mês (a manchete), centavos. */
+  acima: number;
+  /** Só o que foi pago ABAIXO do padrão no mês (economia natural), centavos. */
+  abaixo: number;
+}
+
+/** Um item/fornecedor que puxou o PPV pra cima (pagou acima do padrão). */
+export interface OfensorPpv {
+  /** chaveProduto — abre o drill-down (`/api/custo/produto`). */
+  chave: string;
+  ncm: string;
+  descricao: string;
+  unidade: string | null;
+  cnpj: string | null;
+  fornecedor: string | null;
+  /** Preço-padrão do item (mediana do histórico), centavos/unidade. */
+  preco_padrao: number;
+  /** Preço médio que ESTE fornecedor pagou (ponderado por quantidade), centavos/unidade. */
+  preco_pago: number;
+  /** Quanto acima do padrão, em %. */
+  excesso_pct: number;
+  /** Unidades compradas deste fornecedor no período. */
+  unidades: number;
+  /** Notas fiscais distintas. */
+  compras: number;
+  /** PPV deste fornecedor neste item (centavos) — (pago − padrão) × unidades. */
+  ppv: number;
+}
+
+export interface ResultadoPpv {
+  /** Σ do que foi pago acima do padrão no período (centavos) — o número do mês. */
+  total_acima: number;
+  /** Σ do que foi pago abaixo do padrão (centavos, positivo). */
+  total_abaixo: number;
+  /** total_acima − total_abaixo (centavos). */
+  total_liquido: number;
+  /** Série mês a mês (só meses com dado, em ordem). */
+  serie: PontoPpv[];
+  /** Top ofensores (net positivo), do maior PPV pro menor. */
+  ofensores: OfensorPpv[];
+  /** Produtos com histórico suficiente pra ter um preço-padrão confiável. */
+  produtos_analisados: number;
+  /** Produtos ignorados por histórico raso (&lt; minCompras) — nunca acusa no escuro. */
+  produtos_sem_base: number;
+}
+
+/**
+ * PPV — variação de preço de compra. Para cada produto com histórico suficiente,
+ * o preço-padrão é a mediana das linhas; cada compra rende (preço − padrão) ×
+ * quantidade. Positivo = pagou acima do que costuma; negativo = abaixo. Nada de
+ * projeção: é o que REALMENTE se pagou vs o próprio normal, no período recebido.
+ * Produto "suspeito" (dois itens diferentes sob o mesmo nome) fica de fora — a
+ * dispersão dele não é preço, é identidade errada (mesma trava do panorama).
+ */
+export function calcularPpv(
+  itens: ItemHistorico[],
+  opts?: { minCompras?: number }
+): ResultadoPpv {
+  const minCompras = opts?.minCompras ?? MIN_HISTORICO_JUSTO;
+  // Reusa a autoridade de "é a mesma peça?": produto suspeito fica fora do PPV.
+  const suspeitos = new Set(
+    panoramaProdutos(itens).filter((l) => l.suspeita_item_diferente).map((l) => l.chave)
+  );
+
+  const grupos = agruparProdutoBruto(itens);
+  const porMes = new Map<string, { acima: number; abaixo: number }>();
+  const porOfensor = new Map<
+    string,
+    {
+      chave: string;
+      ncm: string;
+      descricao: string;
+      unidade: string | null;
+      cnpj: string | null;
+      fornecedor: string | null;
+      preco_padrao: number;
+      somaPagoPonderado: number; // Σ preço×qtd
+      unidades: number;
+      notas: Set<string>;
+      ppv: number;
+    }
+  >();
+
+  let analisados = 0;
+  let semBase = 0;
+  for (const g of grupos) {
+    if (suspeitos.has(g.chave)) continue;
+    if (g.todas.length < minCompras) {
+      semBase += 1;
+      continue;
+    }
+    const padrao = mediana(g.todas.map((l) => l.preco));
+    if (!(padrao > 0)) {
+      semBase += 1;
+      continue;
+    }
+    analisados += 1;
+
+    for (const [raiz, linhas] of g.porRaiz) {
+      const chaveOf = `${g.chave}::${raiz}`;
+      for (const l of linhas) {
+        const variacaoLinha = (l.preco - padrao) * l.quantidade;
+        const mes = mesBrt(l.data);
+        if (mes) {
+          const m = porMes.get(mes) ?? { acima: 0, abaixo: 0 };
+          if (variacaoLinha >= 0) m.acima += variacaoLinha;
+          else m.abaixo += -variacaoLinha;
+          porMes.set(mes, m);
+        }
+        let of = porOfensor.get(chaveOf);
+        if (!of) {
+          of = {
+            chave: g.chave,
+            ncm: g.ncm,
+            descricao: g.descricao,
+            unidade: g.unidade,
+            cnpj: l.cnpj,
+            fornecedor: l.fornecedor,
+            preco_padrao: padrao,
+            somaPagoPonderado: 0,
+            unidades: 0,
+            notas: new Set<string>(),
+            ppv: 0,
+          };
+          porOfensor.set(chaveOf, of);
+        }
+        of.somaPagoPonderado += l.preco * l.quantidade;
+        of.unidades += l.quantidade;
+        of.ppv += variacaoLinha;
+        if (l.nota_id) of.notas.add(l.nota_id);
+      }
+    }
+  }
+
+  let total_acima = 0;
+  let total_abaixo = 0;
+  const serie: PontoPpv[] = [...porMes.entries()]
+    .map(([mes, m]) => {
+      total_acima += m.acima;
+      total_abaixo += m.abaixo;
+      return { mes, ppv: Math.round(m.acima - m.abaixo), acima: Math.round(m.acima), abaixo: Math.round(m.abaixo) };
+    })
+    .sort((a, b) => (a.mes < b.mes ? -1 : 1));
+
+  const ofensores: OfensorPpv[] = [...porOfensor.values()]
+    .filter((o) => o.ppv > 0 && o.unidades > 0)
+    .map((o) => {
+      const pago = o.somaPagoPonderado / o.unidades;
+      return {
+        chave: o.chave,
+        ncm: o.ncm,
+        descricao: o.descricao,
+        unidade: o.unidade,
+        cnpj: o.cnpj,
+        fornecedor: o.fornecedor,
+        preco_padrao: Math.round(o.preco_padrao),
+        preco_pago: Math.round(pago),
+        excesso_pct: o.preco_padrao > 0 ? Math.round((pago / o.preco_padrao - 1) * 100) : 0,
+        unidades: Math.round(o.unidades),
+        compras: o.notas.size,
+        ppv: Math.round(o.ppv),
+      };
+    })
+    .sort((a, b) => b.ppv - a.ppv);
+
+  return {
+    total_acima: Math.round(total_acima),
+    total_abaixo: Math.round(total_abaixo),
+    total_liquido: Math.round(total_acima - total_abaixo),
+    serie,
+    ofensores,
+    produtos_analisados: analisados,
+    produtos_sem_base: semBase,
+  };
+}
+
+/** Um mês do maverick: quanto vazou por comprar do caro tendo o barato. */
+export interface PontoMaverick {
+  /** AAAA-MM. */
+  mes: string;
+  /** Vazado no mês (centavos). */
+  vazado: number;
+}
+
+/** Um caso de compra fora do padrão: fornecedor caro × o mais barato conhecido. */
+export interface OfensorMaverick {
+  /** chaveProduto — abre o drill-down. */
+  chave: string;
+  ncm: string;
+  descricao: string;
+  unidade: string | null;
+  /** O fornecedor CARO (de quem você comprou pagando a mais). */
+  cnpj: string | null;
+  fornecedor: string | null;
+  /** Preço mediano deste fornecedor caro, centavos/unidade. */
+  seu_preco: number;
+  /** O fornecedor mais barato conhecido do item. */
+  mais_barato_fornecedor: string;
+  mais_barato_preco: number;
+  /** Quanto acima do mais barato, em %. */
+  excesso_pct: number;
+  /** Unidades compradas do caro no período. */
+  unidades: number;
+  /** Notas distintas. */
+  compras: number;
+  /** Vazado (centavos) = (seu_preco − mais_barato) × unidades. */
+  vazado: number;
+}
+
+export interface ResultadoMaverick {
+  /** Σ do vazado no período (centavos) — o dinheiro deixado na mesa. */
+  total_vazado: number;
+  /** Série mês a mês (só meses com dado). */
+  serie: PontoMaverick[];
+  /** Casos, do maior vazamento pro menor. */
+  ofensores: OfensorMaverick[];
+  /** Produtos comparáveis analisados (2+ fornecedores, oportunidade real). */
+  produtos_analisados: number;
+}
+
+/**
+ * MAVERICK — compra fora do padrão. Reusa `panoramaProdutos` pra saber, com a
+ * MESMA trava de identidade do resto do sistema, quais produtos têm oportunidade
+ * real (2+ fornecedores, um mais barato, sem suspeita de peça diferente) e quem é
+ * o mais barato. Para cada fornecedor mais caro, soma (seu preço mediano − o mais
+ * barato) × unidades compradas dele no período. A série mensal distribui esse
+ * mesmo total pelas datas das compras — some sem inventar.
+ */
+export function detectarMaverick(itens: ItemHistorico[]): ResultadoMaverick {
+  const comparaveis = panoramaProdutos(itens).filter(
+    (l) => l.estado === 'oportunidade' && !l.suspeita_item_diferente
+  );
+  const grupos = new Map(agruparProdutoBruto(itens).map((g) => [g.chave, g]));
+
+  const porMes = new Map<string, number>();
+  const ofensores: OfensorMaverick[] = [];
+  let analisados = 0;
+
+  for (const l of comparaveis) {
+    const g = grupos.get(l.chave);
+    if (!g) continue;
+    analisados += 1;
+    const barato = l.mais_barato;
+    for (const f of l.fornecedores) {
+      if (f.raiz === barato.raiz || f.preco <= barato.preco) continue;
+      const linhas = g.porRaiz.get(f.raiz) ?? [];
+      let unidades = 0;
+      const notas = new Set<string>();
+      for (const linha of linhas) {
+        unidades += linha.quantidade;
+        if (linha.nota_id) notas.add(linha.nota_id);
+        const mes = mesBrt(linha.data);
+        if (mes) porMes.set(mes, (porMes.get(mes) ?? 0) + (f.preco - barato.preco) * linha.quantidade);
+      }
+      if (!(unidades > 0)) continue;
+      ofensores.push({
+        chave: l.chave,
+        ncm: l.ncm,
+        descricao: l.descricao,
+        unidade: l.unidade,
+        cnpj: f.cnpj,
+        fornecedor: f.fornecedor,
+        seu_preco: Math.round(f.preco),
+        mais_barato_fornecedor: barato.fornecedor,
+        mais_barato_preco: Math.round(barato.preco),
+        excesso_pct: barato.preco > 0 ? Math.round((f.preco / barato.preco - 1) * 100) : 0,
+        unidades: Math.round(unidades),
+        compras: notas.size,
+        vazado: Math.round((f.preco - barato.preco) * unidades),
+      });
+    }
+  }
+
+  const serie: PontoMaverick[] = [...porMes.entries()]
+    .map(([mes, v]) => ({ mes, vazado: Math.round(v) }))
+    .sort((a, b) => (a.mes < b.mes ? -1 : 1));
+  const total_vazado = ofensores.reduce((s, o) => s + o.vazado, 0);
+
+  return {
+    total_vazado,
+    serie,
+    ofensores: ofensores.sort((a, b) => b.vazado - a.vazado),
+    produtos_analisados: analisados,
+  };
+}
+
+// ===========================================================================
+// Fatia 4 — Enxergar o TODO: curva ABC + índice de preço da cesta (CPI).
+// Puras, sobre o histórico de itens que o resto do módulo já carrega.
+// ===========================================================================
+
+export type ClasseAbc = 'A' | 'B' | 'C';
+
+export interface ItemAbc {
+  chave: string;
+  rotulo: string;
+  gasto: number; // centavos
+  participacao_pct: number; // % do total
+  acumulado_pct: number; // % acumulado (curva)
+  classe: ClasseAbc;
+}
+
+export interface ResumoAbc {
+  itens: ItemAbc[];
+  total: number;
+  contagem: { A: number; B: number; C: number };
+  gasto: { A: number; B: number; C: number };
+}
+
+/**
+ * Curva ABC clássica (regra 80/20) sobre uma lista de gastos rotulados. Ordena
+ * do maior gasto pro menor, acumula o % e classifica: A até o `corteA` (80% por
+ * padrão), B até o `corteB` (95%), C o resto. Serve pra produto OU fornecedor —
+ * quem chama monta as `entradas`. Ignora gasto <= 0.
+ */
+export function curvaAbc(
+  entradas: { chave: string; rotulo: string; gasto: number }[],
+  opts?: { corteA?: number; corteB?: number }
+): ResumoAbc {
+  const corteA = opts?.corteA ?? 80;
+  const corteB = opts?.corteB ?? 95;
+  const validas = entradas.filter((e) => e.gasto > 0).sort((a, b) => b.gasto - a.gasto);
+  const total = validas.reduce((s, e) => s + e.gasto, 0);
+  const contagem = { A: 0, B: 0, C: 0 };
+  const gasto = { A: 0, B: 0, C: 0 };
+
+  let acumulado = 0;
+  const itens: ItemAbc[] = validas.map((e) => {
+    const participacao_pct = total > 0 ? (e.gasto / total) * 100 : 0;
+    // Classe pela posição na curva ANTES de somar este item — assim o item que
+    // CRUZA o corte ainda entra na classe do corte (e o 1º item, mesmo que
+    // sozinho passe de 80%, é sempre A). É o comportamento clássico da ABC.
+    const classe: ClasseAbc =
+      acumulado < corteA - 1e-9 ? 'A' : acumulado < corteB - 1e-9 ? 'B' : 'C';
+    acumulado += participacao_pct;
+    contagem[classe] += 1;
+    gasto[classe] += e.gasto;
+    return {
+      chave: e.chave,
+      rotulo: e.rotulo,
+      gasto: e.gasto,
+      participacao_pct: Math.round(participacao_pct * 10) / 10,
+      acumulado_pct: Math.round(Math.min(acumulado, 100) * 10) / 10,
+      classe,
+    };
+  });
+
+  return { itens, total: Math.round(total), contagem, gasto };
+}
+
+/** Mês (AAAA-MM) de uma data ISO no fuso do Brasil (mesma conta da serieMensal). */
+function mesBr(data: string): string | null {
+  const t = tempo(data);
+  if (t == null) return null;
+  const d = new Date(t - 3 * 60 * 60 * 1000);
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+export interface PontoCpi {
+  mes: string;
+  /** Índice (base 100 no 1º mês). null = cesta vazia naquele mês. */
+  indice: number | null;
+  /** Quantos produtos casaram com a base neste mês. */
+  itens: number;
+}
+
+export interface ResumoCpi {
+  base_mes: string | null;
+  indice_atual: number | null;
+  /** Variação acumulada vs base, em % (indice_atual − 100). */
+  variacao_pct: number | null;
+  serie: PontoCpi[];
+  /** Produtos que mais puxaram o índice (variação vs base × peso na cesta). */
+  puxadores: { descricao: string; variacao_pct: number; peso_pct: number }[];
+}
+
+/**
+ * ÍNDICE DE PREÇO DA CESTA (CPI próprio) — a inflação REAL do que a empresa
+ * compra, isolada de "comprei mais/menos". Método matched-basket de Laspeyres:
+ * pra cada mês só entram os produtos que também existiam no mês-BASE, e o peso é
+ * a quantidade comprada na base (cesta fixa). Assim o índice sobe só quando o
+ * PREÇO sobe, não quando o volume muda. 100 = igual à base. Preço do produto no
+ * mês = mediana dos unitários (sem artefato de escala). Casa por chaveProduto.
+ */
+export function indiceCestaCpi(itens: ItemHistorico[], opts: { agora: number; meses: number }): ResumoCpi {
+  const meses = Math.max(1, Math.min(opts.meses, 60));
+  const fim = new Date(opts.agora - 3 * 60 * 60 * 1000);
+  const chavesMes: string[] = [];
+  for (let i = meses - 1; i >= 0; i--) {
+    const d = new Date(Date.UTC(fim.getUTCFullYear(), fim.getUTCMonth() - i, 1));
+    chavesMes.push(`${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`);
+  }
+  const dentro = new Set(chavesMes);
+
+  // produto -> mês -> { precos[], qtd }
+  const porProduto = new Map<string, { descricao: string; meses: Map<string, { precos: number[]; qtd: number }> }>();
+  for (const it of itens) {
+    if (!(it.preco > 0)) continue;
+    const chave = chaveProduto(it);
+    if (!chave) continue;
+    const mes = mesBr(it.data);
+    if (!mes || !dentro.has(mes)) continue;
+    let p = porProduto.get(chave);
+    if (!p) {
+      p = { descricao: limparNomeProduto(it.descricao) || it.descricao, meses: new Map() };
+      porProduto.set(chave, p);
+    }
+    let m = p.meses.get(mes);
+    if (!m) {
+      m = { precos: [], qtd: 0 };
+      p.meses.set(mes, m);
+    }
+    m.precos.push(it.preco);
+    m.qtd += it.quantidade > 0 ? it.quantidade : 0;
+  }
+
+  // Preço mensal (mediana, sem artefato) por produto.
+  const precoMes = new Map<string, Map<string, { preco: number; qtd: number }>>();
+  for (const [chave, p] of porProduto) {
+    const mm = new Map<string, { preco: number; qtd: number }>();
+    for (const [mes, m] of p.meses) {
+      const limpos = filtrarArtefatosDeEscala(m.precos);
+      const preco = mediana(limpos.length ? limpos : m.precos);
+      if (preco > 0) mm.set(mes, { preco, qtd: m.qtd });
+    }
+    if (mm.size) precoMes.set(chave, mm);
+  }
+
+  // Mês-base = 1º mês da janela com algum produto precificado.
+  const baseMes = chavesMes.find((mes) => [...precoMes.values()].some((mm) => mm.has(mes))) ?? null;
+  if (!baseMes) {
+    return {
+      base_mes: null,
+      indice_atual: null,
+      variacao_pct: null,
+      serie: chavesMes.map((mes) => ({ mes, indice: null, itens: 0 })),
+      puxadores: [],
+    };
+  }
+
+  // Peso da cesta = quantidade do produto no mês-base (Laspeyres). Sem qtd, peso 1.
+  const cesta: { chave: string; descricao: string; precoBase: number; peso: number }[] = [];
+  for (const [chave, mm] of precoMes) {
+    const base = mm.get(baseMes);
+    if (!base) continue;
+    cesta.push({
+      chave,
+      descricao: porProduto.get(chave)?.descricao ?? chave,
+      precoBase: base.preco,
+      peso: base.qtd > 0 ? base.qtd : 1,
+    });
+  }
+
+  const denom = cesta.reduce((s, c) => s + c.precoBase * c.peso, 0);
+  const serie: PontoCpi[] = chavesMes.map((mes) => {
+    if (mes < baseMes) return { mes, indice: null, itens: 0 };
+    let num = 0;
+    let base = 0;
+    let n = 0;
+    for (const c of cesta) {
+      const pt = precoMes.get(c.chave)?.get(mes);
+      if (!pt) continue; // só produtos presentes neste mês E na base (matched)
+      num += pt.preco * c.peso;
+      base += c.precoBase * c.peso;
+      n += 1;
+    }
+    if (base <= 0) return { mes, indice: null, itens: 0 };
+    return { mes, indice: Math.round((num / base) * 1000) / 10, itens: n };
+  });
+
+  const ultimo = [...serie].reverse().find((p) => p.indice != null) ?? null;
+  const indice_atual = ultimo?.indice ?? null;
+
+  const puxadores = ultimo
+    ? cesta
+        .map((c) => {
+          const pt = precoMes.get(c.chave)?.get(ultimo.mes);
+          if (!pt) return null;
+          const variacao_pct = Math.round((pt.preco / c.precoBase - 1) * 1000) / 10;
+          const peso_pct = denom > 0 ? Math.round(((c.precoBase * c.peso) / denom) * 1000) / 10 : 0;
+          return { descricao: c.descricao, variacao_pct, peso_pct };
+        })
+        .filter((x): x is NonNullable<typeof x> => x != null && x.variacao_pct !== 0)
+        .sort((a, b) => Math.abs(b.variacao_pct * b.peso_pct) - Math.abs(a.variacao_pct * a.peso_pct))
+        .slice(0, 8)
+    : [];
+
+  return {
+    base_mes: baseMes,
+    indice_atual,
+    variacao_pct: indice_atual != null ? Math.round((indice_atual - 100) * 10) / 10 : null,
+    serie,
+    puxadores,
+  };
+}
+
+// ===========================================================================
+// Fatia 4 (resto) — Cubo de gastos (cross-tab) + Consolidação de fornecedores.
+// ===========================================================================
+
+export type EixoCubo = 'fornecedor' | 'categoria' | 'modelo';
+
+export interface CelulaCubo {
+  coluna: string;
+  gasto: number;
+}
+export interface LinhaCubo {
+  rotulo: string;
+  total: number;
+  celulas: CelulaCubo[];
+}
+export interface ResumoCubo {
+  linha_eixo: EixoCubo;
+  coluna_eixo: EixoCubo;
+  colunas: string[]; // top-N + "outros", na ordem
+  linhas: LinhaCubo[];
+  total: number;
+}
+
+/** Rótulo do item num eixo do cubo. */
+function eixoRotulo(it: ItemHistorico, eixo: EixoCubo): string {
+  if (eixo === 'fornecedor') return it.fornecedor ?? raizCnpj(it.cnpj) ?? '—';
+  if (eixo === 'categoria') return it.categoria_confirmada ?? 'sem categoria';
+  return it.modelo ?? 'sem veículo';
+}
+
+/**
+ * CUBO de gastos: cruza DOIS eixos (fornecedor × categoria × veículo) numa
+ * tabela. `linha` e `coluna` escolhem os eixos; as colunas são as top-N por
+ * gasto + "outros" (pra não explodir a largura). gasto = preço × quantidade.
+ */
+export function spendCube(
+  itens: ItemHistorico[],
+  linha: EixoCubo,
+  coluna: EixoCubo,
+  opts?: { topColunas?: number }
+): ResumoCubo {
+  const topN = opts?.topColunas ?? 8;
+  const totalColuna = new Map<string, number>();
+  const grade = new Map<string, Map<string, number>>();
+  let total = 0;
+
+  for (const it of itens) {
+    const gasto = it.preco > 0 && it.quantidade > 0 ? it.preco * it.quantidade : 0;
+    if (gasto <= 0) continue;
+    const rl = eixoRotulo(it, linha);
+    const rc = eixoRotulo(it, coluna);
+    total += gasto;
+    totalColuna.set(rc, (totalColuna.get(rc) ?? 0) + gasto);
+    let m = grade.get(rl);
+    if (!m) {
+      m = new Map();
+      grade.set(rl, m);
+    }
+    m.set(rc, (m.get(rc) ?? 0) + gasto);
+  }
+
+  // Colunas: top-N por gasto; o resto vira "outros".
+  const colsOrdenadas = [...totalColuna.entries()].sort((a, b) => b[1] - a[1]);
+  const principais = colsOrdenadas.slice(0, topN).map(([c]) => c);
+  const temOutros = colsOrdenadas.length > topN;
+  const setPrincipais = new Set(principais);
+  const colunas = temOutros ? [...principais, 'outros'] : principais;
+
+  const linhas: LinhaCubo[] = [...grade.entries()]
+    .map(([rotulo, m]) => {
+      const celulas: CelulaCubo[] = colunas.map((c) => {
+        if (c === 'outros' && temOutros) {
+          let soma = 0;
+          for (const [k, v] of m) if (!setPrincipais.has(k)) soma += v;
+          return { coluna: c, gasto: Math.round(soma) };
+        }
+        return { coluna: c, gasto: Math.round(m.get(c) ?? 0) };
+      });
+      const totalLinha = celulas.reduce((s, x) => s + x.gasto, 0);
+      return { rotulo, total: totalLinha, celulas };
+    })
+    .sort((a, b) => b.total - a.total);
+
+  return { linha_eixo: linha, coluna_eixo: coluna, colunas, linhas, total: Math.round(total) };
+}
+
+export interface ConsolidacaoCategoria {
+  categoria: string;
+  gasto_total: number;
+  /** Quantas EMPRESAS (raízes) fornecem nessa categoria. */
+  fornecedores: number;
+  /** Fatia de gasto dos 2 maiores (%) — alta = já concentrado; baixa = pulverizado. */
+  concentracao_pct: number;
+  /** Quem mais fornece na categoria. */
+  lider: string | null;
+  /** Economia/ano ao consolidar no mais barato os itens comparáveis (centavos). */
+  economia_anual: number;
+}
+
+/**
+ * CONSOLIDAÇÃO de fornecedores por categoria: mostra onde a compra está
+ * pulverizada e quanto dá pra economizar juntando no mais barato. A economia
+ * reusa `compararProdutosEntreFornecedores` (mesmo motor da lente "onde
+ * economizar"), restrito aos itens da categoria. Ordena por economia potencial.
+ */
+export function consolidacaoFornecedor(itens: ItemHistorico[]): ConsolidacaoCategoria[] {
+  const porCat = new Map<string, ItemHistorico[]>();
+  for (const it of itens) {
+    if (!(it.preco > 0 && it.quantidade > 0)) continue;
+    const cat = it.categoria_confirmada ?? 'sem categoria';
+    const lista = porCat.get(cat) ?? [];
+    lista.push(it);
+    porCat.set(cat, lista);
+  }
+
+  const resultado: ConsolidacaoCategoria[] = [];
+  for (const [categoria, lista] of porCat) {
+    const gastoPorForn = new Map<string, { nome: string; gasto: number }>();
+    let gasto_total = 0;
+    for (const it of lista) {
+      const gasto = it.preco * it.quantidade;
+      gasto_total += gasto;
+      const raiz = raizCnpj(it.cnpj) || '—';
+      const a = gastoPorForn.get(raiz) ?? { nome: it.fornecedor ?? raiz, gasto: 0 };
+      a.gasto += gasto;
+      if (it.fornecedor) a.nome = it.fornecedor;
+      gastoPorForn.set(raiz, a);
+    }
+    const ordenados = [...gastoPorForn.values()].sort((a, b) => b.gasto - a.gasto);
+    const top2 = ordenados.slice(0, 2).reduce((s, f) => s + f.gasto, 0);
+    const economia_anual = compararProdutosEntreFornecedores(lista).reduce((s, op) => s + op.economia_anual, 0);
+    resultado.push({
+      categoria,
+      gasto_total: Math.round(gasto_total),
+      fornecedores: ordenados.length,
+      concentracao_pct: gasto_total > 0 ? Math.round((top2 / gasto_total) * 100) : 0,
+      lider: ordenados[0]?.nome ?? null,
+      economia_anual: Math.round(economia_anual),
+    });
+  }
+
+  return resultado.sort((a, b) => b.economia_anual - a.economia_anual || b.gasto_total - a.gasto_total);
 }

@@ -5,13 +5,19 @@
 // REGRA DE OURO do projeto (D1 nos EUA, ~120ms por viagem): uma consulta só,
 // tudo derivado em memória depois.
 import {
+  avaliarItemNaEntrada,
+  avaliarPrecosAcordados,
   classificarPeca,
   limparNomeProduto,
   normalizarModelo,
   precoUnitarioCentavos,
+  raizCnpj,
   unidadeCanonica,
+  type AchadoCusto,
   type CompraDePeca,
+  type FuroAcordado,
   type ItemHistorico,
+  type PrecoAcordado,
   type RegraCategoriaPeca,
 } from './custo.ts';
 
@@ -231,6 +237,150 @@ export async function carregarComprasDePeca(db: D1Database): Promise<CompraDePec
     });
   }
   return compras;
+}
+
+/**
+ * Roda a TRÍADE do custo (preço justo, excesso, custo futuro, contestação) em
+ * cada item de UMA nota contra o histórico do MESMO produto (emitente_cnpj +
+ * código) na nota_itens — a mesma lógica do painel `GET /:id/custo`, extraída
+ * aqui pra ser reusada também no gancho de entrada (aviso "preço acima do
+ * padrão"). Só item com código e 3+ compras anteriores acusa (nunca no escuro).
+ * Duas viagens ao D1 no máximo (a nota + o histórico dos códigos dela).
+ */
+export async function avaliarCustoDaNota(
+  db: D1Database,
+  notaId: string
+): Promise<{ fornecedor: string | null; total_itens: number; com_codigo: number; achados: AchadoCusto[] }> {
+  const nota = await db
+    .prepare('SELECT id, emitente_cnpj, emitente_nome, criada_em FROM notas WHERE id = ?')
+    .bind(notaId)
+    .first<{ id: string; emitente_cnpj: string | null; emitente_nome: string | null; criada_em: string }>();
+  if (!nota) return { fornecedor: null, total_itens: 0, com_codigo: 0, achados: [] };
+
+  const { results: itens } = await db
+    .prepare(
+      `SELECT codigo, descricao, unidade, quantidade_e4, valor_unitario_e6, valor_total
+         FROM nota_itens WHERE nota_id = ? ORDER BY indice`
+    )
+    .bind(notaId)
+    .all<{
+      codigo: string | null;
+      descricao: string;
+      unidade: string | null;
+      quantidade_e4: number | null;
+      valor_unitario_e6: number | null;
+      valor_total: number | null;
+    }>();
+
+  const codigos = [...new Set(itens.map((i) => i.codigo).filter((x): x is string => !!x))];
+
+  // Histórico de compras do MESMO fornecedor pros códigos desta nota, ANTES dela.
+  const historicoPorCodigo = new Map<string, { data: string; preco: number; quantidade: number }[]>();
+  if (nota.emitente_cnpj && codigos.length > 0) {
+    const marcadores = codigos.map(() => '?').join(',');
+    const { results: hist } = await db
+      .prepare(
+        `SELECT i.codigo, i.criada_em, i.quantidade_e4, i.valor_unitario_e6, i.valor_total
+           FROM nota_itens i
+           JOIN notas n ON n.id = i.nota_id
+          WHERE i.emitente_cnpj = ? AND i.nota_id != ? AND i.criada_em < ?
+            AND n.descartada = 0
+            AND i.codigo IN (${marcadores})`
+      )
+      .bind(nota.emitente_cnpj, notaId, nota.criada_em, ...codigos)
+      .all<{
+        codigo: string;
+        criada_em: string;
+        quantidade_e4: number | null;
+        valor_unitario_e6: number | null;
+        valor_total: number | null;
+      }>();
+    for (const h of hist) {
+      const preco = precoUnitarioCentavos(h.valor_total, h.quantidade_e4, h.valor_unitario_e6);
+      if (preco == null) continue;
+      const lista = historicoPorCodigo.get(h.codigo) ?? [];
+      lista.push({
+        data: h.criada_em,
+        preco,
+        quantidade: h.quantidade_e4 != null && h.quantidade_e4 > 0 ? h.quantidade_e4 / 10000 : 0,
+      });
+      historicoPorCodigo.set(h.codigo, lista);
+    }
+  }
+
+  const achados: AchadoCusto[] = [];
+  for (const item of itens) {
+    if (!item.codigo) continue;
+    const precoAtual = precoUnitarioCentavos(item.valor_total, item.quantidade_e4, item.valor_unitario_e6);
+    if (precoAtual == null) continue;
+    const achado = avaliarItemNaEntrada({
+      descricao: item.descricao,
+      unidade: item.unidade,
+      preco_atual: precoAtual,
+      quantidade_atual: item.quantidade_e4 != null && item.quantidade_e4 > 0 ? item.quantidade_e4 / 10000 : 0,
+      historico: historicoPorCodigo.get(item.codigo) ?? [],
+    });
+    if (achado) achados.push(achado);
+  }
+
+  // Mais graves (maior custo futuro) primeiro.
+  achados.sort((a, b) => b.custo_futuro_12m - a.custo_futuro_12m);
+  return { fornecedor: nota.emitente_nome, total_itens: itens.length, com_codigo: codigos.length, achados };
+}
+
+/**
+ * Compara os itens de UMA nota com os preços ACORDADOS do fornecedor (casados
+ * pela RAIZ do CNPJ) e devolve os furos (pagou acima do combinado). Usado pelo
+ * gancho de entrada (aviso 'preco_acordado_furado'). Duas viagens no máximo.
+ */
+export async function avaliarAcordadosDaNota(
+  db: D1Database,
+  notaId: string
+): Promise<{ fornecedor: string | null; furos: FuroAcordado[] }> {
+  const nota = await db
+    .prepare('SELECT emitente_cnpj, emitente_nome, data_emissao FROM notas WHERE id = ?')
+    .bind(notaId)
+    .first<{ emitente_cnpj: string | null; emitente_nome: string | null; data_emissao: string | null }>();
+  if (!nota || !nota.emitente_cnpj) return { fornecedor: nota?.emitente_nome ?? null, furos: [] };
+
+  const raiz = raizCnpj(nota.emitente_cnpj);
+  const [itensRes, acordosRes] = await db.batch<Record<string, unknown>>([
+    db.prepare(
+      `SELECT descricao, ncm, unidade, quantidade_e4, valor_unitario_e6, valor_total
+         FROM nota_itens WHERE nota_id = ? ORDER BY indice`
+    ).bind(notaId),
+    db.prepare(
+      `SELECT id, descricao, nome_norm, ncm, numero_peca, preco_centavos, unidade, vigente_de
+         FROM precos_acordados WHERE cnpj_raiz = ?`
+    ).bind(raiz),
+  ]);
+
+  const acordos = (acordosRes.results ?? []) as unknown as PrecoAcordado[];
+  if (acordos.length === 0) return { fornecedor: nota.emitente_nome, furos: [] };
+
+  const itens = ((itensRes.results ?? []) as unknown as Array<{
+    descricao: string;
+    ncm: string | null;
+    unidade: string | null;
+    quantidade_e4: number | null;
+    valor_unitario_e6: number | null;
+    valor_total: number | null;
+  }>)
+    .map((i) => {
+      const preco = precoUnitarioCentavos(i.valor_total, i.quantidade_e4, i.valor_unitario_e6);
+      if (preco == null) return null;
+      return {
+        descricao: i.descricao,
+        ncm: i.ncm,
+        unidade: i.unidade,
+        preco_atual: preco,
+        quantidade_atual: i.quantidade_e4 != null && i.quantidade_e4 > 0 ? i.quantidade_e4 / 10000 : 0,
+      };
+    })
+    .filter((x): x is NonNullable<typeof x> => x != null);
+
+  const furos = avaliarPrecosAcordados(itens, acordos, { data: nota.data_emissao });
+  return { fornecedor: nota.emitente_nome, furos };
 }
 
 /** Converte a linha do banco na regra que o motor puro entende. */

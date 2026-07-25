@@ -727,11 +727,21 @@ export default function ListaNotas() {
 
   return (
     <div className="animate-fade-in space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-[var(--texto)]">Notas</h1>
-        <p className="mt-1 text-sm text-[var(--texto-2)]">
-          Acompanhe as notas fiscais enviadas para autorização.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight text-[var(--texto)]">Notas</h1>
+          <p className="mt-1 text-sm text-[var(--texto-2)]">
+            Acompanhe as notas fiscais enviadas para autorização.
+          </p>
+        </div>
+        {/* Lixeira da importação (24/07/2026): o que a porta automática filtrou
+            fica revisável lá — fim do descarte silencioso. */}
+        <Link
+          to="/lixeira"
+          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] px-4 text-sm font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil)]"
+        >
+          ♻️ Lixeira da importação
+        </Link>
       </div>
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">

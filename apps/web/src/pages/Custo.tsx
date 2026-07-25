@@ -34,10 +34,22 @@ import type {
   PeriodoVeiculo,
   RankingFornecedor,
   TrocaPrecipitada,
+  EixoAbc,
+  EixoCubo,
+  NivelBenford,
 } from '../lib/api'
 import {
   useComparacaoCusto,
   useMovimentoCusto,
+  usePpvCusto,
+  useMaverickCusto,
+  useAbcCusto,
+  useCpiCusto,
+  useCuboCusto,
+  useConsolidacaoCusto,
+  useRoiCusto,
+  useBenfordCusto,
+  useAcionarAchado,
   usePainelCusto,
   useCustoVeiculos,
   useSerieCusto,
@@ -66,9 +78,11 @@ import {
   CaretDown,
   CaretRight,
   ChartBar,
+  CurrencyDollar,
   Equals,
   Eye,
   Gear,
+  HandCoins,
   MagnifyingGlass,
   Medal,
   PiggyBank,
@@ -87,6 +101,91 @@ import { useTitulo } from '../lib/titulo'
 /** R$ a partir de centavos. */
 function reais(centavos: number): string {
   return (centavos / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })
+}
+
+/** 'AAAA-MM' → 'mmm/aa' (ex.: '2026-07' → 'jul/26'). Vazio vira '—'. */
+const MESES_CURTOS = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez']
+function mesCurtoBr(mes: string | null): string {
+  if (!mes) return '—'
+  const [ano, m] = mes.split('-')
+  const i = Number(m) - 1
+  return i >= 0 && i < 12 ? `${MESES_CURTOS[i]}/${ano.slice(2)}` : mes
+}
+
+/** Rótulo de um eixo do cubo. */
+function rotuloEixoCubo(e: EixoCubo): string {
+  return e === 'fornecedor' ? 'Fornecedor' : e === 'categoria' ? 'Categoria' : 'Veículo'
+}
+
+/** Seletor de eixo do cubo (3 pílulas; desabilita o eixo já usado no outro lado). */
+function SeletorEixoCubo({
+  valor,
+  aoMudar,
+  outro,
+}: {
+  valor: EixoCubo
+  aoMudar: (e: EixoCubo) => void
+  outro: EixoCubo
+}) {
+  const eixos: EixoCubo[] = ['categoria', 'fornecedor', 'modelo']
+  return (
+    <span className="inline-flex gap-1">
+      {eixos.map((e) => (
+        <button
+          key={e}
+          type="button"
+          disabled={e === outro}
+          onClick={() => aoMudar(e)}
+          className={`rounded-full px-3 py-1 text-xs font-medium transition ${
+            valor === e
+              ? 'bg-[var(--marca)] text-white'
+              : e === outro
+                ? 'cursor-not-allowed text-[var(--texto-3)]'
+                : 'bg-[var(--fundo-sutil)] text-[var(--texto-2)] hover:text-[var(--texto)]'
+          }`}
+        >
+          {rotuloEixoCubo(e)}
+        </button>
+      ))}
+    </span>
+  )
+}
+
+/** Botãozinho "Agi nisso" (registra a ação no ROI). Vira "✓ marcado" no clique. */
+function BotaoAgi({ onAgir }: { onAgir: () => void }) {
+  const [feito, setFeito] = useState(false)
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation()
+        if (!feito) {
+          onAgir()
+          setFeito(true)
+        }
+      }}
+      disabled={feito}
+      className={`whitespace-nowrap rounded-full px-3 py-1 text-xs font-medium transition ${
+        feito
+          ? 'bg-teal-100 text-teal-700'
+          : 'bg-[var(--fundo-sutil)] text-[var(--texto-2)] hover:bg-[var(--marca)] hover:text-white'
+      }`}
+    >
+      {feito ? '✓ marcado' : 'Agi nisso'}
+    </button>
+  )
+}
+
+/** Selo do nível de conformidade com Benford. */
+function SeloBenford({ nivel }: { nivel: NivelBenford }) {
+  const mapa: Record<NivelBenford, { label: string; classe: string }> = {
+    conforme: { label: 'na curva', classe: 'bg-teal-100 text-teal-700' },
+    aceitavel: { label: 'aceitável', classe: 'bg-teal-100 text-teal-700' },
+    marginal: { label: 'no limite', classe: 'bg-amber-100 text-amber-700' },
+    fora: { label: 'fora da curva', classe: 'bg-red-100 text-red-700' },
+  }
+  const s = mapa[nivel]
+  return <span className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-semibold ${s.classe}`}>{s.label}</span>
 }
 
 /** R$ por unidade (arredonda o centavo — preço unitário pode ser fracionário). */
@@ -110,8 +209,9 @@ const PERIODOS_VEIC: { valor: PeriodoVeiculo; label: string }[] = [
   { valor: 'tudo', label: 'Tudo' },
 ]
 
-function CardVeiculo({ v, alto }: { v: CustoVeiculo; alto: boolean }) {
+function CardVeiculo({ v }: { v: CustoVeiculo }) {
   const [aberto, setAberto] = useState(false)
+  const alto = v.alto // outlier de Tukey, calculado no servidor
   const subindo = v.variacao_pct != null && v.variacao_pct >= 20
   return (
     <div className={`card border p-5 ${alto ? 'border-red-200' : 'border-[var(--separador)]/70'}`}>
@@ -548,8 +648,16 @@ function CardTroca({ t }: { t: TrocaPrecipitada }) {
 }
 
 type Aba =
+  | 'ppv'
+  | 'maverick'
   | 'geral'
   | 'categoria-gasto'
+  | 'abc'
+  | 'cpi'
+  | 'cubo'
+  | 'consolidacao'
+  | 'roi'
+  | 'benford'
   | 'economizar'
   | 'mudou'
   | 'melhorou'
@@ -565,7 +673,7 @@ type IconePhosphor = typeof ChartBar
 
 /** Os quatro assuntos da área. Cada um responde UMA pergunta e guarda suas
  *  lentes por dentro — em vez de nove abas numa fila só. */
-type Grupo = 'panorama' | 'preco' | 'fornecedores' | 'frota' | 'itens' | 'veiculos'
+type Grupo = 'placar' | 'panorama' | 'preco' | 'fornecedores' | 'frota' | 'itens' | 'veiculos'
 
 const GRUPOS: {
   valor: Grupo
@@ -575,6 +683,18 @@ const GRUPOS: {
   lentes: { valor: Aba; label: string; Icone: IconePhosphor }[]
 }[] = [
   {
+    valor: 'placar',
+    label: 'Placar',
+    pergunta: 'Quanto paguei a mais?',
+    Icone: CurrencyDollar,
+    lentes: [
+      { valor: 'ppv', label: 'PPV — pago acima do padrão', Icone: CurrencyDollar },
+      { valor: 'maverick', label: 'Compra fora do padrão', Icone: HandCoins },
+      { valor: 'roi', label: 'ROI — quanto o Olho rendeu', Icone: PiggyBank },
+      { valor: 'benford', label: 'Benford — valores suspeitos', Icone: Eye },
+    ],
+  },
+  {
     valor: 'panorama',
     label: 'Panorama',
     pergunta: 'Quanto eu gastei e pra onde foi?',
@@ -582,6 +702,10 @@ const GRUPOS: {
     lentes: [
       { valor: 'geral', label: 'Visão geral', Icone: ChartBar },
       { valor: 'categoria-gasto', label: 'Por categoria', Icone: Tag },
+      { valor: 'abc', label: 'Curva ABC (80/20)', Icone: ChartBar },
+      { valor: 'cpi', label: 'Inflação da minha cesta', Icone: TrendUp },
+      { valor: 'cubo', label: 'Cubo de gastos', Icone: ChartBar },
+      { valor: 'consolidacao', label: 'Consolidar fornecedores', Icone: Storefront },
     ],
   },
   {
@@ -716,6 +840,15 @@ function GastoPorCategoria({ dados }: { dados: GastoCategoriaResp }) {
         Só o que é <strong>peça itemizada</strong> (NF-e) entra aqui. O gasto com serviço (NFS-e) e
         com nota sem itens aparece à parte, no card acima — não some, mas não tem peça pra comparar.
       </p>
+
+      {dados.capex.total > 0 && (
+        <div className="card border border-[var(--separador)]/70 bg-[var(--fundo-2)]/40 p-3 text-sm text-[var(--texto-2)]">
+          🚚 <strong className="text-[var(--texto-medio)]">{reais(dados.capex.total)}</strong> em{' '}
+          aquisição de veículo{dados.capex.notas === 1 ? '' : 's'} ({dados.capex.itens} ite
+          {dados.capex.itens === 1 ? 'm' : 'ns'}) fica <strong>fora</strong> destas categorias — é
+          compra de bem (capex), não custo de operação.
+        </div>
+      )}
 
       {/* Quando a maior fatia é "não classificado", o painel só fica útil depois
           de categorizar — então esse é o empurrão pra a aba certa. */}
@@ -879,6 +1012,11 @@ function SinoCusto({
 /** Lentes que listam item a item — são as que têm busca, modo e paginação. */
 function ehLenteDePreco(aba: Aba): boolean {
   return aba === 'economizar' || aba === 'mudou' || aba === 'melhorou'
+}
+
+/** Lentes do Placar (PPV/Maverick): período longo próprio, busca e paginação. */
+function ehLentePlacar(aba: Aba): boolean {
+  return aba === 'ppv' || aba === 'maverick'
 }
 
 /**
@@ -1088,9 +1226,19 @@ function LinhaComparacao({
         <td className="px-4 py-3">
           <div className="flex flex-wrap items-center gap-1">
             <Selo estado={l.estado} />
-            {l.suspeita_item_diferente && (
+            {l.alerta_identidade === 'erro_quantidade' && (
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-red-100 px-2.5 py-0.5 text-xs font-semibold text-red-700">
+                <Warning size={12} weight="fill" />Quantidade errada?
+              </span>
+            )}
+            {l.alerta_identidade === 'suspeita' && (
               <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-800">
                 <Warning size={12} weight="fill" />É a mesma peça?
+              </span>
+            )}
+            {l.alerta_identidade === 'conferir' && (
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-100 px-2.5 py-0.5 text-xs font-semibold text-sky-700">
+                <Warning size={12} />confira a peça
               </span>
             )}
           </div>
@@ -1314,6 +1462,9 @@ export default function Custo() {
   const setCustoFiltro = useTelas((s) => s.setCustoFiltro)
   const limparFiltrosCusto = useTelas((s) => s.limparFiltrosCusto)
   const [produtoAberto, setProdutoAberto] = useState<string | null>(null)
+  const [eixoAbc, setEixoAbc] = useState<EixoAbc>('produto')
+  const [cuboLinha, setCuboLinha] = useState<EixoCubo>('categoria')
+  const [cuboColuna, setCuboColuna] = useState<EixoCubo>('fornecedor')
   const [fornA, setFornA] = useState('')
   const [fornB, setFornB] = useState('')
   /** Escapatória: mostrar no 2º seletor até quem não tem item em comum. */
@@ -1332,8 +1483,8 @@ export default function Custo() {
   const grupoAtual = GRUPOS.find((g) => g.valor === grupo) ?? GRUPOS[0]
   /** Grupos que embutem uma tela inteira (Itens/Veículos) — sem barra de custo. */
   const ehAreaEmbutida = aba === 'itens' || aba === 'veiculos'
-  /** O período que vale na lente aberta (as de preço têm o seu). */
-  const periodoAtivo = ehLenteDePreco(aba) ? periodoPreco : periodo
+  /** O período que vale na lente aberta (as de preço e o Placar têm o seu). */
+  const periodoAtivo = ehLenteDePreco(aba) || ehLentePlacar(aba) ? periodoPreco : periodo
 
   const [sinoAberto, setSinoAberto] = useState(false)
   const { data: alertas } = useAlertasCusto()
@@ -1390,6 +1541,16 @@ export default function Custo() {
     aba === 'mudou' || aba === 'melhorou',
     controles,
   )
+  const { data: ppv, isFetching: buscandoPpv } = usePpvCusto(aba === 'ppv', controles)
+  const { data: maverick, isFetching: buscandoMaverick } = useMaverickCusto(aba === 'maverick', controles)
+  const { data: abc, isFetching: buscandoAbc } = useAbcCusto(eixoAbc, aba === 'abc', { dias: periodo })
+  const mesesCpi = periodo === 'tudo' ? 24 : periodo === 365 ? 12 : 6
+  const { data: cpi, isFetching: buscandoCpi } = useCpiCusto(mesesCpi, aba === 'cpi', { dias: periodo })
+  const { data: cubo, isFetching: buscandoCubo } = useCuboCusto(cuboLinha, cuboColuna, aba === 'cubo', { dias: periodo })
+  const { data: consolidacao, isFetching: buscandoConsol } = useConsolidacaoCusto(aba === 'consolidacao', { dias: periodo })
+  const { data: roi, isFetching: buscandoRoi } = useRoiCusto(12, aba === 'roi')
+  const { data: benford, isFetching: buscandoBenford } = useBenfordCusto(aba === 'benford')
+  const acionar = useAcionarAchado()
 
   const estado = data?.estado
   const placar = data?.placar
@@ -1404,31 +1565,35 @@ export default function Custo() {
     (paginaVeicSegura - 1) * porPaginaCusto,
     paginaVeicSegura * porPaginaCusto,
   )
-  const limiteAlto = (dadosVeic?.mediana ?? 0) * 2
 
   const mostraPeriodo =
     ehLenteDePreco(aba) ||
+    ehLentePlacar(aba) ||
     aba === 'categoria-gasto' ||
+    aba === 'abc' ||
+    aba === 'cpi' ||
+    aba === 'cubo' ||
+    aba === 'consolidacao' ||
     aba === 'veiculo' ||
     aba === 'modelo' ||
     aba === 'trocas' ||
     aba === 'fornecedores' ||
     aba === 'melhor'
   const mostraFiltroForn =
-    aba === 'geral' || aba === 'fornecedores' || ehLenteDePreco(aba)
+    aba === 'geral' || aba === 'fornecedores' || ehLenteDePreco(aba) || ehLentePlacar(aba)
   const mostraFiltroCategoria =
-    aba === 'fornecedores' || aba === 'melhor' || aba === 'modelo' || ehLenteDePreco(aba)
+    aba === 'fornecedores' || aba === 'melhor' || aba === 'modelo' || ehLenteDePreco(aba) || ehLentePlacar(aba)
   // Busca vale em toda lente que LISTA coisa; o "Só o que importa × Tudo" vale
   // onde existe estado (item, fornecedor, categoria) — na frota, quem manda é o
   // período, não faz sentido dizer que um caminhão é "neutro".
   const temBusca =
-    ehLenteDePreco(aba) || aba === 'fornecedores' || aba === 'melhor' || aba === 'trocas'
+    ehLenteDePreco(aba) || ehLentePlacar(aba) || aba === 'fornecedores' || aba === 'melhor' || aba === 'trocas'
   const temModo = ehLenteDePreco(aba) || aba === 'fornecedores' || aba === 'melhor'
   const temFiltroAtivo =
     !!fornecedorFiltro ||
     !!categoriaFiltro ||
     !!busca ||
-    (ehLenteDePreco(aba) ? periodoPreco !== 'tudo' : periodo !== 90)
+    (ehLenteDePreco(aba) || ehLentePlacar(aba) ? periodoPreco !== 'tudo' : periodo !== 90)
 
   // Quem dá pra comparar com o 1º fornecedor escolhido (o servidor conta os
   // itens em comum); sem escolha, a lista inteira.
@@ -1672,6 +1837,292 @@ export default function Custo() {
       )}
 
       {/* ---------------- VISÃO GERAL ---------------- */}
+      {/* ---------------- PPV — pago acima do padrão ---------------- */}
+      {aba === 'ppv' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <Tile rotulo="Pago acima do padrão" valor={reais(ppv?.total_acima ?? 0)} cor="text-red-600" />
+            <Tile
+              rotulo="Líquido (acima − abaixo)"
+              valor={reais(ppv?.total_liquido ?? 0)}
+              cor={(ppv?.total_liquido ?? 0) > 0 ? 'text-red-600' : 'text-green-600'}
+            />
+            <Tile rotulo="Produtos analisados" valor={String(ppv?.produtos_analisados ?? 0)} />
+          </div>
+          <p className="text-xs text-[var(--texto-2)]">
+            <strong>Preço-padrão</strong> = o que você costuma pagar por cada item (a mediana do seu
+            histórico). O PPV soma o quanto cada compra veio acima disso.{' '}
+            {ppv?.produtos_sem_base
+              ? `${ppv.produtos_sem_base} produto(s) ficaram de fora por histórico curto — o sistema não afirma padrão no escuro.`
+              : ''}
+          </p>
+          {(ppv?.serie.length ?? 0) > 0 && (
+            <SecaoRecolhivel id="custo-ppv-serie" titulo="Pago a mais mês a mês">
+              <GraficoBarrasHorizontais
+                dados={(ppv?.serie ?? []).map((p) => ({ nome: p.mes, total: p.acima }))}
+                cor="#C0453B"
+              />
+            </SecaoRecolhivel>
+          )}
+          {(ppv?.ofensores.length ?? 0) > 0 ? (
+            <>
+              <Tabela colunas={['Produto', 'Fornecedor', 'Padrão', 'Pago', 'Excesso', 'PPV']}>
+                {(ppv?.ofensores ?? []).map((o) => (
+                  <tr
+                    key={`${o.chave}-${o.cnpj}`}
+                    onClick={() => setProdutoAberto(o.chave)}
+                    className="cursor-pointer border-t border-[var(--separador)] transition-colors hover:bg-[var(--fundo-sutil)]"
+                  >
+                    <td className="px-4 py-3">
+                      <p className="font-medium text-[var(--texto)]">{o.descricao || 'Produto'}</p>
+                      <p className="mt-0.5 text-xs text-[var(--texto-2)]">
+                        {o.compras} nota{o.compras === 1 ? '' : 's'} · {o.unidades} un
+                      </p>
+                    </td>
+                    <td className="px-4 py-3 text-[var(--texto-medio)]">{o.fornecedor ?? '—'}</td>
+                    <td className="dinheiro px-4 py-3 text-[var(--texto-medio)]">
+                      {reaisUn(o.preco_padrao, o.unidade)}
+                    </td>
+                    <td className="dinheiro px-4 py-3 font-medium text-[var(--texto)]">
+                      {reaisUn(o.preco_pago, o.unidade)}
+                    </td>
+                    <td className="px-4 py-3">
+                      <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-700">
+                        +{o.excesso_pct}%
+                      </span>
+                    </td>
+                    <td className="dinheiro px-4 py-3 font-semibold text-red-700">{reais(o.ppv)}</td>
+                  </tr>
+                ))}
+              </Tabela>
+              <Paginador
+                pagina={ppv?.paginacao.pagina ?? 1}
+                totalPaginas={ppv?.paginacao.total_paginas ?? 1}
+                total={ppv?.paginacao.total ?? 0}
+                onMudar={setPagina}
+                porPagina={porPaginaCusto}
+                onPorPagina={setPorPaginaCusto}
+                opcoesPorPagina={OPCOES_POR_PAGINA_CUSTO}
+              />
+            </>
+          ) : (
+            <div className="card p-6 text-center text-sm text-[var(--texto-2)]">
+              {buscandoPpv
+                ? 'Analisando…'
+                : busca
+                  ? 'Nada encontrado com esse texto.'
+                  : 'Nenhum item pago acima do padrão neste recorte. 👏'}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ---------------- MAVERICK — compra fora do padrão ---------------- */}
+      {aba === 'maverick' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <Tile rotulo="Deixado na mesa" valor={reais(maverick?.total_vazado ?? 0)} cor="text-red-600" />
+            <Tile rotulo="Casos" valor={String(maverick?.ofensores.length ?? 0)} />
+            <Tile rotulo="Produtos comparados" valor={String(maverick?.produtos_analisados ?? 0)} />
+          </div>
+          <p className="text-xs text-[var(--texto-2)]">
+            Compra feita do fornecedor <strong>mais caro</strong> existindo o mais barato conhecido pro
+            mesmo item. O sistema só aponta — trocar de fornecedor é decisão sua.
+          </p>
+          {(maverick?.serie.length ?? 0) > 0 && (
+            <SecaoRecolhivel id="custo-maverick-serie" titulo="Vazado mês a mês">
+              <GraficoBarrasHorizontais
+                dados={(maverick?.serie ?? []).map((p) => ({ nome: p.mes, total: p.vazado }))}
+                cor="#C0453B"
+              />
+            </SecaoRecolhivel>
+          )}
+          {(maverick?.ofensores.length ?? 0) > 0 ? (
+            <>
+              <Tabela colunas={['Produto', 'Comprou do (caro)', 'Preço dele', 'Mais barato', 'Excesso', 'Vazado', 'Agi nisso']}>
+                {(maverick?.ofensores ?? []).map((o) => (
+                  <tr
+                    key={`${o.chave}-${o.cnpj}`}
+                    onClick={() => setProdutoAberto(o.chave)}
+                    className="cursor-pointer border-t border-[var(--separador)] transition-colors hover:bg-[var(--fundo-sutil)]"
+                  >
+                    <td className="px-4 py-3">
+                      <p className="font-medium text-[var(--texto)]">{o.descricao || 'Produto'}</p>
+                      <p className="mt-0.5 text-xs text-[var(--texto-2)]">
+                        {o.compras} nota{o.compras === 1 ? '' : 's'} · {o.unidades} un
+                      </p>
+                    </td>
+                    <td className="px-4 py-3 text-[var(--texto-medio)]">{o.fornecedor ?? '—'}</td>
+                    <td className="dinheiro px-4 py-3 font-medium text-[var(--texto)]">
+                      {reaisUn(o.seu_preco, o.unidade)}
+                    </td>
+                    <td className="px-4 py-3">
+                      <span className="dinheiro font-medium text-green-700">
+                        {reaisUn(o.mais_barato_preco, o.unidade)}
+                      </span>
+                      <span className="ml-1 block text-xs text-[var(--texto-2)]">
+                        {o.mais_barato_fornecedor}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3">
+                      <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-700">
+                        +{o.excesso_pct}%
+                      </span>
+                    </td>
+                    <td className="dinheiro px-4 py-3 font-semibold text-red-700">{reais(o.vazado)}</td>
+                    <td className="px-4 py-3">
+                      <BotaoAgi
+                        onAgir={() =>
+                          acionar.mutate({
+                            chave: o.chave,
+                            descricao: o.descricao || 'Produto',
+                            fornecedor: o.mais_barato_fornecedor,
+                            origem: 'maverick',
+                            economia_estimada: o.vazado,
+                          })
+                        }
+                      />
+                    </td>
+                  </tr>
+                ))}
+              </Tabela>
+              <Paginador
+                pagina={maverick?.paginacao.pagina ?? 1}
+                totalPaginas={maverick?.paginacao.total_paginas ?? 1}
+                total={maverick?.paginacao.total ?? 0}
+                onMudar={setPagina}
+                porPagina={porPaginaCusto}
+                onPorPagina={setPorPaginaCusto}
+                opcoesPorPagina={OPCOES_POR_PAGINA_CUSTO}
+              />
+            </>
+          ) : (
+            <div className="card p-6 text-center text-sm text-[var(--texto-2)]">
+              {buscandoMaverick
+                ? 'Analisando…'
+                : busca
+                  ? 'Nada encontrado com esse texto.'
+                  : 'Nenhuma compra fora do padrão neste recorte. 👏'}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ---------------- ROI: quanto o Olho rendeu ---------------- */}
+      {aba === 'roi' && (
+        <div className="space-y-4">
+          <p className="text-sm text-[var(--texto-2)]">
+            O que o Olho já te devolveu: nas lentes de preço, o botão{' '}
+            <strong>"Agi nisso"</strong> marca aqui a economia que você foi atrás — pra medir o
+            retorno da ferramenta ao longo dos meses.
+          </p>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <Tile rotulo="Economia que você foi atrás (total)" valor={reais(roi?.total_economia ?? 0)} cor="text-teal-700" />
+            <Tile rotulo="Achados em que você agiu" valor={String(roi?.total_acoes ?? 0)} />
+          </div>
+          {buscandoRoi && !roi ? (
+            <div className="skeleton h-40 rounded-3xl" />
+          ) : (roi?.serie.some((p) => p.acoes > 0) ?? false) ? (
+            <div className="card p-4">
+              <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-[var(--texto-2)]">
+                Mês a mês
+              </p>
+              <div className="space-y-1">
+                {(roi?.serie ?? [])
+                  .filter((p) => p.acoes > 0)
+                  .map((p) => (
+                    <div key={p.mes} className="flex items-center gap-3 text-sm">
+                      <span className="w-16 shrink-0 text-[var(--texto-2)]">{mesCurtoBr(p.mes)}</span>
+                      <span className="flex-1 text-[var(--texto-2)]">
+                        {p.acoes} açã{p.acoes === 1 ? 'o' : 'es'}
+                      </span>
+                      <span className="shrink-0 font-medium text-teal-700">{reais(p.economia)}</span>
+                    </div>
+                  ))}
+              </div>
+            </div>
+          ) : (
+            <div className="card p-6 text-center text-sm text-[var(--texto-2)]">
+              Você ainda não marcou nenhuma ação. Abra "Compra fora do padrão" (no Placar) ou "Onde
+              economizar" e clique em <strong>"Agi nisso"</strong> quando for atrás de um preço.
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ---------------- BENFORD (forense) ---------------- */}
+      {aba === 'benford' && (
+        <div className="space-y-4">
+          <p className="text-sm text-[var(--texto-2)]">
+            A <strong>Lei de Benford</strong> diz que, em valores naturais, o 1º dígito 1 aparece ~30%
+            das vezes e o 9 só ~4,6%. Fornecedor cujos valores fogem MUITO dessa curva merece uma
+            olhada (arredondamento, repetição, valor fabricado). É só um <strong>indício</strong> — nunca prova.
+          </p>
+
+          {buscandoBenford && !benford ? (
+            <div className="skeleton h-72 rounded-3xl" />
+          ) : benford?.geral ? (
+            <>
+              <div className="card p-4">
+                <div className="mb-3 flex items-center justify-between">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-[var(--texto-2)]">
+                    Todas as notas ({benford.geral.total})
+                  </p>
+                  <SeloBenford nivel={benford.geral.nivel} />
+                </div>
+                <div className="space-y-1.5">
+                  {benford.geral.distribuicao.map((f) => (
+                    <div key={f.digito} className="flex items-center gap-2 text-xs">
+                      <span className="w-3 shrink-0 font-semibold text-[var(--texto)]">{f.digito}</span>
+                      <div className="relative h-4 flex-1 rounded bg-[var(--fundo-sutil)]">
+                        {/* esperado (marca fininha) */}
+                        <div className="absolute top-0 h-4 w-0.5 bg-[var(--texto-3)]" style={{ left: `${Math.min(f.esperado_pct * 3, 100)}%` }} title={`esperado ${f.esperado_pct}%`} />
+                        {/* observado (barra) */}
+                        <div className="h-4 rounded bg-[var(--marca)] opacity-70" style={{ width: `${Math.min(f.observado_pct * 3, 100)}%` }} />
+                      </div>
+                      <span className="w-24 shrink-0 text-right text-[var(--texto-2)]">
+                        {f.observado_pct}% <span className="text-[var(--texto-3)]">/ {f.esperado_pct}%</span>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+                <p className="mt-2 text-xs text-[var(--texto-3)]">Barra = observado · risquinho = esperado (Benford).</p>
+              </div>
+
+              {benford.fornecedores.filter((f) => f.suspeito).length > 0 ? (
+                <div>
+                  <p className="mb-2 text-sm font-medium text-[var(--texto)]">
+                    Fornecedores fora da curva (amostra ≥ {benford.min_amostra} notas)
+                  </p>
+                  <div className="card divide-y divide-[var(--separador)] overflow-hidden">
+                    {benford.fornecedores
+                      .filter((f) => f.suspeito)
+                      .map((f) => (
+                        <div key={f.raiz} className="flex items-center justify-between gap-3 px-4 py-3">
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-medium text-[var(--texto)]">{f.fornecedor}</p>
+                            <p className="text-xs text-[var(--texto-2)]">{f.total} notas · desvio {(f.mad * 100).toFixed(1)}%</p>
+                          </div>
+                          <SeloBenford nivel={f.nivel} />
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              ) : (
+                <div className="card p-6 text-center text-sm text-[var(--texto-2)]">
+                  Nenhum fornecedor com amostra grande foge da curva. 👍
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="card p-6 text-center text-sm text-[var(--texto-2)]">
+              Ainda há poucas notas pra a Lei de Benford dizer algo (preciso de pelo menos{' '}
+              {benford?.min_amostra ?? 50} valores). Volte quando entrarem mais.
+            </div>
+          )}
+        </div>
+      )}
+
       {aba === 'geral' &&
         (carregandoSerie || !serie ? (
           <div className="skeleton h-72 rounded-3xl" />
@@ -1727,6 +2178,229 @@ export default function Custo() {
         ) : (
           <GastoPorCategoria dados={gastoCat} />
         ))}
+
+      {/* ---------------- CURVA ABC (80/20) ---------------- */}
+      {aba === 'abc' && (
+        <div className="space-y-3">
+          <div className="flex gap-2">
+            {(['produto', 'fornecedor'] as EixoAbc[]).map((e) => (
+              <button
+                key={e}
+                type="button"
+                onClick={() => setEixoAbc(e)}
+                className={`rounded-full px-4 py-1.5 text-sm font-medium transition ${
+                  eixoAbc === e
+                    ? 'bg-[var(--marca)] text-white'
+                    : 'bg-[var(--fundo-sutil)] text-[var(--texto-2)] hover:text-[var(--texto)]'
+                }`}
+              >
+                {e === 'produto' ? 'Por produto' : 'Por fornecedor'}
+              </button>
+            ))}
+          </div>
+
+          {buscandoAbc && !abc ? (
+            <div className="skeleton h-72 rounded-3xl" />
+          ) : abc && abc.itens.length > 0 ? (
+            <>
+              <p className="text-sm text-[var(--texto-2)]">
+                <strong>{abc.contagem.A}</strong> {eixoAbc === 'produto' ? 'itens' : 'fornecedores'}{' '}
+                (classe A) concentram <strong>{Math.round((abc.gasto.A / abc.total) * 100)}%</strong> do
+                gasto — é neles que a atenção rende mais.
+              </p>
+              <div className="grid grid-cols-3 gap-3">
+                <Tile rotulo={`Classe A · ${abc.contagem.A}`} valor={`${Math.round((abc.gasto.A / abc.total) * 100)}%`} cor="#B91C1C" />
+                <Tile rotulo={`Classe B · ${abc.contagem.B}`} valor={`${Math.round((abc.gasto.B / abc.total) * 100)}%`} cor="#B45309" />
+                <Tile rotulo={`Classe C · ${abc.contagem.C}`} valor={`${Math.round((abc.gasto.C / abc.total) * 100)}%`} cor="#0F766E" />
+              </div>
+              <div className="card divide-y divide-[var(--separador)] overflow-hidden">
+                {abc.itens.map((it) => (
+                  <div key={it.chave} className="flex items-center gap-3 px-4 py-2.5">
+                    <span
+                      className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white ${
+                        it.classe === 'A' ? 'bg-red-700' : it.classe === 'B' ? 'bg-amber-600' : 'bg-teal-700'
+                      }`}
+                    >
+                      {it.classe}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-sm text-[var(--texto)]" title={it.rotulo}>
+                      {it.rotulo}
+                    </span>
+                    <span className="shrink-0 text-xs text-[var(--texto-2)]">{it.participacao_pct}%</span>
+                    <span className="shrink-0 text-xs text-[var(--texto-3)]">acum. {it.acumulado_pct}%</span>
+                    <span className="shrink-0 text-sm font-medium text-[var(--texto)]">{reais(it.gasto)}</span>
+                  </div>
+                ))}
+              </div>
+            </>
+          ) : (
+            <div className="card p-6 text-center text-sm text-[var(--texto-2)]">
+              Ainda não há gasto com item lido pra montar a curva neste período.
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ---------------- INFLAÇÃO DA MINHA CESTA (CPI) ---------------- */}
+      {aba === 'cpi' && (
+        <div className="space-y-3">
+          {buscandoCpi && !cpi ? (
+            <div className="skeleton h-72 rounded-3xl" />
+          ) : cpi && cpi.indice_atual != null ? (
+            <>
+              <p className="text-sm text-[var(--texto-2)]">
+                A inflação REAL do que você compra (cesta fixa desde {mesCurtoBr(cpi.base_mes)}): sobe só
+                quando o <strong>preço</strong> sobe, não quando você compra mais.
+              </p>
+              <div className="grid grid-cols-2 gap-3">
+                <Tile rotulo={`Índice (base 100 em ${mesCurtoBr(cpi.base_mes)})`} valor={cpi.indice_atual.toFixed(1)} />
+                <Tile
+                  rotulo="Variação acumulada"
+                  valor={`${(cpi.variacao_pct ?? 0) > 0 ? '+' : ''}${cpi.variacao_pct ?? 0}%`}
+                  cor={(cpi.variacao_pct ?? 0) > 0 ? '#B91C1C' : (cpi.variacao_pct ?? 0) < 0 ? '#0F766E' : undefined}
+                />
+              </div>
+
+              <div className="card p-4">
+                <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-[var(--texto-2)]">
+                  Índice mês a mês
+                </p>
+                <div className="space-y-1">
+                  {cpi.serie
+                    .filter((p) => p.indice != null)
+                    .map((p) => (
+                      <div key={p.mes} className="flex items-center gap-3 text-sm">
+                        <span className="w-16 shrink-0 text-[var(--texto-2)]">{mesCurtoBr(p.mes)}</span>
+                        <div className="h-2 flex-1 overflow-hidden rounded-full bg-[var(--fundo-sutil)]">
+                          <div
+                            className={`h-full rounded-full ${(p.indice ?? 100) >= 100 ? 'bg-red-500' : 'bg-teal-500'}`}
+                            style={{ width: `${Math.min(Math.abs((p.indice ?? 100) - 100) * 2 + 4, 100)}%` }}
+                          />
+                        </div>
+                        <span className="w-14 shrink-0 text-right font-medium text-[var(--texto)]">
+                          {(p.indice ?? 0).toFixed(1)}
+                        </span>
+                      </div>
+                    ))}
+                </div>
+              </div>
+
+              {cpi.puxadores.length > 0 && (
+                <div className="card p-4">
+                  <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-[var(--texto-2)]">
+                    O que mais puxou o índice
+                  </p>
+                  <div className="divide-y divide-[var(--separador)]">
+                    {cpi.puxadores.map((p, i) => (
+                      <div key={i} className="flex items-center gap-3 py-2 text-sm">
+                        <span className="min-w-0 flex-1 truncate text-[var(--texto)]" title={p.descricao}>
+                          {p.descricao}
+                        </span>
+                        <span className="shrink-0 text-xs text-[var(--texto-3)]">peso {p.peso_pct}%</span>
+                        <span
+                          className={`shrink-0 font-medium ${p.variacao_pct > 0 ? 'text-red-700' : 'text-teal-700'}`}
+                        >
+                          {p.variacao_pct > 0 ? '+' : ''}
+                          {p.variacao_pct}%
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="card p-6 text-center text-sm text-[var(--texto-2)]">
+              Ainda não há histórico suficiente pra montar a cesta (preciso do mesmo item comprado em
+              meses diferentes). Volte quando entrarem mais notas.
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ---------------- CUBO DE GASTOS (cross-tab) ---------------- */}
+      {aba === 'cubo' && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <span className="text-[var(--texto-2)]">Cruzar</span>
+            <SeletorEixoCubo valor={cuboLinha} aoMudar={setCuboLinha} outro={cuboColuna} />
+            <span className="text-[var(--texto-2)]">×</span>
+            <SeletorEixoCubo valor={cuboColuna} aoMudar={setCuboColuna} outro={cuboLinha} />
+          </div>
+          {buscandoCubo && !cubo ? (
+            <div className="skeleton h-72 rounded-3xl" />
+          ) : cubo && cubo.linhas.length > 0 ? (
+            <div className="card overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="border-b border-[var(--separador)] text-left text-xs uppercase text-[var(--texto-2)]">
+                    <th className="p-3">{rotuloEixoCubo(cubo.linha_eixo)}</th>
+                    {cubo.colunas.map((col) => (
+                      <th key={col} className="p-3 text-right">{col}</th>
+                    ))}
+                    <th className="p-3 text-right">Total</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {cubo.linhas.map((l) => (
+                    <tr key={l.rotulo} className="border-b border-[var(--separador)] last:border-0">
+                      <td className="max-w-[220px] truncate p-3 font-medium text-[var(--texto)]" title={l.rotulo}>{l.rotulo}</td>
+                      {l.celulas.map((cel) => (
+                        <td key={cel.coluna} className="p-3 text-right text-[var(--texto-2)]">
+                          {cel.gasto > 0 ? reais(cel.gasto) : '—'}
+                        </td>
+                      ))}
+                      <td className="p-3 text-right font-semibold text-[var(--texto)]">{reais(l.total)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="card p-6 text-center text-sm text-[var(--texto-2)]">
+              Sem gasto com item lido pra cruzar neste período.
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ---------------- CONSOLIDAR FORNECEDORES ---------------- */}
+      {aba === 'consolidacao' && (
+        <div className="space-y-3">
+          {buscandoConsol && !consolidacao ? (
+            <div className="skeleton h-72 rounded-3xl" />
+          ) : consolidacao && consolidacao.categorias.length > 0 ? (
+            <>
+              {consolidacao.economia_total > 0 && (
+                <div className="card bg-teal-50 p-4 dark:bg-teal-950/30">
+                  <p className="text-sm text-[var(--texto-2)]">Juntando as compras no fornecedor mais barato dá pra economizar até</p>
+                  <p className="text-2xl font-bold text-teal-700">{reais(consolidacao.economia_total)}<span className="text-sm font-normal text-[var(--texto-2)]">/ano</span></p>
+                </div>
+              )}
+              <div className="card divide-y divide-[var(--separador)] overflow-hidden">
+                {consolidacao.categorias.map((cat) => (
+                  <div key={cat.categoria} className="px-4 py-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="font-medium capitalize text-[var(--texto)]">{cat.categoria}</span>
+                      {cat.economia_anual > 0 && (
+                        <span className="shrink-0 text-sm font-semibold text-teal-700">economize {reais(cat.economia_anual)}/ano</span>
+                      )}
+                    </div>
+                    <p className="mt-0.5 text-xs text-[var(--texto-2)]">
+                      {reais(cat.gasto_total)} · {cat.fornecedores} fornecedor{cat.fornecedores === 1 ? '' : 'es'}
+                      {cat.lider ? ` · líder ${cat.lider}` : ''} · 2 maiores = {cat.concentracao_pct}% do gasto
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </>
+          ) : (
+            <div className="card p-6 text-center text-sm text-[var(--texto-2)]">
+              Ainda não há categorias com item lido pra comparar. Confirme categorias de peça em "Itens".
+            </div>
+          )}
+        </div>
+      )}
 
       {/* ---------------- ONDE ECONOMIZAR ---------------- */}
       {aba === 'economizar' && (
@@ -2133,8 +2807,15 @@ export default function Custo() {
                 )}
               </p>
             )}
+            {dadosVeic && dadosVeic.capex.total > 0 && (
+              <div className="card border border-[var(--separador)]/70 bg-[var(--fundo-2)]/40 p-3 text-sm text-[var(--texto-2)]">
+                🚚 <strong className="text-[var(--texto-medio)]">{reais(dadosVeic.capex.total)}</strong> em{' '}
+                aquisição de veículo{dadosVeic.capex.notas === 1 ? '' : 's'} ({dadosVeic.capex.notas} nota
+                {dadosVeic.capex.notas === 1 ? '' : 's'}) — mostrado à parte, não entra no custo de operação por veículo.
+              </div>
+            )}
             {veiculosPagina.map((v) => (
-              <CardVeiculo key={v.placa} v={v} alto={limiteAlto > 0 && v.total > limiteAlto} />
+              <CardVeiculo key={v.placa} v={v} />
             ))}
             <Paginador
               pagina={paginaVeicSegura}
