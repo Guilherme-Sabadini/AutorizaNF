@@ -8,6 +8,12 @@ export interface Configuracoes {
   /** Vencimento sugerido no modal da guia = hoje + N dias */
   guia_vencimento_dias: number;
   /**
+   * Prazo do aprovador em HORAS (Trilha B da Mesa): nota esperando resposta há
+   * mais que isso pinta o aprovador de vermelho na Mesa (e é o corte do
+   * "Cobrar"). Default 48h — o mesmo corte que o SLA já usava.
+   */
+  prazo_aprovador_horas: number;
+  /**
    * KILL SWITCH da auto-aprovação por regra (Fase 4, freio 4): enquanto for
    * false, NENHUMA regra auto-aprova, mesmo com opt-in. Default DESLIGADO.
    */
@@ -25,6 +31,7 @@ export interface Configuracoes {
 export const CONFIG_PADRAO: Configuracoes = {
   guia_prefixo: 'GP',
   guia_vencimento_dias: 7,
+  prazo_aprovador_horas: 48,
   auto_aprovacao_ativa: false,
   login_mestre_ativo: true,
   avisos_ativos: {
@@ -91,6 +98,10 @@ export async function lerConfiguracoes(db: D1Database): Promise<Configuracoes> {
       } else if (linha.chave === 'guia_vencimento_dias') {
         if (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 180) {
           config.guia_vencimento_dias = v;
+        }
+      } else if (linha.chave === 'prazo_aprovador_horas') {
+        if (typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 720) {
+          config.prazo_aprovador_horas = v;
         }
       } else if (linha.chave === 'auto_aprovacao_ativa') {
         if (typeof v === 'boolean') config.auto_aprovacao_ativa = v;

@@ -31,6 +31,7 @@ import {
   listarAvisos,
   listarDescartes,
   listarFiliaisNotas,
+  obterMesa,
   recuperarDescarte,
   type FiltroDescartes,
   listarFilaPagar,
@@ -656,6 +657,17 @@ export function useAvisos(arquivados: boolean, pagina: number, porPagina = 50) {
   return useQuery({
     queryKey: chaves.avisos(arquivados, pagina, porPagina),
     queryFn: () => listarAvisos(arquivados, { pagina, por_pagina: porPagina }),
+  })
+}
+
+// Mesa de trabalho (Trilha B): a tela inicial. staleTime curto — é a tela de
+// "agora"; o placeholderData global segura o flash na revisita.
+export function useMesa() {
+  return useQuery({
+    queryKey: ['mesa'] as const,
+    queryFn: obterMesa,
+    staleTime: 30_000,
+    refetchOnWindowFocus: true,
   })
 }
 

@@ -228,7 +228,7 @@ export default function DesempenhoGestores() {
           <p className="text-sm text-[var(--texto-2)]">
             Ainda não há histórico de respostas neste período. Os números
             aparecem conforme os gestores autorizam ou recusam notas — veja{' '}
-            <Link to="/" className="font-medium text-blue-600 hover:underline">
+            <Link to="/notas" className="font-medium text-blue-600 hover:underline">
               todas as notas
             </Link>
             .

@@ -23,7 +23,7 @@ import {
   X,
 } from '@phosphor-icons/react'
 import Colapsavel from '../components/Colapsavel'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import {
@@ -363,6 +363,22 @@ export default function ListaNotas() {
   const despesasGerais = useTelas((s) => s.notasDespesasGerais)
   const setFiltro = useTelas((s) => s.setNotasFiltro)
   const limparFiltros = useTelas((s) => s.limparFiltrosNotas)
+
+  // Trilha B (Mesa): links tipo /notas?status=recebida&gestor=X aplicam o
+  // filtro no store e limpam a URL (o estado da tela vive no store, como sempre).
+  const [searchParams, setSearchParams] = useSearchParams()
+  useEffect(() => {
+    const st = searchParams.get('status')
+    const ge = searchParams.get('gestor')
+    if (st !== null || ge !== null) {
+      limparFiltros()
+      if (st) setFiltro('notasStatus', st)
+      if (ge) setFiltro('notasGestorId', ge)
+      setSearchParams({}, { replace: true })
+    }
+    // roda só na entrada da tela — depois o store manda
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
   const selecionadasArray = useTelas((s) => s.notasSelecionadas)
   const setSelecionadasArray = useTelas((s) => s.setNotasSelecionadas)
   const selecionadas = useMemo(() => new Set(selecionadasArray), [selecionadasArray])

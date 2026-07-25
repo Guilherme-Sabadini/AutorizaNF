@@ -12,6 +12,7 @@ import { podeEscreverConfig, podeEscreverOperacional } from './lib/permissoes'
 // rápido e as demais carregam em milissegundos (mesma origem, HTTP/2).
 const Layout = lazy(() => import('./components/Layout'))
 const Login = lazy(() => import('./pages/Login'))
+const Mesa = lazy(() => import('./pages/Mesa'))
 const ListaNotas = lazy(() => import('./pages/ListaNotas'))
 const NovaNota = lazy(() => import('./pages/NovaNota'))
 const ImportarLote = lazy(() => import('./pages/ImportarLote'))
@@ -64,7 +65,8 @@ export default function App() {
             {/* Área do estoque — fora do Layout admin (papel 'estoque') */}
             <Route path="/estoque" element={<AreaEstoque />} />
             <Route element={<Layout />}>
-              <Route path="/" element={<ListaNotas />} />
+              <Route path="/" element={<Mesa />} />
+              <Route path="/notas" element={<ListaNotas />} />
               <Route path="/autorizados" element={<Autorizados />} />
               <Route path="/contas" element={<ContasRecorrentes />} />
               <Route path="/lembretes" element={<Lembretes />} />

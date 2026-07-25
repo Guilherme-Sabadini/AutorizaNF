@@ -179,7 +179,7 @@ export const useTelas = create<EstadoTelas>()(
       setAvisosArquivados: (valor) => set({ avisosArquivados: valor, avisosPagina: 1 }),
       setAvisosPagina: (pagina) => set({ avisosPagina: pagina }),
 
-      ultimaRotaNotas: '/',
+      ultimaRotaNotas: '/notas',
       ultimaRotaFornecedores: '/fornecedores',
       setUltimaRota: (secao, rota) =>
         set(secao === 'notas' ? { ultimaRotaNotas: rota } : { ultimaRotaFornecedores: rota }),

@@ -3,7 +3,6 @@ import {
   ArrowUUpLeft,
   CheckCircle,
   ClipboardText,
-  CurrencyDollar,
   DownloadSimple,
   FileText,
   LinkSimple,
@@ -600,7 +599,7 @@ export default function DetalheNota() {
 
   const [magicUrl, setMagicUrl] = useState<string | null>(null)
   const [linkCopiado, setLinkCopiado] = useState(false)
-  const [confirmandoFinanceiro, setConfirmandoFinanceiro] = useState(false)
+  // D-2: estado do 'marcar como enviada ao financeiro' removido junto com o botão
 
   // "Adicionar ao link" (página fixa do aprovador, sem WhatsApp)
   const [linkFeedback, setLinkFeedback] = useState<
@@ -902,7 +901,7 @@ export default function DetalheNota() {
     excluir.mutate(nota.id, {
       onSuccess: () => {
         toast.success('Nota excluída.')
-        navigate('/')
+        navigate('/notas')
       },
     })
   }
@@ -1006,20 +1005,13 @@ export default function DetalheNota() {
     )
   }
 
+  // D-2 do plano Mesa: só o DESFAZER continua (pra notas antigas já no status);
+  // marcar como enviada ao financeiro saiu da tela (0 usos, sem consumidor).
   function acaoFinanceiro(acao: 'enviar' | 'desfazer') {
-    if (!nota) return
-    if (acao === 'enviar') {
-      marcar.mutate(nota.id, {
-        onSuccess: () => {
-          setConfirmandoFinanceiro(false)
-          toast.success('Nota enviada ao financeiro.')
-        },
-      })
-    } else {
-      desfazer.mutate(nota.id, {
-        onSuccess: () => toast.success('Envio ao financeiro desfeito.'),
-      })
-    }
+    if (!nota || acao !== 'desfazer') return
+    desfazer.mutate(nota.id, {
+      onSuccess: () => toast.success('Envio ao financeiro desfeito.'),
+    })
   }
 
   if (isLoading) return <SkeletonDetalhe />
@@ -1035,7 +1027,7 @@ export default function DetalheNota() {
           Ela pode ter sido removida ou o link está incorreto.
         </p>
         <Link
-          to="/"
+          to="/notas"
           className="mt-6 inline-block rounded-full bg-[var(--acao-forte)] px-5 py-2 text-sm font-medium text-white transition-colors hover:bg-[var(--acao-forte-hover)]"
         >
           Voltar para as notas
@@ -1060,7 +1052,7 @@ export default function DetalheNota() {
   return (
     <div className="animate-fade-in space-y-6">
       <Link
-        to="/"
+        to="/notas"
         className="inline-flex items-center gap-1 text-sm text-[var(--texto-2)] transition-colors hover:text-[var(--texto)]"
       >
         ← Voltar para as notas
@@ -1400,37 +1392,12 @@ export default function DetalheNota() {
             </p>
           )}
 
+          {/* D-2 do plano Mesa (25/07/2026): o botão "Marcar como enviada ao
+              financeiro" foi ESCONDIDO — 0 usos em 15 dias de produção e nenhum
+              sistema consome o status (achado B8). O "pra pagar" agora vive na
+              Mesa. O desfazer continua pra notas antigas que estejam no status. */}
           <div className="mt-4 flex flex-wrap items-center gap-3">
-            {nota.status === 'autorizada' ? (
-              confirmandoFinanceiro ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => acaoFinanceiro('enviar')}
-                    disabled={processandoFinanceiro}
-                    className="rounded-full bg-purple-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-purple-700 disabled:cursor-not-allowed disabled:bg-[var(--desabilitado)]"
-                  >
-                    {processandoFinanceiro ? 'Enviando…' : 'Confirmar envio'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmandoFinanceiro(false)}
-                    disabled={processandoFinanceiro}
-                    className="rounded-full px-4 py-2 text-sm font-medium text-[var(--texto-2)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
-                  >
-                    Cancelar
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setConfirmandoFinanceiro(true)}
-                  className="rounded-full bg-purple-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-purple-700"
-                >
-                  <CurrencyDollar className="inline align-[-0.15em]" /> Marcar como enviada ao financeiro
-                </button>
-              )
-            ) : (
+            {nota.status === 'autorizada' ? null : (
               <button
                 type="button"
                 onClick={() => acaoFinanceiro('desfazer')}

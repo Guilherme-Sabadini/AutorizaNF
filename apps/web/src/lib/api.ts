@@ -2558,6 +2558,68 @@ export function rotuloFilial(cnpjFilial: string | null | undefined): string {
     : so
 }
 
+// ---------- Mesa de trabalho (Trilha B) ----------
+// "O que precisa de mim AGORA?" em 4 blocos, numa chamada só.
+
+export interface MesaNotaTriagem {
+  id: string
+  emitente_nome: string | null
+  valor: number | null
+  criada_em: string
+  empresa_cnpj: string | null
+  dias_esperando: number
+}
+
+export interface MesaAprovador {
+  gestor_id: string | null
+  gestor_nome: string | null
+  gestor_tipo: string | null
+  q: number
+  soma: number
+  esperando_desde: string | null
+  dias_esperando: number
+  /** true = passou do prazo configurado (linha vermelha + Cobrar em destaque) */
+  estourou: boolean
+}
+
+export interface MesaNotaPagar {
+  id: string
+  emitente_nome: string | null
+  valor: number | null
+  boleto_valor: number | null
+  boleto_vencimento: string | null
+}
+
+export interface Mesa {
+  prazo_aprovador_horas: number
+  triagem: { total: number; soma: number; notas: MesaNotaTriagem[] }
+  aprovadores: MesaAprovador[]
+  pagar: {
+    total: number
+    soma: number
+    vencidas: number
+    sem_vencimento: number
+    notas: MesaNotaPagar[]
+  }
+  revisar: { lixeira: number; avisos: number }
+}
+
+export async function obterMesa(): Promise<Mesa> {
+  const dados = await requisitar<{ ok: true } & Mesa>('/api/mesa')
+  return dados
+}
+
+/** Cobra um aprovador: gera link novo + mensagem de lembrete (wa.me). */
+export async function cobrarAprovador(
+  gestorId: string,
+): Promise<{ wa_url: string; quantidade: number; dias_esperando: number }> {
+  return requisitar('/api/mesa/cobrar', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ gestor_id: gestorId }),
+  })
+}
+
 /** Retroage a categoria padrão do fornecedor às notas dele sem categoria. */
 export async function aplicarCategoriaFornecedor(id: string): Promise<number> {
   const dados = await requisitar<{ ok: true; notas_atualizadas: number }>(

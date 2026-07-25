@@ -488,7 +488,7 @@ export default function ImportarLote() {
             <div className="flex justify-center">
               <button
                 type="button"
-                onClick={() => navigate('/')}
+                onClick={() => navigate('/notas')}
                 className="btn-secondary px-6"
               >
                 Ver notas cadastradas

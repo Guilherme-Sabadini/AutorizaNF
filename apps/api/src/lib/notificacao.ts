@@ -115,3 +115,38 @@ export function montarLinkWhatsAppAviso(
   const texto = montarMensagemAviso(gestorNome, quantidade, linkPagina, temPin);
   return `https://wa.me/${telefone}?text=${encodeURIComponent(texto)}`;
 }
+
+/** Mensagem de COBRANÇA (Trilha B da Mesa): lembrete educado de notas paradas,
+ *  com link novo pra fila. `diasEsperando` = idade da nota mais antiga. */
+export function montarMensagemCobranca(
+  gestorNome: string,
+  quantidade: number,
+  diasEsperando: number,
+  magicLink: string
+): string {
+  const plural = quantidade > 1 ? 's' : '';
+  const espera =
+    diasEsperando >= 2
+      ? `há ${diasEsperando} dias`
+      : diasEsperando === 1
+        ? 'desde ontem'
+        : 'desde hoje';
+  return [
+    `Olá, ${gestorNome}! Lembrete: você tem ${quantidade} nota${plural} fiscal aguardando sua autorização ${espera}.`,
+    'Acesse quando puder — leva menos de um minuto:',
+    magicLink,
+  ].join('\n');
+}
+
+/** URL wa.me pronta pra cobrança. */
+export function montarLinkWhatsAppCobranca(
+  gestorWhatsapp: string,
+  gestorNome: string,
+  quantidade: number,
+  diasEsperando: number,
+  magicLink: string
+): string {
+  const telefone = gestorWhatsapp.replace(/\D/g, '');
+  const texto = montarMensagemCobranca(gestorNome, quantidade, diasEsperando, magicLink);
+  return `https://wa.me/${telefone}?text=${encodeURIComponent(texto)}`;
+}

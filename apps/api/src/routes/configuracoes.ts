@@ -55,6 +55,18 @@ configuracoesRouter.put('/', async (c) => {
     aGravar.push({ chave: 'guia_vencimento_dias', valor: v });
   }
 
+  // Prazo do aprovador em horas (Trilha B da Mesa) — 1 a 720h (30 dias)
+  if ('prazo_aprovador_horas' in corpo) {
+    const v = corpo.prazo_aprovador_horas;
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 1 || v > 720) {
+      return c.json(
+        { ok: false, erro: 'Prazo do aprovador inválido — informe horas de 1 a 720.' },
+        400
+      );
+    }
+    aGravar.push({ chave: 'prazo_aprovador_horas', valor: v });
+  }
+
   // Kill switch da auto-aprovação (Fase 4, freio 4) — booleano estrito
   if ('auto_aprovacao_ativa' in corpo) {
     const v = corpo.auto_aprovacao_ativa;

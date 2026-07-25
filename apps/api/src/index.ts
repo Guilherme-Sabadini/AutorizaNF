@@ -21,6 +21,7 @@ import publicoRouter from './routes/publico';
 import aprovadorRouter from './routes/aprovador';
 import importarRouter from './routes/importar';
 import descartesRouter from './routes/descartes';
+import mesaRouter from './routes/mesa';
 import adminRouter from './routes/admin';
 import usuariosRouter from './routes/usuarios';
 import {
@@ -124,6 +125,7 @@ const GRUPOS_OPERACIONAIS = [
   '/api/avisos',
   '/api/lotes',
   '/api/descartes',
+  '/api/mesa',
 ];
 for (const base of GRUPOS_OPERACIONAIS) {
   app.use(base, exigirAutenticacao, bloquearEstoque, bloquearLeituraSomente);
@@ -179,6 +181,7 @@ app.route('/api/lembretes', lembretesRouter);
 app.route('/api/postits', postitsRouter);
 app.route('/api/lotes', lotesRouter);
 app.route('/api/descartes', descartesRouter);
+app.route('/api/mesa', mesaRouter);
 app.route('/api/usuarios', usuariosRouter);
 
 // Importação automática de XML (baixador de NFS-e) — autenticada por chave

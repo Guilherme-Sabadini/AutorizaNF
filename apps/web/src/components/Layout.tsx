@@ -27,7 +27,10 @@ type StatusApi = 'carregando' | 'ok' | 'erro'
 // Links de navegação — num array só pra não repetir markup no desktop e no
 // menu mobile. O sino (avisos) e "Nova nota"/"Sair" são tratados à parte.
 const LINKS: { to: string; label: string; end?: boolean; mostrar?: (p: Papel) => boolean }[] = [
-  { to: '/', label: 'Notas', end: true },
+  // Trilha B do plano Mesa: a inicial virou a MESA ("o que precisa de mim
+  // agora?"); a lista completa segue viva em /notas (arquivo/busca).
+  { to: '/', label: 'Mesa', end: true },
+  { to: '/notas', label: 'Notas' },
   { to: '/autorizados', label: 'Autorizados' },
   { to: '/contas', label: 'Contas' },
   { to: '/lembretes', label: 'Lembretes' },
@@ -253,7 +256,7 @@ export default function Layout() {
   function aoClicarSecao(e: MouseEvent<HTMLAnchorElement>, to: string) {
     if (!lembrarHistorico) return
     const destino =
-      to === '/' ? ultimaRotaNotas : to === '/fornecedores' ? ultimaRotaFornecedores : null
+      to === '/notas' ? ultimaRotaNotas : to === '/fornecedores' ? ultimaRotaFornecedores : null
     if (destino && destino !== to && destino !== location.pathname) {
       e.preventDefault()
       navigate(destino)
@@ -268,7 +271,7 @@ export default function Layout() {
   // Rastreia a última rota de cada seção com sub-páginas (Fase 2)
   useEffect(() => {
     const p = location.pathname
-    if (p === '/' || p.startsWith('/notas/')) setUltimaRota('notas', p)
+    if (p === '/notas' || p.startsWith('/notas/')) setUltimaRota('notas', p)
     else if (p === '/fornecedores' || p.startsWith('/fornecedores/'))
       setUltimaRota('fornecedores', p)
   }, [location.pathname, setUltimaRota])

@@ -28,7 +28,7 @@
   manual diz "regra vence" (achado B4 — hoje as duas portas divergem).
   *Recomendação: fornecedor vence (é escolha humana registrada); regra só
   preenche o vazio.*
-- [ ] **D-2 (Trilha B, fatia B4):** o botão "Marcar como enviada ao financeiro"
+- [x] **D-2 (Trilha B, fatia B4):** o botão "Marcar como enviada ao financeiro"
   nunca foi usado (0 notas em 15 dias). Remover, esconder ou manter?
   *Recomendação: esconder; o conceito "pra pagar" passa a viver na Mesa.*
 - [ ] **D-3 (Trilha C, fatia C3):** as ~346 notas de posto na aba "Para revisar"
@@ -92,13 +92,13 @@
 
 ## TRILHA B — A Mesa + reorganização (o coração do pedido)
 
-- [ ] **B1 — Endpoint `/api/mesa`** (um `db.batch` só, regra de ouro do D1):
+- [x] **B1 — Endpoint `/api/mesa`** (um `db.batch` só, regra de ouro do D1):
   bloco 1 = recebidas não-descartadas com idade (mais velhas primeiro, soma em
   R$); bloco 2 = enviada_gestor agrupado por aprovador com idade da mais
   velha; bloco 3 = autorizadas por vencimento (usa A1); bloco 4 = lixeira
   revisável + avisos abertos com ação. Tudo numa resposta.
 
-- [ ] **B2 — Tela Mesa como página inicial.** 4 blocos na ordem
+- [x] **B2 — Tela Mesa como página inicial.** 4 blocos na ordem
   vermelho→laranja→amarelo→cinza, número + R$ grandes, bloco zerado some.
   Ações inline: enviar ao gestor (bloco 1), abrir nota, Cobrar (B3), gerar
   guia (bloco 3), recuperar/resolver (bloco 4). A lista Notas atual continua
@@ -107,7 +107,7 @@
   *Teste: com produção espelhada local, a Mesa mostra os mesmos números das
   queries de diagnóstico.*
 
-- [ ] **B3 — Prazo por aprovador + botão Cobrar.**
+- [x] **B3 — Prazo por aprovador + botão Cobrar.**
   Configuração "prazo do aprovador" (default 48h, por gestor). Linha do
   aprovador fica vermelha ao estourar. Botão **🔔 Cobrar**: regenera a mensagem
   de WhatsApp de lembrete (wa.me, 1 clique — vira automático na C6) e audita
