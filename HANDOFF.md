@@ -6,7 +6,25 @@
 > está **desatualizado** (parou em 07/2026 e não registra a área Custo, Veículos,
 > Itens canônicos, post-its nem o batch de Etapas 0–9).
 >
-> Última atualização: **22/07/2026**.
+> Última atualização: **25/07/2026**.
+>
+> **25/07 mudou MUITO o sistema — leia também `PLANO_MESA_2026-07.md`** (raiz),
+> que registra a análise crítica com evidência e as 4 trilhas EXECUTADAS no
+> mesmo dia: a MESA virou a tela inicial (4 blocos por urgência + botão Cobrar
+> com prazo de 48h), menu enxuto (Gestão ▾ + abas Todas/Autorizados/Lixeira),
+> vencimento do XML entra sozinho (+ backfill: 114 preenchidos), filiais reais
+> no filtro, precedência única (fornecedor > filial > regra > UF),
+> auto-aprovação também na importação (kill switch OFF), sugestões de aprovador
+> padrão pelo histórico (48 na 1ª rodada), alarmes de ingestão (robô mudo/656/
+> fila, via heartbeat POST /api/importar/rodada), livro-razão de NSU
+> (POST /nsus; 13.783 backfilled; 26 buracos reais achados nas filiais
+> 0694/0260/0856), resumo semanal do posto (D-3), recorrente sem nota (dia 25+),
+> calcularPlacaAusente único, passe renovável + página amigável. Migrations até
+> a **0054**. Pendências e decisões em aberto: ver o plano (D1 parcial,
+> re-pedido de NSU via SOAP, C6 Meta/WhatsApp, gates de teste do Guilherme).
+> Quirk novo: o deploy.ps1 vem crashando com exit 255 DEPOIS dos testes (todos
+> passam) — publique manual: build + grep localhost + wrangler deploy + pages
+> deploy.
 
 ---
 
