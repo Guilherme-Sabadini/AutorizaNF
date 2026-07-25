@@ -1,4 +1,4 @@
-import { useEffect, useState, type MouseEvent } from 'react'
+import { useEffect, useRef, useState, type MouseEvent } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { MagnifyingGlass, Plus, List, X } from '@phosphor-icons/react'
 import { useQueryClient, type QueryClient } from '@tanstack/react-query'
@@ -26,12 +26,20 @@ type StatusApi = 'carregando' | 'ok' | 'erro'
 
 // Links de navegação — num array só pra não repetir markup no desktop e no
 // menu mobile. O sino (avisos) e "Nova nota"/"Sair" são tratados à parte.
-const LINKS: { to: string; label: string; end?: boolean; mostrar?: (p: Papel) => boolean }[] = [
+const LINKS: {
+  to: string
+  label: string
+  end?: boolean
+  mostrar?: (p: Papel) => boolean
+  /** B4 do plano Mesa: itens com grupo saem da barra e entram no menu "Gestão ▾"
+   *  (desktop). No mobile e na busca global continuam listados normalmente. */
+  grupo?: 'gestao'
+}[] = [
   // Trilha B do plano Mesa: a inicial virou a MESA ("o que precisa de mim
   // agora?"); a lista completa segue viva em /notas (arquivo/busca).
+  // Autorizados saiu daqui — virou ABA dentro de Notas (junto com a Lixeira).
   { to: '/', label: 'Mesa', end: true },
   { to: '/notas', label: 'Notas' },
-  { to: '/autorizados', label: 'Autorizados' },
   { to: '/contas', label: 'Contas' },
   { to: '/lembretes', label: 'Lembretes' },
   { to: '/fornecedores', label: 'Fornecedores' },
@@ -39,9 +47,9 @@ const LINKS: { to: string; label: string; end?: boolean; mostrar?: (p: Papel) =>
   // enxugar este menu. As rotas /veiculos e /itens-canonicos seguem existindo
   // (deep-links, ficha do veículo, links do emitente) — só saíram daqui.
   { to: '/custo', label: 'Custo' },
-  { to: '/desempenho', label: 'Desempenho' },
-  { to: '/regras', label: 'Regras', mostrar: podeEscreverConfig },
-  { to: '/configuracoes', label: 'Configurações', mostrar: podeEscreverConfig },
+  { to: '/desempenho', label: 'Desempenho', grupo: 'gestao' },
+  { to: '/regras', label: 'Regras', mostrar: podeEscreverConfig, grupo: 'gestao' },
+  { to: '/configuracoes', label: 'Configurações', mostrar: podeEscreverConfig, grupo: 'gestao' },
 ]
 
 // ---- Fluidez: pré-carregamento ----
@@ -184,6 +192,70 @@ function RotuloComBadge({ label, badge }: { label: string; badge: number }) {
         {badge > 99 ? '99+' : badge}
       </span>
     </span>
+  )
+}
+
+// Menu suspenso "Gestão ▾" (B4 do plano Mesa): agrupa as áreas de configuração
+// e análise que não são do dia a dia — a barra fica com o essencial. Fecha ao
+// clicar fora ou trocar de rota; o hover pré-carrega os dados de cada item.
+function GrupoMenu({
+  rotulo,
+  itens,
+  pill,
+  qc,
+}: {
+  rotulo: string
+  itens: { to: string; label: string }[]
+  pill: (ativo: boolean) => string
+  qc: QueryClient
+}) {
+  const [aberto, setAberto] = useState(false)
+  const ref = useRef<HTMLDivElement>(null)
+  const location = useLocation()
+
+  useEffect(() => setAberto(false), [location.pathname])
+  useEffect(() => {
+    function fora(e: globalThis.MouseEvent) {
+      if (ref.current && !ref.current.contains(e.target as Node)) setAberto(false)
+    }
+    document.addEventListener('mousedown', fora)
+    return () => document.removeEventListener('mousedown', fora)
+  }, [])
+
+  if (itens.length === 0) return null
+  const ativo = itens.some((i) => location.pathname.startsWith(i.to))
+
+  return (
+    <div ref={ref} className="relative">
+      <button
+        type="button"
+        onClick={() => setAberto((a) => !a)}
+        aria-expanded={aberto}
+        className={pill(ativo)}
+      >
+        {rotulo} <span aria-hidden className="text-xs">▾</span>
+      </button>
+      {aberto && (
+        <div className="absolute right-0 top-full z-30 mt-1.5 min-w-44 rounded-2xl border border-[var(--separador)] bg-[var(--fundo-elevado)] p-1.5 shadow-lg">
+          {itens.map((i) => (
+            <NavLink
+              key={i.to}
+              to={i.to}
+              onMouseEnter={() => prefetchDadosRota(qc, i.to)}
+              className={({ isActive }) =>
+                `block rounded-xl px-3.5 py-2 text-sm font-medium transition-colors ${
+                  isActive
+                    ? 'bg-blue-500 text-white'
+                    : 'text-[var(--texto-medio)] hover:bg-[var(--fundo-sutil)]'
+                }`
+              }
+            >
+              {i.label}
+            </NavLink>
+          ))}
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -339,21 +411,31 @@ export default function Layout() {
             <MagnifyingGlass size={20} aria-hidden />
           </button>
 
-          {/* Navegação desktop (lg+) — sem quebra de linha */}
+          {/* Navegação desktop (lg+) — sem quebra de linha. B4 do plano Mesa:
+              os itens de "Gestão" saem da barra e viram um menu suspenso —
+              menos coisa disputando atenção com a Mesa e as Notas. */}
           <nav className="hidden items-center gap-1.5 lg:flex">
-            {linksVisiveis.map((l) => (
-              <NavLink
-                key={l.to}
-                to={l.to}
-                end={l.end}
-                onClick={(e) => aoClicarSecao(e, l.to)}
-                onMouseEnter={() => prefetchDadosRota(qc, l.to)}
-                onFocus={() => prefetchDadosRota(qc, l.to)}
-                className={({ isActive }) => pill(isActive)}
-              >
-                <RotuloComBadge label={l.label} badge={l.to === '/lembretes' ? lembretesChegando : 0} />
-              </NavLink>
-            ))}
+            {linksVisiveis
+              .filter((l) => !l.grupo)
+              .map((l) => (
+                <NavLink
+                  key={l.to}
+                  to={l.to}
+                  end={l.end}
+                  onClick={(e) => aoClicarSecao(e, l.to)}
+                  onMouseEnter={() => prefetchDadosRota(qc, l.to)}
+                  onFocus={() => prefetchDadosRota(qc, l.to)}
+                  className={({ isActive }) => pill(isActive)}
+                >
+                  <RotuloComBadge label={l.label} badge={l.to === '/lembretes' ? lembretesChegando : 0} />
+                </NavLink>
+              ))}
+            <GrupoMenu
+              rotulo="Gestão"
+              itens={linksVisiveis.filter((l) => l.grupo === 'gestao')}
+              pill={pill}
+              qc={qc}
+            />
             <SininhoAvisos />
             {podeCriarNota && (
               <NavLink

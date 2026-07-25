@@ -21,6 +21,7 @@ import {
 import { chaves } from '../hooks/queries'
 import { dataHoraBr, dinheiro, TIPO_LABEL } from '../lib/formato'
 import SelectBonito from '../components/SelectBonito'
+import AbasNotas from '../components/AbasNotas'
 import Paginador from '../components/Paginador'
 
 import { usePreferencias } from '../stores/preferencias'
@@ -207,12 +208,15 @@ export default function Autorizados() {
 
   return (
     <div className="animate-fade-in space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-[var(--texto)]">Autorizados</h1>
-        <p className="mt-1 text-sm text-[var(--texto-2)]">
-          Histórico de decisões separado por quem autorizou ou recusou — com data, hora e o que
-          foi deixado (observação, ressalva, placa e código).
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight text-[var(--texto)]">Autorizados</h1>
+          <p className="mt-1 text-sm text-[var(--texto-2)]">
+            Histórico de decisões separado por quem autorizou ou recusou — com data, hora e o que
+            foi deixado (observação, ressalva, placa e código).
+          </p>
+        </div>
+        <AbasNotas />
       </div>
 
       {/* Filtros */}

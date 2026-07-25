@@ -2901,34 +2901,9 @@ export function caminhoDanfeEstoque(notaId: string): string {
   return `/api/estoque/${notaId}/danfe`
 }
 
-// ---------- Fila "A pagar" (Etapa 3) ----------
-
-export interface ItemFilaPagar {
-  id: string
-  tipo: TipoNota
-  numero: string | null
-  serie: string | null
-  emitente_nome: string | null
-  uf_emitente: string | null
-  valor: number | null
-  boleto_valor: number | null
-  boleto_vencimento: string | null
-  boleto_r2_key: string | null
-  respondida_em: string | null
-  gestor_nome: string | null
-}
-
-export async function listarFilaPagar(): Promise<{
-  notas: ItemFilaPagar[]
-  total_centavos: number
-}> {
-  const dados = await requisitar<{
-    ok: true
-    notas: ItemFilaPagar[]
-    total_centavos: number
-  }>('/api/notas/a-pagar')
-  return { notas: dados.notas, total_centavos: dados.total_centavos }
-}
+// (A antiga fila "A pagar" — Etapa 3 — morreu no B4 do plano Mesa: nenhuma
+// tela lia o endpoint desde que Autorizados a substituiu; a fila de vencimentos
+// agora vive no bloco 3 da MESA. Achado B8 da análise crítica.)
 
 // ---------- Autorizados (histórico de decisões) ----------
 

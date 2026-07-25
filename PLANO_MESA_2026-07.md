@@ -115,7 +115,7 @@
   (autorizar-admin já existente, agora rastreado e à mão).
   *Teste: nota velha → linha vermelha → cobrar → evento na auditoria.*
 
-- [ ] **B4 — Menu em 4 grupos + limpeza (achado B8).** Depende de D-2.
+- [x] **B4 — Menu em 4 grupos + limpeza (achado B8).** Depende de D-2.
   Menu: **Mesa** · **Notas** (com Autorizados e Lixeira como abas) ·
   **Pagamentos** (Contas recorrentes + guias + fila a pagar num lugar) ·
   **Gestão** (Fornecedores, Veículos, Custo, Desempenho, Regras, Config).

@@ -34,7 +34,6 @@ import {
   obterMesa,
   recuperarDescarte,
   type FiltroDescartes,
-  listarFilaPagar,
   listarFornecedoresPagina,
   listarGestores,
   listarNotas,
@@ -102,7 +101,6 @@ import {
   type DadosLembrete,
   type FiltrosAutorizacoes,
   type FiltrosNotas,
-  type ItemFilaPagar,
   type ModoEnvioLote,
   type PeriodoSla,
 } from '../lib/api'
@@ -208,7 +206,6 @@ export const chaves = {
     ['veiculos', params] as const,
   veiculosTodos: ['veiculos'] as const,
   fichaVeiculo: (id: string, dias: PeriodoVeiculo) => ['veiculo', id, 'ficha', dias] as const,
-  filaPagar: ['fila-pagar'] as const,
   autorizacoes: (filtros: FiltrosAutorizacoes) => ['autorizacoes', filtros] as const,
   gestores: ['gestores'] as const,
   sla: (dias: PeriodoSla) => ['sla', dias] as const,
@@ -252,10 +249,6 @@ export function useCustoNota(id: string | undefined) {
     enabled: Boolean(id),
     staleTime: 5 * 60 * 1000,
   })
-}
-
-export function useFilaPagar() {
-  return useQuery({ queryKey: chaves.filaPagar, queryFn: listarFilaPagar })
 }
 
 /** A área "Custo": onde dá pra economizar + o que mudou de preço. */
@@ -760,41 +753,25 @@ export function useArquivarAviso() {
 
 // ---- Mutações (invalidam o que precisa; o erro vira toast no MutationCache) ----
 
-// Toda mudança de status mexe na fila, nos contadores da lista e na própria nota
+// Toda mudança de status mexe na fila, nos contadores da lista e na própria nota.
+// B4 do plano Mesa (achado B8): as invalidações do 'fila-pagar' saíram — a rota
+// /a-pagar era um endpoint MORTO (nenhuma tela lia); a Mesa tem a fila própria.
 function useInvalidarAposStatus() {
   const qc = useQueryClient()
   return (notaId: string) => {
     qc.invalidateQueries({ queryKey: chaves.notasTodas })
-    qc.invalidateQueries({ queryKey: chaves.filaPagar })
+    qc.invalidateQueries({ queryKey: ['mesa'] })
     qc.invalidateQueries({ queryKey: chaves.nota(notaId) })
   }
 }
 
-// Marcar como enviada ao financeiro: a linha SOME da fila na hora (otimista,
-// com o total ajustado); rollback automático se o servidor recusar.
-type CacheFilaPagar = { notas: ItemFilaPagar[]; total_centavos: number }
-
+// "Enviada ao financeiro": o botão saiu da tela (D-2 — 0 usos), a mutação fica
+// só por segurança de tipo; o otimista da fila-pagar morreu junto com a rota.
 export function useMarcarFinanceiro() {
   const invalidar = useInvalidarAposStatus()
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (id: string) => marcarEnviadaFinanceiro(id),
-    onMutate: async (id) => {
-      await qc.cancelQueries({ queryKey: chaves.filaPagar })
-      const anterior = qc.getQueryData<CacheFilaPagar>(chaves.filaPagar)
-      if (anterior) {
-        const alvo = anterior.notas.find((n) => n.id === id)
-        qc.setQueryData<CacheFilaPagar>(chaves.filaPagar, {
-          notas: anterior.notas.filter((n) => n.id !== id),
-          total_centavos:
-            anterior.total_centavos - (alvo ? (alvo.boleto_valor ?? alvo.valor ?? 0) : 0),
-        })
-      }
-      return { anterior }
-    },
-    onError: (_erro, _id, ctx) => {
-      if (ctx?.anterior) qc.setQueryData(chaves.filaPagar, ctx.anterior)
-    },
     onSuccess: (nota) => {
       qc.setQueryData(chaves.nota(nota.id), nota)
       invalidar(nota.id)
@@ -1018,7 +995,6 @@ export function useEnviarLote() {
     }) => enviarLote(notaIds, overrideGestorId, pedirEstoque, modo),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: chaves.notasTodas })
-      qc.invalidateQueries({ queryKey: chaves.filaPagar })
     },
   })
 }
@@ -1073,7 +1049,6 @@ export function useGerarGuia() {
     mutationFn: (entrada: Parameters<typeof gerarGuia>[0]) => gerarGuia(entrada),
     onSuccess: (_guia, entrada) => {
       qc.invalidateQueries({ queryKey: chaves.notasTodas })
-      qc.invalidateQueries({ queryKey: chaves.filaPagar })
       for (const id of entrada.nota_ids) {
         qc.invalidateQueries({ queryKey: chaves.nota(id) })
       }
@@ -1089,7 +1064,6 @@ export function useExcluirNota() {
     onSuccess: (_resultado, id) => {
       qc.removeQueries({ queryKey: chaves.nota(id) })
       qc.invalidateQueries({ queryKey: chaves.notasTodas })
-      qc.invalidateQueries({ queryKey: chaves.filaPagar })
     },
   })
 }

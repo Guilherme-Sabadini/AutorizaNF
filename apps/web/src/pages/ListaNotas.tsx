@@ -50,6 +50,7 @@ import { useSessao } from '../stores/sessao'
 import { ehSomenteLeitura } from '../lib/permissoes'
 import ModalGuia from '../components/ModalGuia'
 import ModalConfirmarEnvio from '../components/ModalConfirmarEnvio'
+import AbasNotas from '../components/AbasNotas'
 import NomeCompleto from '../components/NomeCompleto'
 import Paginador from '../components/Paginador'
 import SelectBonito from '../components/SelectBonito'
@@ -752,7 +753,6 @@ export default function ListaNotas() {
     setConfirmandoExclusao(false)
     setSelecionadas(new Set())
     qc.invalidateQueries({ queryKey: chaves.notasTodas })
-    qc.invalidateQueries({ queryKey: chaves.filaPagar })
     if (erro === 0) toast.success(`${ok} nota(s) excluída(s).`)
     else toast.error(`${ok} excluída(s) · ${erro} não pôde(ram) ser excluída(s) (autorizada ou em guia ativa).`)
   }
@@ -766,14 +766,8 @@ export default function ListaNotas() {
             Acompanhe as notas fiscais enviadas para autorização.
           </p>
         </div>
-        {/* Lixeira da importação (24/07/2026): o que a porta automática filtrou
-            fica revisável lá — fim do descarte silencioso. */}
-        <Link
-          to="/lixeira"
-          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] px-4 text-sm font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil)]"
-        >
-          ♻️ Lixeira da importação
-        </Link>
+        {/* B4 do plano Mesa: Todas / Autorizados / Lixeira viraram abas */}
+        <AbasNotas />
       </div>
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">

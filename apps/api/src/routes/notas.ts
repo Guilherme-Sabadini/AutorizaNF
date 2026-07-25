@@ -2465,41 +2465,10 @@ notasRouter.get('/lote-pdf', async (c) => {
   });
 });
 
-// GET /api/notas/a-pagar — fila de notas AUTORIZADAS ainda não repassadas ao
-// financeiro, ordenadas por vencimento do boleto (sem vencimento no fim).
-// Registrada ANTES de /:id pra rota estática ter prioridade.
-notasRouter.get('/a-pagar', async (c) => {
-  const { results } = await c.env.DB.prepare(
-    `SELECT n.id, n.tipo, n.numero, n.serie, n.emitente_nome, n.uf_emitente,
-            n.valor, n.boleto_valor, n.boleto_vencimento, n.boleto_r2_key,
-            n.respondida_em, g.nome AS gestor_nome
-     FROM notas n
-     LEFT JOIN gestores g ON g.id = n.gestor_id
-     WHERE n.status = 'autorizada'
-     ORDER BY (n.boleto_vencimento IS NULL), n.boleto_vencimento ASC, n.criada_em ASC`
-  ).all<{
-    id: string;
-    tipo: string;
-    numero: string | null;
-    serie: string | null;
-    emitente_nome: string | null;
-    uf_emitente: string | null;
-    valor: number | null;
-    boleto_valor: number | null;
-    boleto_vencimento: string | null;
-    boleto_r2_key: string | null;
-    respondida_em: string | null;
-    gestor_nome: string | null;
-  }>();
-
-  // Total a pagar: usa o valor do boleto quando informado, senão o da nota
-  const totalCentavos = results.reduce(
-    (soma, nota) => soma + (nota.boleto_valor ?? nota.valor ?? 0),
-    0
-  );
-
-  return c.json({ ok: true, notas: results, total_centavos: totalCentavos });
-});
+// (A rota GET /api/notas/a-pagar — Etapa 3 — foi REMOVIDA no B4 do plano Mesa,
+// achado B8 da análise crítica de 25/07/2026: nenhuma tela a consumia desde que
+// Autorizados substituiu a antiga "A pagar", e a fila de vencimentos agora vive
+// no bloco 3 do GET /api/mesa.)
 
 // GET /api/notas/autorizacoes — histórico de DECISÕES (tela "Autorizados").
 // Lista a decisão MAIS RECENTE de cada nota (autorizada/recusada), com quem

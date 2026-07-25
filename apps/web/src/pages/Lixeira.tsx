@@ -30,6 +30,7 @@ import { dataHoraBr, dinheiro, cnpj } from '../lib/formato'
 import { useTitulo } from '../lib/titulo'
 import { useSessao } from '../stores/sessao'
 import { ehSomenteLeitura } from '../lib/permissoes'
+import AbasNotas from '../components/AbasNotas'
 import Paginador from '../components/Paginador'
 
 const CATEGORIA_INFO: Record<CategoriaDescarte, { label: string; Icone: typeof FileX }> = {
@@ -196,14 +197,17 @@ export default function Lixeira() {
 
   return (
     <div className="animate-fade-in space-y-6">
-      <div>
-        <h1 className="flex items-center gap-2 text-2xl font-semibold tracking-tight text-[var(--texto)]">
-          <Recycle aria-hidden /> Lixeira da importação
-        </h1>
-        <p className="mt-1 text-sm text-[var(--texto-2)]">
-          Tudo que a entrada automática filtrou fica guardado aqui — nada é descartado em
-          silêncio. Se o filtro pegou uma nota boa, é só recuperar.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="flex items-center gap-2 text-2xl font-semibold tracking-tight text-[var(--texto)]">
+            <Recycle aria-hidden /> Lixeira da importação
+          </h1>
+          <p className="mt-1 text-sm text-[var(--texto-2)]">
+            Tudo que a entrada automática filtrou fica guardado aqui — nada é descartado em
+            silêncio. Se o filtro pegou uma nota boa, é só recuperar.
+          </p>
+        </div>
+        <AbasNotas />
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
