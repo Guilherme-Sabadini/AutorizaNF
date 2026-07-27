@@ -52,6 +52,8 @@ export const CONFIG_PADRAO: Configuracoes = {
     ingestao_atrasada: true,
     resumo_descartes: true,
     recorrente_sem_nota: true,
+    itens_nao_gravados: true,
+    aplicacao_divergente: true,
   },
 };
 
@@ -74,6 +76,8 @@ export const TIPOS_AVISO = [
   'ingestao_atrasada',
   'resumo_descartes',
   'recorrente_sem_nota',
+  'itens_nao_gravados',
+  'aplicacao_divergente',
 ] as const;
 
 /** Prefixo canônico: 1–8 caracteres A–Z/0–9, maiúsculo. null se inválido. */

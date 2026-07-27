@@ -13,6 +13,22 @@ export interface ItemParaCanonico {
   descricao_base: string | null;
   descricao: string;
   unidade: string | null;
+  /** GTIN VALIDADO (cEAN com DV conferido, 0055) — identidade nível OURO:
+   * dois fornecedores com o mesmo gtin vendem a MESMA peça, sem heurística. */
+  gtin?: string | null;
+}
+
+/**
+ * Chave de identidade OURO: `g:<gtin>`. Vive na MESMA tabela
+ * item_canonico_chave das chaves automáticas, com o prefixo `g:` pra:
+ *  (a) nunca colidir com uma chave `ncm|nome|unidade`;
+ *  (b) poder ser EXCLUÍDA da contagem "2+ chaves = merge manual" que marca
+ *      identidade_confirmada (um canônico com chave automática + chave gtin
+ *      NÃO passou por fusão humana).
+ */
+export function chaveGtin(item: Pick<ItemParaCanonico, 'gtin'>): string | null {
+  const g = (item.gtin ?? '').trim();
+  return g ? `g:${g}` : null;
 }
 
 /**
@@ -50,11 +66,18 @@ interface Plano {
 
 /**
  * Resolve o canônico de cada item EM MEMÓRIA (sem escrever), dado o estado atual
- * (chaves conhecidas + o canônico já atribuído por CNPJ+código). Determinístico:
- *  1. mesmo CNPJ+código já tem canônico -> reusa (um produto-do-fornecedor nunca
- *     se divide por unidade trocada);
- *  2. chave automática conhecida -> reusa;
- *  3. senão -> cria um canônico novo (registra a chave pra próximos).
+ * (chaves conhecidas + o canônico já atribuído por CNPJ+código). Determinístico —
+ * a ESCADA de identidade, do degrau mais forte pro mais fraco (reforma Fase 1):
+ *  1. GTIN conhecido (`g:<gtin>`) -> reusa. É matemática, não heurística: o
+ *     mesmo código de barras em fornecedores diferentes é a MESMA peça.
+ *  2. mesmo CNPJ+código já tem canônico -> reusa (um produto-do-fornecedor nunca
+ *     se divide por unidade/descrição trocada);
+ *  3. chave automática (ncm|nome|unidade) conhecida -> reusa;
+ *  4. senão -> cria um canônico novo (registra a chave automática pra próximos).
+ * Em TODOS os caminhos, um item com GTIN registra a chave `g:` apontando pro
+ * canônico resolvido — a partir daí qualquer fornecedor novo com o mesmo GTIN
+ * cai direto no degrau 1. A chave automática só é registrada na CRIAÇÃO (como
+ * sempre foi), pra não inflar a contagem "2+ chaves = merge manual".
  * Devolve o PLANO de escrita (o chamador faz o batch no banco).
  */
 export function planejarCanonicos(
@@ -70,8 +93,10 @@ export function planejarCanonicos(
   for (const item of itens) {
     const keyCC =
       item.emitente_cnpj && item.codigo ? `${item.emitente_cnpj}|${item.codigo}` : null;
+    const keyGtin = chaveGtin(item);
 
-    let canonicoId: string | undefined = keyCC ? cc.get(keyCC) : undefined;
+    let canonicoId: string | undefined =
+      (keyGtin ? chaves.get(keyGtin) : undefined) ?? (keyCC ? cc.get(keyCC) : undefined);
 
     if (!canonicoId) {
       const chave = chaveCanonica(item);
@@ -90,8 +115,16 @@ export function planejarCanonicos(
           chaves.set(chave, canonicoId);
         }
       }
-      if (keyCC) cc.set(keyCC, canonicoId);
     }
+
+    // O GTIN "carimba" o canônico resolvido por QUALQUER degrau — inclusive o
+    // já atribuído via CNPJ+código — pra próxima compra com o mesmo código de
+    // barras casar direto, mesmo vindo de outro fornecedor.
+    if (keyGtin && !chaves.has(keyGtin)) {
+      plano.novasChaves.push({ chave: keyGtin, id: canonicoId });
+      chaves.set(keyGtin, canonicoId);
+    }
+    if (keyCC) cc.set(keyCC, canonicoId);
 
     plano.updates.push({ itemId: item.id, canonicoId });
   }
@@ -119,7 +152,7 @@ export async function atribuirCanonicosDeNotas(
     const bloco = notaIds.slice(i, i + 50);
     const { results } = await db
       .prepare(
-        `SELECT id, emitente_cnpj, codigo, ncm, descricao_base, descricao, unidade
+        `SELECT id, emitente_cnpj, codigo, ncm, descricao_base, descricao, unidade, gtin
            FROM nota_itens
           WHERE nota_id IN (${bloco.map(() => '?').join(',')}) AND item_canonico_id IS NULL`,
       )

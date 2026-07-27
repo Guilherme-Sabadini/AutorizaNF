@@ -1,7 +1,7 @@
 // Testes do motor de movimento de preço (lib/custo.ts) — cálculo puro.
 // Rodar da pasta apps/api com:
 //   node --experimental-strip-types scripts/testa-custo.ts
-import { dataDaCompra } from '../src/lib/custo-consulta.ts';
+import { dataDaCompra, precoEQuantidadeEfetivos, derivarItens, frotaParaModelo } from '../src/lib/custo-consulta.ts';
 import {
   analisarSeriePreco,
   compararFornecedores,
@@ -30,6 +30,12 @@ import {
   comprasDoProduto,
   classificarPeca,
   trocasPrecipitadas,
+  recomprasEmGarantia,
+  aplicacoesDivergentes,
+  rankingRegional,
+  oportunidadesRegionais,
+  consolidacaoRegional,
+  type ItemHistorico,
   resolverCategoriaItem,
   aplicarFiltros,
   melhorFornecedorPorCategoria,
@@ -210,9 +216,10 @@ console.log('\n--- precoUnitarioCentavos ---');
   // diesel: 918,56 / 150,5 L = 6,1034/L -> ~610 centavos/un (efetivo)
   const efetivo = precoUnitarioCentavos(91856, 1505000, null)!;
   verificar('Preço unit. efetivo ~610c (R$6,10/L)', Math.round(efetivo) === 610, String(efetivo));
-  // sem quantidade -> cai no vUnCom declarado (6103400/10000 = 610.34)
+  // sem quantidade -> cai no vUnCom declarado, ARREDONDADO pra centavo
+  // INTEIRO na fonte (6103400/10000 = 610.34 → 610; dinheiro sempre inteiro).
   const declarado = precoUnitarioCentavos(null, null, 6103400)!;
-  verificar('Preço unit. declarado 610.34c', Math.round(declarado * 100) === 61034, String(declarado));
+  verificar('Preço unit. declarado arredonda pra 610c inteiro', declarado === 610 && Number.isInteger(declarado), String(declarado));
   // sem nada -> null
   verificar('Preço unit. sem dado -> null', precoUnitarioCentavos(null, 0, null) === null);
 }
@@ -250,6 +257,11 @@ console.log('\n--- unidadeCanonica ---');
   verificar('Unidade: UND. -> UN (tira ponto)', unidadeCanonica('UND.') === 'UN', String(unidadeCanonica('UND.')));
   verificar('Unidade: desconhecida fica como veio (maiúscula)', unidadeCanonica('rolo') === 'ROLO', String(unidadeCanonica('rolo')));
   verificar('Unidade: vazia -> null', unidadeCanonica('  ') === null);
+  // Reforma Fase 1: conjunto = jogo (CJ ficava fora do mapa e virava balde isolado)
+  verificar('Unidade: CJ -> JG', unidadeCanonica('CJ') === 'JG', String(unidadeCanonica('CJ')));
+  verificar('Unidade: CONJ -> JG', unidadeCanonica('CONJ') === 'JG', String(unidadeCanonica('CONJ')));
+  verificar('Unidade: CJTO -> JG', unidadeCanonica('CJTO') === 'JG', String(unidadeCanonica('CJTO')));
+  verificar('Unidade: KIT segue separado', unidadeCanonica('KIT') === 'KIT', String(unidadeCanonica('KIT')));
 }
 
 // ---------- Fundação: filtrarArtefatosDeEscala ----------
@@ -766,6 +778,169 @@ console.log('\n--- Etapa 9: troca precipitada de peça essencial ---');
   );
   verificar('Troca: marca quando a categoria é só sugestão',
     sugerida.length === 1 && sugerida[0].categoria_confirmada === false);
+}
+
+console.log('\n--- Garantia automática (0057): recompra dentro da garantia ---');
+{
+  const agora = Date.parse('2026-07-22T12:00:00Z');
+  const dia = (d: number) => new Date(agora - d * 24 * 60 * 60 * 1000).toISOString();
+  const base = {
+    placa: 'ABC1D23',
+    produto: 'c:turbina',
+    descricao: 'TURBINA',
+    categoria: 'motor',
+    intervalo_dias: 0, // não essencial — SÓ garantia
+    garantia_dias: 90,
+    categoria_confirmada: true,
+    valor: 800000,
+  };
+
+  // Recompra 40 dias depois com garantia de 90 → EM GARANTIA (restavam 50).
+  const g = recomprasEmGarantia(
+    [
+      { ...base, nota_id: 'g1', numero: '10', data: dia(60) },
+      { ...base, nota_id: 'g2', numero: '20', data: dia(20) },
+    ],
+    { agora, dentroDeDias: null }
+  );
+  verificar('Garantia: acusa recompra dentro do prazo', g.length === 1, String(g.length));
+  verificar('Garantia: dias_entre 40 / restavam 50',
+    g[0]?.dias_entre === 40 && g[0]?.restavam_dias === 50, `${g[0]?.dias_entre}/${g[0]?.restavam_dias}`);
+  verificar('Garantia: valor em jogo = recompra', g[0]?.valor_em_jogo === 800000, String(g[0]?.valor_em_jogo));
+  verificar('Garantia: frase manda acionar a garantia com a NF anterior',
+    !!g[0] && g[0].frase.includes('garantia') && g[0].frase.includes('NF 10'), g[0]?.frase);
+
+  // Recompra DEPOIS do prazo → nada (garantia venceu).
+  const vencida = recomprasEmGarantia(
+    [
+      { ...base, nota_id: 'a', numero: '1', data: dia(200) },
+      { ...base, nota_id: 'b', numero: '2', data: dia(50) },
+    ],
+    { agora, dentroDeDias: null }
+  );
+  verificar('Garantia: recompra depois do prazo não acusa', vencida.length === 0, String(vencida.length));
+
+  // Categoria sem garantia_dias → nunca acusa (mesmo dentro de 90 dias).
+  const semGarantia = recomprasEmGarantia(
+    [
+      { ...base, garantia_dias: null, nota_id: 'a', numero: '1', data: dia(60) },
+      { ...base, garantia_dias: null, nota_id: 'b', numero: '2', data: dia(20) },
+    ],
+    { agora, dentroDeDias: null }
+  );
+  verificar('Garantia: categoria sem prazo não acusa', semGarantia.length === 0);
+
+  // Mesma manutenção em duas notas no mesmo dia → não é recompra.
+  const mesmoDiaG = recomprasEmGarantia(
+    [
+      { ...base, nota_id: 'a', numero: '1', data: dia(10) },
+      { ...base, nota_id: 'b', numero: '2', data: dia(10) },
+    ],
+    { agora, dentroDeDias: null }
+  );
+  verificar('Garantia: mesmo dia não acusa', mesmoDiaG.length === 0);
+
+  // Peça só com garantia (intervalo 0) NÃO entra na troca precipitada.
+  const trocasSoGarantia = trocasPrecipitadas(
+    [
+      { ...base, nota_id: 'a', numero: '1', data: dia(60) },
+      { ...base, nota_id: 'b', numero: '2', data: dia(20) },
+    ],
+    { agora, dentroDeDias: null }
+  );
+  verificar('Garantia: intervalo 0 fica fora da troca precipitada', trocasSoGarantia.length === 0);
+
+  // Ordenação: mais dinheiro em jogo primeiro.
+  const ordenado = recomprasEmGarantia(
+    [
+      { ...base, produto: 'c:a', valor: 10000, nota_id: 'a1', numero: '1', data: dia(60) },
+      { ...base, produto: 'c:a', valor: 10000, nota_id: 'a2', numero: '2', data: dia(20) },
+      { ...base, produto: 'c:b', valor: 900000, nota_id: 'b1', numero: '3', data: dia(60) },
+      { ...base, produto: 'c:b', valor: 900000, nota_id: 'b2', numero: '4', data: dia(20) },
+    ],
+    { agora, dentroDeDias: null }
+  );
+  verificar('Garantia: mais dinheiro em jogo primeiro',
+    ordenado.length === 2 && ordenado[0].valor_em_jogo === 900000, `${ordenado.length}/${ordenado[0]?.valor_em_jogo}`);
+}
+
+console.log('\n--- Aplicação divergente (0059): peça fora da aplicação conhecida ---');
+{
+  const agora = Date.parse('2026-07-26T12:00:00Z');
+  const dia = (d: number) => new Date(agora - d * 24 * 60 * 60 * 1000).toISOString();
+  const base = (extra: Partial<ItemHistorico>): ItemHistorico => ({
+    cnpj: '111', fornecedor: 'F', canonico_id: 'c1', nota_id: 'n?', ncm: '1', codigo: 'X',
+    descricao: 'PASTILHA FREIO', unidade: 'JG', quantidade: 1, preco: 50000,
+    data: dia(100), modelo: 'VOLVO FH 460', ano: 2020, placa: 'AAA1A11',
+    status: 'autorizada', categoria_confirmada: null, identidade_confirmada: false, uf: null,
+    ...extra,
+  });
+
+  // 3 compras sempre FH 460 + 1 recente pra ACTROS → acusa.
+  const acusa = aplicacoesDivergentes([
+    base({ nota_id: 'a', data: dia(200) }),
+    base({ nota_id: 'b', data: dia(150) }),
+    base({ nota_id: 'c', data: dia(100) }),
+    base({ nota_id: 'd', data: dia(5), modelo: 'MB ACTROS 2651', placa: 'BBB2B22' }),
+  ], { agora });
+  verificar('Aplicação: acusa modelo novo', acusa.length === 1, String(acusa.length));
+  verificar('Aplicação: aponta o modelo novo e os conhecidos',
+    acusa[0]?.modelo_novo === 'MB ACTROS 2651' && acusa[0]?.modelos_conhecidos.join() === 'VOLVO FH 460',
+    JSON.stringify(acusa[0]));
+  verificar('Aplicação: frase cita a placa', !!acusa[0] && acusa[0].frase.includes('BBB2B22'), acusa[0]?.frase);
+
+  // Compra nova no MESMO modelo → nada.
+  const mesmo = aplicacoesDivergentes([
+    base({ nota_id: 'a', data: dia(200) }),
+    base({ nota_id: 'b', data: dia(150) }),
+    base({ nota_id: 'c', data: dia(100) }),
+    base({ nota_id: 'd', data: dia(5) }),
+  ], { agora });
+  verificar('Aplicação: mesmo modelo não acusa', mesmo.length === 0, String(mesmo.length));
+
+  // Histórico curto (2 compras) → não estabelece aplicação, não acusa.
+  const curto = aplicacoesDivergentes([
+    base({ nota_id: 'a', data: dia(200) }),
+    base({ nota_id: 'b', data: dia(150) }),
+    base({ nota_id: 'd', data: dia(5), modelo: 'MB ACTROS 2651' }),
+  ], { agora });
+  verificar('Aplicação: histórico curto não acusa', curto.length === 0, String(curto.length));
+
+  // Item comprado pra 3+ modelos = universal → nunca acusa.
+  const universal = aplicacoesDivergentes([
+    base({ nota_id: 'a', data: dia(200), modelo: 'M1' }),
+    base({ nota_id: 'b', data: dia(180), modelo: 'M2' }),
+    base({ nota_id: 'c', data: dia(160), modelo: 'M3' }),
+    base({ nota_id: 'x', data: dia(140), modelo: 'M1' }),
+    base({ nota_id: 'd', data: dia(5), modelo: 'M4' }),
+  ], { agora });
+  verificar('Aplicação: peça universal (3+ modelos) não acusa', universal.length === 0, String(universal.length));
+
+  // Compra divergente ANTIGA (fora da janela de 30 dias) → não acusa.
+  const antiga = aplicacoesDivergentes([
+    base({ nota_id: 'a', data: dia(300) }),
+    base({ nota_id: 'b', data: dia(250) }),
+    base({ nota_id: 'c', data: dia(200) }),
+    base({ nota_id: 'd', data: dia(90), modelo: 'MB ACTROS 2651' }),
+  ], { agora });
+  verificar('Aplicação: divergência antiga não acusa', antiga.length === 0, String(antiga.length));
+
+  // Sem canônico ou sem modelo → fora.
+  const semDados = aplicacoesDivergentes([
+    base({ nota_id: 'a', data: dia(200), canonico_id: null }),
+    base({ nota_id: 'd', data: dia(5), modelo: null }),
+  ], { agora });
+  verificar('Aplicação: sem canônico/modelo fica fora', semDados.length === 0, String(semDados.length));
+
+  // Duas notas novas pro MESMO modelo novo → UM achado só (dedupe).
+  const dedupe = aplicacoesDivergentes([
+    base({ nota_id: 'a', data: dia(200) }),
+    base({ nota_id: 'b', data: dia(150) }),
+    base({ nota_id: 'c', data: dia(100) }),
+    base({ nota_id: 'd', data: dia(6), modelo: 'MB ACTROS 2651' }),
+    base({ nota_id: 'e', data: dia(5), modelo: 'MB ACTROS 2651' }),
+  ], { agora });
+  verificar('Aplicação: um achado por modelo novo', dedupe.length === 1, String(dedupe.length));
 }
 
 // ---------- Fatia 2: categoria do item + filtros em memória ----------
@@ -1292,6 +1467,48 @@ console.log('\n--- Fatia 1: PPV (variação de preço de compra) ---');
     ih({ cnpj: '22222222000102', canonico_id: 's', preco: 400, quantidade: 5, nota_id: 'd', data: '2026-03-01' }),
   ];
   verificar('PPV: produto suspeito (diferença absurda) fica fora', calcularPpv(suspeito).produtos_analisados === 0, String(calcularPpv(suspeito).produtos_analisados));
+
+  // ---- PPV ETIQUETADO: a causa provável de cada ofensor ----
+  // 1 fornecedor, 1 pico isolado, histórico curto pros diagnósticos → sem causa.
+  verificar('PPV causa: pico isolado = sem_causa', r.ofensores[0]?.causa === 'sem_causa', String(r.ofensores[0]?.causa));
+
+  // MERCADO: metade antiga a 100, metade recente a 120 (+20% pra todo mundo).
+  // Quem comprou DEPOIS da alta paga acima do padrão — mas a etiqueta explica
+  // que foi o mercado, não o fornecedor (a rima do PPV etiquetado do SAP).
+  const mercado = calcularPpv([
+    ih({ cnpj: '11111111000101', canonico_id: 'm', preco: 100, quantidade: 1, nota_id: 'a', data: '2026-01-01' }),
+    ih({ cnpj: '11111111000101', canonico_id: 'm', preco: 100, quantidade: 1, nota_id: 'b', data: '2026-02-01' }),
+    ih({ cnpj: '22222222000102', canonico_id: 'm', preco: 120, quantidade: 1, nota_id: 'c', data: '2026-05-01' }),
+    ih({ cnpj: '22222222000102', canonico_id: 'm', preco: 120, quantidade: 1, nota_id: 'd', data: '2026-06-01' }),
+  ]);
+  verificar('PPV causa: item que subiu pra todos = mercado',
+    mercado.ofensores.length === 1 && mercado.ofensores[0].causa === 'mercado',
+    JSON.stringify(mercado.ofensores.map((o) => o.causa)));
+
+  // VOLUME: quem compra 10 paga 90, quem compra 1 paga 120 (datas intercaladas
+  // pra NÃO parecer mercado). O ofensor é quem compra pouco.
+  const volume = calcularPpv([
+    ih({ cnpj: '11111111000101', canonico_id: 'v', preco: 120, quantidade: 1, nota_id: 'a', data: '2026-01-01' }),
+    ih({ cnpj: '22222222000102', canonico_id: 'v', preco: 90, quantidade: 10, nota_id: 'b', data: '2026-02-01' }),
+    ih({ cnpj: '11111111000101', canonico_id: 'v', preco: 120, quantidade: 1, nota_id: 'c', data: '2026-03-01' }),
+    ih({ cnpj: '22222222000102', canonico_id: 'v', preco: 90, quantidade: 10, nota_id: 'd', data: '2026-04-01' }),
+  ]);
+  verificar('PPV causa: compra pequena mais cara = volume',
+    volume.ofensores.length === 1 && volume.ofensores[0].causa === 'volume',
+    `${volume.ofensores.length}/${volume.ofensores[0]?.causa}`);
+
+  // FORNECEDOR: mesmo item, mesma quantidade, B sempre 30% mais caro que A.
+  const forn = calcularPpv([
+    ih({ cnpj: '11111111000101', canonico_id: 'f', preco: 100, quantidade: 1, nota_id: 'a', data: '2026-01-01' }),
+    ih({ cnpj: '22222222000102', canonico_id: 'f', preco: 130, quantidade: 1, nota_id: 'b', data: '2026-02-01' }),
+    ih({ cnpj: '11111111000101', canonico_id: 'f', preco: 100, quantidade: 1, nota_id: 'c', data: '2026-03-01' }),
+    ih({ cnpj: '22222222000102', canonico_id: 'f', preco: 130, quantidade: 1, nota_id: 'd', data: '2026-04-01' }),
+  ]);
+  verificar('PPV causa: fornecedor estruturalmente mais caro = fornecedor',
+    forn.ofensores.length === 1 && forn.ofensores[0].causa === 'fornecedor',
+    `${forn.ofensores.length}/${forn.ofensores[0]?.causa}`);
+  verificar('PPV causa: frase de diagnóstico vem preenchida',
+    forn.ofensores[0]?.causa_frase.length > 10, forn.ofensores[0]?.causa_frase);
 }
 
 console.log('\n--- Fatia 1: Maverick (compra fora do padrão) ---');
@@ -1460,6 +1677,284 @@ console.log('\n--- Fatia 4: consolidação por categoria ---');
   verificar('Consolidação: líder da motor é A (gasta mais)', motor?.lider === 'A', String(motor?.lider));
   verificar('Consolidação: concentração 100% (só 2 forn)', motor?.concentracao_pct === 100, String(motor?.concentracao_pct));
   verificar('Consolidação: economia_anual é número >= 0', typeof motor?.economia_anual === 'number' && (motor?.economia_anual ?? -1) >= 0, String(motor?.economia_anual));
+}
+
+// ---------- precoEQuantidadeEfetivos (trio tributável, reforma Fase 1) ----------
+console.log('\n--- precoEQuantidadeEfetivos (comercial × tributável) ---');
+{
+  // Caso clássico: 2 CX de 12 a R$240/CX = 24 UN a R$20/UN (total R$480).
+  const cx = precoEQuantidadeEfetivos({
+    valor_total: 48000, quantidade_e4: 20000, valor_unitario_e6: 240000000,
+    unidade_trib: 'UN', quantidade_trib_e4: 240000, valor_unitario_trib_e6: 20000000,
+  });
+  verificar('Trib: preço vira R$20/UN (2000 centavos)', cx.preco === 2000, String(cx.preco));
+  verificar('Trib: quantidade vira 24', cx.quantidade === 24, String(cx.quantidade));
+  verificar('Trib: unidade vira UN', cx.unidade === 'UN', String(cx.unidade));
+
+  // Sem o trio (nota antiga): cai no comercial, exatamente como antes.
+  const antigo = precoEQuantidadeEfetivos({
+    valor_total: 48000, quantidade_e4: 20000, valor_unitario_e6: 240000000,
+    unidade_trib: null, quantidade_trib_e4: null, valor_unitario_trib_e6: null,
+  });
+  verificar('Sem trib: preço comercial R$240 (24000 centavos)', antigo.preco === 24000, String(antigo.preco));
+  verificar('Sem trib: quantidade 2', antigo.quantidade === 2, String(antigo.quantidade));
+  verificar('Sem trib: unidade null (o chamador usa a comercial)', antigo.unidade === null, String(antigo.unidade));
+
+  // Trio incompleto (qTrib zero/nulo) NUNCA divide por zero — cai no comercial.
+  const zerado = precoEQuantidadeEfetivos({
+    valor_total: 48000, quantidade_e4: 20000, valor_unitario_e6: 240000000,
+    unidade_trib: 'UN', quantidade_trib_e4: 0, valor_unitario_trib_e6: 20000000,
+  });
+  verificar('qTrib 0: cai no comercial', zerado.preco === 24000, String(zerado.preco));
+}
+
+// ---------- Modelo honesto em nota multi-placa (reforma Fase 1) ----------
+console.log('\n--- derivarItens: modelo/ano com multi-placa ---');
+{
+  const frota = frotaParaModelo([
+    { placa: 'AAA1A11', marca_modelo: 'VOLVO / FH 460 6X2T', ano_modelo: 2020 },
+    { placa: 'BBB2B22', marca_modelo: 'VOLVO / FH 460 6X2T', ano_modelo: 2022 },
+    { placa: 'CCC3C33', marca_modelo: 'SR/NIJU NJSRFR 3E', ano_modelo: 2021 },
+    { placa: 'DDD4D44', marca_modelo: 'VOLVO / FH 460 6X2T', ano_modelo: 2020 },
+  ]);
+  const linha = (extra: Record<string, unknown>) => ({
+    nota_id: 'n1', item_canonico_id: null, emitente_cnpj: '111', ncm: '1', codigo: 'X',
+    descricao: 'Peca', descricao_base: 'Peca', unidade: 'UN', quantidade_e4: 10000,
+    valor_unitario_e6: 100000000, unidade_trib: null, quantidade_trib_e4: null,
+    valor_unitario_trib_e6: null, valor_total: 10000, criada_em: '2026-07-01T12:00:00Z',
+    data_emissao: null, emitente_nome: 'F', uf_emitente: null, placa: 'AAA1A11',
+    placas: null, status: 'autorizada', categoria_peca: null,
+    marca_modelo: 'VOLVO / FH 460 6X2T', ano_modelo: 2020, chaves_do_canonico: 1,
+    ...extra,
+  });
+
+  // 1 placa: comportamento do JOIN, como sempre
+  const uma = derivarItens([linha({}) as never], frota);
+  verificar('1 placa: modelo do JOIN', uma[0].modelo === 'VOLVO FH 460 6X2T', String(uma[0].modelo));
+
+  // 2 placas do MESMO modelo e mesmo ano: modelo E ano valem
+  const iguais = derivarItens([linha({ placas: '["AAA1A11","DDD4D44"]' }) as never], frota);
+  verificar('2 placas mesmo modelo: modelo vale', iguais[0].modelo === 'VOLVO FH 460 6X2T', String(iguais[0].modelo));
+  verificar('2 placas mesmo modelo/ano: ano vale', iguais[0].ano === 2020, String(iguais[0].ano));
+
+  // 2 placas mesmo modelo, ANOS diferentes: modelo vale, ano null
+  const anosDif = derivarItens([linha({ placas: '["AAA1A11","BBB2B22"]' }) as never], frota);
+  verificar('anos diferentes: modelo vale', anosDif[0].modelo === 'VOLVO FH 460 6X2T', String(anosDif[0].modelo));
+  verificar('anos diferentes: ano null', anosDif[0].ano === null, String(anosDif[0].ano));
+
+  // cavalo + carreta (modelos diferentes): NÃO chuta — modelo/ano null
+  const mistos = derivarItens([linha({ placas: '["AAA1A11","CCC3C33"]' }) as never], frota);
+  verificar('modelos diferentes: modelo null (antes chutava a 1ª placa)', mistos[0].modelo === null, String(mistos[0].modelo));
+  verificar('modelos diferentes: ano null', mistos[0].ano === null, String(mistos[0].ano));
+
+  // placa fora da frota no meio: null (não dá pra provar que é o mesmo modelo)
+  const forasteira = derivarItens([linha({ placas: '["AAA1A11","ZZZ9Z99"]' }) as never], frota);
+  verificar('placa fora da frota: modelo null', forasteira[0].modelo === null, String(forasteira[0].modelo));
+
+  // sem o mapa da frota (chamador antigo): segue o JOIN
+  const semFrota = derivarItens([linha({ placas: '["AAA1A11","CCC3C33"]' }) as never]);
+  verificar('sem frota: comportamento antigo (JOIN)', semFrota[0].modelo === 'VOLVO FH 460 6X2T', String(semFrota[0].modelo));
+
+  // JSON de placas quebrado: segue o JOIN, nunca lança
+  const quebrado = derivarItens([linha({ placas: '{nao é array' }) as never], frota);
+  verificar('placas JSON quebrado: cai no JOIN', quebrado[0].modelo === 'VOLVO FH 460 6X2T', String(quebrado[0].modelo));
+}
+
+// ---------- Consolidação regional: HHI + cauda (Mapa, Fase 5) ----------
+console.log('\n--- consolidacaoRegional (HHI + cauda 80/20) ---');
+{
+  const g = (uf: string, cnpj: string, fornecedor: string, valor: number, categoria = 'manutencao') => ({
+    uf, categoria, cnpj, fornecedor, valor,
+  });
+
+  // PULVERIZADO: 5 fornecedores parecidos em SC → HHI baixo.
+  const pulv = consolidacaoRegional([
+    g('SC', '11111111000101', 'A', 25000),
+    g('SC', '22222222000102', 'B', 22000),
+    g('SC', '33333333000103', 'C', 20000),
+    g('SC', '44444444000104', 'D', 18000),
+    g('SC', '55555555000105', 'E', 15000),
+  ]);
+  verificar('Consolidação: 1 grupo (SC/manutencao)', pulv.length === 1, String(pulv.length));
+  verificar('Consolidação: 5 fornecedores contados', pulv[0]?.fornecedores === 5, String(pulv[0]?.fornecedores));
+  verificar('Consolidação: HHI baixo → pulverizado',
+    pulv[0]?.situacao === 'pulverizado' && pulv[0].hhi < 0.25, `${pulv[0]?.situacao}/${pulv[0]?.hhi}`);
+  verificar('Consolidação: cauda existe e é a ponta magra',
+    (pulv[0]?.cauda.length ?? 0) >= 1 && pulv[0].cauda.every((x) => x.total <= 20000),
+    JSON.stringify(pulv[0]?.cauda.map((x) => x.total)));
+  verificar('Consolidação: frase de pulverizado fala em juntar', !!pulv[0] && /juntar|diluído/.test(pulv[0].frase), pulv[0]?.frase);
+
+  // CONCENTRADO: um fornecedor com quase tudo → alerta de dependência.
+  const conc = consolidacaoRegional([
+    g('MT', '11111111000101', 'DOMINANTE', 90000),
+    g('MT', '22222222000102', 'PEQUENO', 10000),
+  ]);
+  verificar('Consolidação: HHI alto → concentrado',
+    conc[0]?.situacao === 'concentrado' && conc[0].lider_pct === 90, `${conc[0]?.situacao}/${conc[0]?.lider_pct}`);
+  verificar('Consolidação: frase de concentrado alerta dependência',
+    !!conc[0] && /dependência|reserva/.test(conc[0].frase), conc[0]?.frase);
+
+  // Fornecedor ÚNICO na região não gera grupo (não há o que consolidar).
+  const unico = consolidacaoRegional([g('PR', '11111111000101', 'SOZINHO', 50000)]);
+  verificar('Consolidação: fornecedor único não vira grupo', unico.length === 0, String(unico.length));
+
+  // Matriz + filial = MESMO fornecedor (raiz) → não conta como 2.
+  const mesmaRaiz = consolidacaoRegional([
+    g('RS', '11111111000101', 'MATRIZ', 50000),
+    g('RS', '11111111000278', 'FILIAL', 50000),
+  ]);
+  verificar('Consolidação: matriz+filial contam como 1', mesmaRaiz.length === 0, String(mesmaRaiz.length));
+
+  // Cruzamento cauda × líder: item que os DOIS vendem vira "absorvível".
+  const itensCruz: ItemHistorico[] = [
+    { cnpj: '11111111000101', fornecedor: 'A', canonico_id: 'c-x', nota_id: 'n1', ncm: '1', codigo: 'X',
+      descricao: 'FILTRO X', unidade: 'UN', quantidade: 1, preco: 1000, data: '2026-06-01', uf: 'SC',
+      placa: null, status: 'autorizada', modelo: null, ano: null, categoria_confirmada: null, identidade_confirmada: false },
+    { cnpj: '55555555000105', fornecedor: 'E', canonico_id: 'c-x', nota_id: 'n2', ncm: '1', codigo: 'X',
+      descricao: 'FILTRO X', unidade: 'UN', quantidade: 1, preco: 1200, data: '2026-06-02', uf: 'SC',
+      placa: null, status: 'autorizada', modelo: null, ano: null, categoria_confirmada: null, identidade_confirmada: false },
+  ];
+  const cruz = consolidacaoRegional(
+    [
+      g('SC', '11111111000101', 'A', 25000),
+      g('SC', '22222222000102', 'B', 22000),
+      g('SC', '33333333000103', 'C', 20000),
+      g('SC', '44444444000104', 'D', 18000),
+      g('SC', '55555555000105', 'E', 15000),
+    ],
+    itensCruz
+  );
+  verificar('Consolidação: acha item da cauda que o líder também vende',
+    cruz[0]?.itens_absorviveis.some((i) => i.canonico_id === 'c-x'),
+    JSON.stringify(cruz[0]?.itens_absorviveis));
+}
+
+// ---------- Oportunidades regionais (Mapa, Fase 4) ----------
+console.log('\n--- oportunidadesRegionais (mesma cidade → mesmo estado) ---');
+{
+  const it = (p: Partial<ItemHistorico>): ItemHistorico => ({
+    cnpj: '11111111000101', fornecedor: 'CARO LTDA', canonico_id: 'c-filtro', nota_id: 'n1',
+    ncm: '84212300', codigo: 'F1', descricao: 'FILTRO OLEO', unidade: 'UN', quantidade: 10,
+    preco: 10000, data: '2026-06-01', uf: 'SC', cmun: '4204202', municipio: 'Chapecó',
+    placa: null, status: 'autorizada', modelo: null, ano: null,
+    categoria_confirmada: null, identidade_confirmada: false,
+    ...p,
+  });
+
+  // MESMA CIDADE: caro a 100,00 × vizinho a 80,00 (3 compras) → oportunidade.
+  const cidade = oportunidadesRegionais([
+    it({ nota_id: 'a1', preco: 10000, quantidade: 10 }),
+    it({ nota_id: 'a2', preco: 10000, quantidade: 10 }),
+    it({ cnpj: '22222222000102', fornecedor: 'BARATO ME', nota_id: 'b1', preco: 8000, quantidade: 5 }),
+    it({ cnpj: '22222222000102', fornecedor: 'BARATO ME', nota_id: 'b2', preco: 8000, quantidade: 5 }),
+    it({ cnpj: '22222222000102', fornecedor: 'BARATO ME', nota_id: 'b3', preco: 8000, quantidade: 5 }),
+  ]);
+  verificar('Oportunidade: acha o caso na mesma cidade', cidade.length === 1 && cidade[0].nivel === 'cidade',
+    JSON.stringify(cidade.map((o) => o.nivel)));
+  verificar('Oportunidade: economia = (100−80)×20 un = R$400 (40000c)',
+    cidade[0]?.economia === 40000, String(cidade[0]?.economia));
+  verificar('Oportunidade: 25% mais caro', cidade[0]?.economia_pct === 25, String(cidade[0]?.economia_pct));
+  verificar('Oportunidade: aponta o vizinho e a cidade',
+    cidade[0]?.fornecedor_vizinho === 'BARATO ME' && cidade[0].frase.includes('MESMA cidade'), cidade[0]?.frase);
+
+  // MESMO ESTADO (cidades diferentes) → nível estado.
+  const estado = oportunidadesRegionais([
+    it({ nota_id: 'a1', preco: 10000, quantidade: 10 }),
+    it({ nota_id: 'a2', preco: 10000, quantidade: 10 }),
+    it({ cnpj: '33333333000103', fornecedor: 'BARATO XANXERE', cmun: '4219701', municipio: 'Xanxerê', nota_id: 'b1', preco: 8000, quantidade: 5 }),
+    it({ cnpj: '33333333000103', fornecedor: 'BARATO XANXERE', cmun: '4219701', municipio: 'Xanxerê', nota_id: 'b2', preco: 8000, quantidade: 5 }),
+    it({ cnpj: '33333333000103', fornecedor: 'BARATO XANXERE', cmun: '4219701', municipio: 'Xanxerê', nota_id: 'b3', preco: 8000, quantidade: 5 }),
+  ]);
+  verificar('Oportunidade: cidades diferentes → nível estado',
+    estado.length === 1 && estado[0].nivel === 'estado', JSON.stringify(estado.map((o) => o.nivel)));
+  verificar('Oportunidade: frase cita MESMO estado', !!estado[0] && estado[0].frase.includes('MESMO estado'), estado[0]?.frase);
+
+  // UF DIFERENTE não é região → nada.
+  const outraUf = oportunidadesRegionais([
+    it({ nota_id: 'a1' }), it({ nota_id: 'a2' }),
+    it({ cnpj: '44444444000104', uf: 'SP', cmun: '3550308', municipio: 'São Paulo', nota_id: 'b1', preco: 5000 }),
+    it({ cnpj: '44444444000104', uf: 'SP', cmun: '3550308', municipio: 'São Paulo', nota_id: 'b2', preco: 5000 }),
+    it({ cnpj: '44444444000104', uf: 'SP', cmun: '3550308', municipio: 'São Paulo', nota_id: 'b3', preco: 5000 }),
+  ]);
+  verificar('Oportunidade: fornecedor de outra UF não conta', outraUf.length === 0, String(outraUf.length));
+
+  // Vizinho com histórico curto (2 compras) → não serve de referência.
+  const curto = oportunidadesRegionais([
+    it({ nota_id: 'a1' }), it({ nota_id: 'a2' }),
+    it({ cnpj: '22222222000102', nota_id: 'b1', preco: 8000 }),
+    it({ cnpj: '22222222000102', nota_id: 'b2', preco: 8000 }),
+  ]);
+  verificar('Oportunidade: vizinho com 2 compras não vira referência', curto.length === 0, String(curto.length));
+
+  // Diferença pequena (3%) fica de fora.
+  const quase = oportunidadesRegionais([
+    it({ nota_id: 'a1', preco: 10000 }), it({ nota_id: 'a2', preco: 10000 }),
+    it({ cnpj: '22222222000102', nota_id: 'b1', preco: 9700 }),
+    it({ cnpj: '22222222000102', nota_id: 'b2', preco: 9700 }),
+    it({ cnpj: '22222222000102', nota_id: 'b3', preco: 9700 }),
+  ]);
+  verificar('Oportunidade: 3% de diferença não acusa', quase.length === 0, String(quase.length));
+
+  // Unidades diferentes NUNCA se comparam (CX × UN).
+  const unidades = oportunidadesRegionais([
+    it({ nota_id: 'a1', unidade: 'CX', preco: 24000 }), it({ nota_id: 'a2', unidade: 'CX', preco: 24000 }),
+    it({ cnpj: '22222222000102', nota_id: 'b1', unidade: 'UN', preco: 2000 }),
+    it({ cnpj: '22222222000102', nota_id: 'b2', unidade: 'UN', preco: 2000 }),
+    it({ cnpj: '22222222000102', nota_id: 'b3', unidade: 'UN', preco: 2000 }),
+  ]);
+  verificar('Oportunidade: unidade diferente não compara', unidades.length === 0, String(unidades.length));
+
+  // Item SEM canônico (identidade fraca) fica fora.
+  const semCanonico = oportunidadesRegionais([
+    it({ canonico_id: null, nota_id: 'a1' }), it({ canonico_id: null, nota_id: 'a2' }),
+    it({ canonico_id: null, cnpj: '22222222000102', nota_id: 'b1', preco: 8000 }),
+    it({ canonico_id: null, cnpj: '22222222000102', nota_id: 'b2', preco: 8000 }),
+    it({ canonico_id: null, cnpj: '22222222000102', nota_id: 'b3', preco: 8000 }),
+  ]);
+  verificar('Oportunidade: item sem canônico fica fora', semCanonico.length === 0, String(semCanonico.length));
+
+  // Matriz e filial (mesma raiz) são o MESMO fornecedor — não competem.
+  const filial = oportunidadesRegionais([
+    it({ nota_id: 'a1' }), it({ nota_id: 'a2' }),
+    it({ cnpj: '11111111000278', nota_id: 'b1', preco: 8000 }),
+    it({ cnpj: '11111111000278', nota_id: 'b2', preco: 8000 }),
+    it({ cnpj: '11111111000278', nota_id: 'b3', preco: 8000 }),
+  ]);
+  verificar('Oportunidade: matriz × filial não competem', filial.length === 0, String(filial.length));
+
+  // Cidade tem PRIORIDADE: com vizinho na cidade, não duplica no estado.
+  verificar('Oportunidade: cidade não duplica como estado', cidade.length === 1, String(cidade.length));
+}
+
+// ---------- Ranking regional bayesiano (Mapa, Fase 3) ----------
+console.log('\n--- rankingRegional (bayesiano) ---');
+{
+  // Barato, confiável e com volume → nota alta e sem ressalva.
+  const bom = rankingRegional(
+    { precos_relativos: [0.85, 0.9, 0.88], score: 95, decididas: 20, notas_12m: 20 },
+    75
+  );
+  verificar('Ranking: bom fornecedor ≥ 80 sem selo', bom.nota >= 80 && !bom.poucos_dados, JSON.stringify(bom));
+
+  // Caro em relação aos vizinhos → preço derruba a nota.
+  const caro = rankingRegional(
+    { precos_relativos: [1.2, 1.25, 1.3], score: 95, decididas: 20, notas_12m: 20 },
+    75
+  );
+  verificar('Ranking: 20%+ mais caro → preco_score 0', caro.preco_score === 0, String(caro.preco_score));
+  verificar('Ranking: caro fica bem abaixo do bom', caro.nota < bom.nota - 25, `${caro.nota} vs ${bom.nota}`);
+
+  // BAYESIANA: 1 nota perfeita não desbanca 30 notas boas.
+  const novato = rankingRegional({ precos_relativos: [], score: null, decididas: 1, notas_12m: 1 }, 75);
+  const veterano = rankingRegional({ precos_relativos: [], score: 90, decididas: 30, notas_12m: 20 }, 75);
+  verificar('Ranking: novato puxado pro prior (~75), não pra 100',
+    novato.confiabilidade >= 70 && novato.confiabilidade <= 80, String(novato.confiabilidade));
+  verificar('Ranking: veterano bom > novato', veterano.nota > novato.nota, `${veterano.nota} vs ${novato.nota}`);
+  verificar('Ranking: sem comparação de preço → poucos_dados', novato.poucos_dados === true);
+
+  // Sem ratios suficientes (<3) o preço não conta (nunca no escuro).
+  const semBase = rankingRegional({ precos_relativos: [0.5, 0.5], score: 80, decididas: 5, notas_12m: 5 }, 75);
+  verificar('Ranking: 2 ratios não bastam pro preço', semBase.preco_score === null);
 }
 
 // ---------- Resumo ----------

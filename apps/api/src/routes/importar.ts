@@ -23,7 +23,7 @@ import { normalizarCnpj, normalizarCnpjValido } from '../lib/cnpj';
 import { escolherPlacaComFrota, calcularPlacaAusente } from '../lib/placa';
 import { carregarFrota } from '../lib/frota';
 import { filtrarNfeCombustivel } from '../lib/filtro-nfe';
-import { gerarAvisoPrecoEntrada, gerarAvisoAcordadoFurado, gerarAvisoFornecedorNovo } from '../lib/avisos';
+import { criarAviso, gerarAvisoPrecoEntrada, gerarAvisoAcordadoFurado, gerarAvisoFornecedorNovo } from '../lib/avisos';
 import {
   autoAprovarSePermitido,
   backfillVencimentos,
@@ -40,6 +40,7 @@ import {
 } from './notas';
 import { escolherRegra } from '../lib/regras';
 import { atribuirCanonicosDeNotas } from '../lib/canonico';
+import { stmtInserirNotaItem } from '../lib/nota-itens.ts';
 
 type Bindings = {
   DB: D1Database;
@@ -335,6 +336,10 @@ export async function processarXmlImportado(
   const valor = dados.valor;
   const valorBruto = 'valor_bruto' in dados ? dados.valor_bruto ?? null : null;
   const ufEmitente = dados.uf_emitente;
+  // Mapa de fornecedores (Fase 1): cMun validado pela SEFAZ + nome + CEP.
+  const emitenteCmun = 'emitente_cmun' in dados ? (dados.emitente_cmun ?? null) : null;
+  const emitenteMunicipio = 'emitente_municipio' in dados ? (dados.emitente_municipio ?? null) : null;
+  const emitenteCep = 'emitente_cep' in dados ? (dados.emitente_cep ?? null) : null;
   const naturezaOperacao = dados.natureza_operacao;
   const dataEmissao = dados.data_emissao;
   const empresaCnpjNormalizado = normalizarCnpjValido(opts.empresaCnpjHeader ?? '') ?? null;
@@ -546,11 +551,12 @@ export async function processarXmlImportado(
     await env.DB.prepare(
       `INSERT INTO notas (
          id, tipo, chave_acesso, numero, serie, emitente_nome, emitente_cnpj, uf_emitente,
+         emitente_cmun, emitente_municipio, emitente_cep,
          valor, valor_bruto, natureza_operacao, data_emissao, arquivo_r2_key, boleto_r2_key,
          boleto_vencimento, boleto_valor, gestor_id, recorrente, recorrencia, categoria,
          snapshot_hash, snapshot_r2_key, snapshot_criado_em, placa, placas, placa_origem, placa_ausente,
          estoque, rota_estoque, itens_json, resumo_ia, descartada, descartada_em, empresa_cnpj, status, criada_em, atualizada_em
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, 0, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, ?, ?, ?, ?, 'recebida', ?, ?)`
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, 0, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, ?, ?, ?, ?, 'recebida', ?, ?)`
     )
       .bind(
         id,
@@ -561,6 +567,9 @@ export async function processarXmlImportado(
         emitenteNome,
         emitenteCnpj,
         ufEmitente,
+        emitenteCmun,
+        emitenteMunicipio,
+        emitenteCep,
         valor,
         valorBruto,
         naturezaOperacao,
@@ -666,33 +675,24 @@ export async function processarXmlImportado(
     try {
       await env.DB.batch(
         itensParaCusto.map((it, idx) =>
-          env.DB.prepare(
-            `INSERT INTO nota_itens
-               (id, nota_id, emitente_cnpj, indice, codigo, ncm, descricao,
-                descricao_base, unidade, quantidade_e4, valor_unitario_e6,
-                valor_total, criada_em)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-          ).bind(
-            crypto.randomUUID(),
-            id,
-            emitenteCnpj,
-            idx,
-            it.codigo ?? null,
-            it.ncm ?? null,
-            it.descricao,
-            it.descricao_base ?? null,
-            it.unidade ?? null,
-            it.quantidade_e4 ?? null,
-            it.valor_unitario_e6 ?? null,
-            it.valor ?? null,
-            agora
-          )
+          stmtInserirNotaItem(env.DB, { notaId: id, emitenteCnpj, criadaEm: agora }, it, idx)
         )
       );
       // Etapa 7: atribui o item canônico aos itens recém-gravados.
       await atribuirCanonicosDeNotas(env.DB, [id]);
     } catch (erro) {
       console.error('nota_itens (importação): falha ao gravar itens (nota já criada):', erro);
+      // Monitor de gravação (0056) — mesmo aviso do cadastro manual; criarAviso
+      // nunca lança, então a importação segue intacta.
+      await criarAviso(env.DB, {
+        tipo: 'itens_nao_gravados',
+        severidade: 'atencao',
+        titulo: 'Itens da nota não entraram no histórico de custo',
+        descricao:
+          'A nota foi importada normalmente, mas os itens não foram gravados no controle de custo. Rode "Reconstruir histórico" (área Custo → Itens) pra completar.',
+        chave: `itens_nao_gravados:${id}`,
+        payload: { nota_id: id },
+      });
     }
 
     // Custo 2.0 (Fatia 2): defesa na entrada — se algum item veio acima do preço
@@ -714,7 +714,10 @@ export async function processarXmlImportado(
   // novo cuja sugestão veio só da UF fica com padrão VAZIO (gestorAprendivel
   // null): o cadastro nasce com o nome, e o padrão é decisão do admin.
   try {
-    await memorizarFornecedor(env.DB, emitenteCnpj, emitenteNome, gestorAprendivel);
+    await memorizarFornecedor(env.DB, emitenteCnpj, emitenteNome, gestorAprendivel, {
+      cmun: emitenteCmun,
+      municipio: emitenteMunicipio,
+    });
   } catch (erro) {
     console.error('Falha ao memorizar fornecedor na importação (ignorada):', erro);
   }

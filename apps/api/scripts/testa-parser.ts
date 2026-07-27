@@ -3,7 +3,7 @@
 //   node --experimental-strip-types scripts/testa-parser.ts
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parseDocumentoFiscal, validarDvChave, ufDaChave, buscarChaveNoTexto, escalarDecimal } from '../src/lib/parser-fiscal.ts';
+import { parseDocumentoFiscal, validarDvChave, ufDaChave, buscarChaveNoTexto, escalarDecimal, normalizarGtin } from '../src/lib/parser-fiscal.ts';
 import {
   normalizarPlaca,
   extrairPlacaDeTexto,
@@ -360,6 +360,66 @@ console.log('\n--- NF-e: itens ricos (qtd, preço unitário, código) ---');
     verificar('Rica item3: descricao_base limpa = FILTRO COMB', it[2].descricao_base === 'FILTRO COMB', String(it[2].descricao_base));
     verificar('Rica item3: NCM 84212300', it[2].ncm === '84212300', String(it[2].ncm));
   }
+}
+
+// ---------- GTIN + unidade tributável (reforma do custo, Fase 1) ----------
+console.log('\n--- GTIN (cEAN) e trio tributável (uTrib/qTrib/vUnTrib) ---');
+{
+  // normalizarGtin: só aceita GTIN com dígito verificador conferido.
+  verificar('GTIN-13 válido passa', normalizarGtin('7894900011517') === '7894900011517');
+  verificar('GTIN-13 com DV errado vira null', normalizarGtin('7894900011518') === null);
+  verificar('GTIN-8 válido passa', normalizarGtin('40170725') === '40170725');
+  verificar('"SEM GTIN" vira null', normalizarGtin('SEM GTIN') === null);
+  verificar('GTIN só de zeros vira null', normalizarGtin('0000000000000') === null);
+  verificar('comprimento errado (10) vira null', normalizarGtin('1234567890') === null);
+  verificar('null/vazio viram null', normalizarGtin(null) === null && normalizarGtin('') === null);
+
+  // XML com o caso clássico: vendido em CAIXA, tributado em UNIDADE. A SEFAZ
+  // garante qCom×vUnCom = qTrib×vUnTrib (2×240 = 24×20) — o fator de conversão
+  // de embalagem vem auditado no próprio documento.
+  const xmlTrib = `<?xml version="1.0" encoding="UTF-8"?>
+<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00">
+  <NFe><infNFe Id="NFe42260611222333000181550010000123451123456788" versao="4.00">
+    <ide><natOp>Venda</natOp><mod>55</mod><serie>2</serie><nNF>988</nNF>
+      <tpNF>1</tpNF><dhEmi>2026-06-16T10:00:00-03:00</dhEmi></ide>
+    <emit><CNPJ>11222333000181</CNPJ><xNome>Distribuidora de Pecas LTDA</xNome>
+      <enderEmit><xLgr>Rua A</xLgr><nro>10</nro><xBairro>Centro</xBairro>
+        <cMun>4204202</cMun><xMun>Chapecó</xMun><UF>SC</UF><CEP>89801-000</CEP></enderEmit></emit>
+    <dest><CNPJ>07063949000102</CNPJ><xNome>Barbieri Transportes SA</xNome></dest>
+    <det nItem="1"><prod><cProd>FL500</cProd><cEAN>7894900011517</cEAN><xProd>Filtro Lubrificante</xProd><NCM>84212300</NCM>
+        <uCom>CX</uCom><qCom>2.0000</qCom><vUnCom>240.00</vUnCom><vProd>480.00</vProd>
+        <cEANTrib>7894900011517</cEANTrib><uTrib>UN</uTrib><qTrib>24.0000</qTrib><vUnTrib>20.00</vUnTrib></prod></det>
+    <det nItem="2"><prod><cProd>X1</cProd><cEAN>SEM GTIN</cEAN><xProd>Peca sem codigo de barras</xProd><NCM>40112010</NCM>
+        <uCom>UN</uCom><qCom>1.0000</qCom><vUnCom>100.00</vUnCom><vProd>100.00</vProd></prod></det>
+    <total><ICMSTot><vProd>580.00</vProd><vNF>580.00</vNF></ICMSTot></total>
+  </infNFe></NFe>
+</nfeProc>`;
+  const rt = parseDocumentoFiscal(xmlTrib);
+  verificar('Trib: parse ok', rt.ok, rt.ok ? undefined : rt.erro);
+  if (rt.ok) {
+    const it = rt.dados.itens;
+    verificar('Trib item1: gtin validado capturado', it[0].gtin === '7894900011517', String(it[0].gtin));
+    verificar('Trib item1: unidade comercial CX', it[0].unidade === 'CX', String(it[0].unidade));
+    verificar('Trib item1: unidade_trib UN', it[0].unidade_trib === 'UN', String(it[0].unidade_trib));
+    verificar('Trib item1: quantidade_trib_e4 240000 (24)', it[0].quantidade_trib_e4 === 240000, String(it[0].quantidade_trib_e4));
+    verificar('Trib item1: valor_unitario_trib_e6 20000000 (R$20)', it[0].valor_unitario_trib_e6 === 20000000, String(it[0].valor_unitario_trib_e6));
+    // Invariante da SEFAZ preservada nos inteiros: qCom×vUnCom = qTrib×vUnTrib
+    const ladoCom = (it[0].quantidade_e4 ?? 0) * (it[0].valor_unitario_e6 ?? 0);
+    const ladoTrib = (it[0].quantidade_trib_e4 ?? 0) * (it[0].valor_unitario_trib_e6 ?? 0);
+    verificar('Trib item1: invariante qCom×vUnCom = qTrib×vUnTrib', ladoCom === ladoTrib, `${ladoCom} vs ${ladoTrib}`);
+    verificar('Trib item2: "SEM GTIN" vira gtin null', it[1].gtin === null, String(it[1].gtin));
+    verificar('Trib item2: sem uTrib → unidade_trib null', it[1].unidade_trib === null, String(it[1].unidade_trib));
+    // Mapa de fornecedores (Fase 1): endereço do emitente
+    verificar('Geo: cMun IBGE capturado', rt.dados.emitente_cmun === '4204202', String(rt.dados.emitente_cmun));
+    verificar('Geo: município com acento', rt.dados.emitente_municipio === 'Chapecó', String(rt.dados.emitente_municipio));
+    verificar('Geo: CEP normalizado (8 dígitos, sem hífen)', rt.dados.emitente_cep === '89801000', String(rt.dados.emitente_cep));
+  }
+
+  // XML SEM enderEmit (o xmlRico dos outros testes): campos geo viram null.
+  const semEnder = parseDocumentoFiscal(xmlTrib.replace(/<enderEmit>[\s\S]*?<\/enderEmit>/, ''));
+  verificar('Geo: sem enderEmit → tudo null',
+    semEnder.ok && semEnder.dados.emitente_cmun === null && semEnder.dados.emitente_municipio === null && semEnder.dados.emitente_cep === null,
+    semEnder.ok ? `${semEnder.dados.emitente_cmun}/${semEnder.dados.emitente_cep}` : semEnder.erro);
 }
 
 // ---------- Entrada × saída e destinatário (filtro da porta de entrada) ----------

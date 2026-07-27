@@ -17,6 +17,7 @@ import {
   X,
 } from '@phosphor-icons/react'
 import { useEffect, useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import {
@@ -226,6 +227,13 @@ function AbaItens() {
                   1 fornecedor
                 </span>
               )}
+              <Link
+                to={`/custo/item/${c.id}`}
+                title="Ficha do item — série de preço, fornecedores e aplicação"
+                className="shrink-0 rounded-full px-2 py-1 text-sm hover:bg-[var(--fundo-sutil-2)]"
+              >
+                📈
+              </Link>
             </div>
           ))}
         </div>

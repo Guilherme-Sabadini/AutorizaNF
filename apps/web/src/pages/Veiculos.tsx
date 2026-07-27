@@ -9,11 +9,133 @@ import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
 import type { Veiculo } from '../lib/api'
-import { useVeiculos, useAtivarVeiculo, useExcluirVeiculo } from '../hooks/queries'
+import {
+  useVeiculos,
+  useAtivarVeiculo,
+  useExcluirVeiculo,
+  useModelosFrota,
+  useUnificarModelos,
+} from '../hooks/queries'
 import { useTitulo } from '../lib/titulo'
 import { usePreferencias } from '../stores/preferencias'
 import Paginador from '../components/Paginador'
 import ModalVeiculo from '../components/ModalVeiculo'
+
+// Unificar MODELOS (0058): "FH 460" e "FH460 4X2" são o mesmo caminhão — aqui
+// o admin marca as grafias e dá um nome só. A lente por modelo do Custo, a
+// aplicação de peça e a ficha do item passam a agrupar de verdade.
+function UnificarModelos() {
+  const [aberto, setAberto] = useState(false)
+  const { data: modelos, isLoading } = useModelosFrota(aberto)
+  const unificar = useUnificarModelos()
+  const [sel, setSel] = useState<Set<string>>(new Set())
+  const [nome, setNome] = useState('')
+
+  function toggle(m: string) {
+    setSel((s) => {
+      const novo = new Set(s)
+      if (novo.has(m)) novo.delete(m)
+      else {
+        novo.add(m)
+        if (!nome.trim()) setNome(m)
+      }
+      return novo
+    })
+  }
+
+  async function confirmar() {
+    const de = [...sel]
+    if (de.length < 1 || !nome.trim()) return
+    const pergunta =
+      de.length === 1
+        ? `Renomear "${de[0]}" pra "${nome.trim().toUpperCase()}"?`
+        : `Unificar ${de.length} modelos como "${nome.trim().toUpperCase()}"?`
+    if (!confirm(pergunta)) return
+    try {
+      const r = await unificar.mutateAsync({ de, para: nome.trim() })
+      toast.success(`${r.veiculos} veículo(s) agora são "${r.para}".`)
+      setSel(new Set())
+      setNome('')
+    } catch (e) {
+      toast.error((e as Error).message || 'Não consegui unificar.')
+    }
+  }
+
+  return (
+    <div className="card p-5">
+      <button type="button" onClick={() => setAberto((v) => !v)} className="flex w-full items-center justify-between text-left">
+        <div>
+          <p className="text-sm font-semibold text-[var(--texto)]">🔗 Unificar modelos</p>
+          <p className="mt-0.5 text-xs text-[var(--texto-2)]">
+            A planilha escreve o mesmo modelo de vários jeitos ("FH 460" vs "FH460 4X2") e isso
+            fatia a comparação por modelo. Marque as grafias que são o MESMO veículo e dê um nome só.
+          </p>
+        </div>
+        <span className="ml-3 shrink-0 text-[var(--texto-2)]">{aberto ? '⌃' : '⌄'}</span>
+      </button>
+
+      {aberto && (
+        <div className="mt-4 space-y-3">
+          {isLoading && <div className="skeleton h-24 rounded-2xl" />}
+          {!isLoading && (modelos ?? []).length === 0 && (
+            <p className="text-sm text-[var(--texto-2)]">Nenhum modelo na frota ainda.</p>
+          )}
+          {!isLoading && (modelos ?? []).length > 0 && (
+            <>
+              <div className="max-h-80 space-y-1 overflow-y-auto pr-1">
+                {(modelos ?? []).map((m) => (
+                  <label
+                    key={m.modelo}
+                    className={`flex cursor-pointer items-center gap-3 rounded-2xl px-3 py-2 text-sm transition-colors ${
+                      sel.has(m.modelo) ? 'bg-blue-50' : 'hover:bg-[var(--fundo-sutil)]'
+                    }`}
+                  >
+                    <input type="checkbox" checked={sel.has(m.modelo)} onChange={() => toggle(m.modelo)} />
+                    <span className="min-w-0 flex-1">
+                      <span className="font-medium">{m.modelo}</span>
+                      {m.unificado && (
+                        <span className="ml-2 rounded-full bg-emerald-100 px-2 py-0.5 text-xs text-emerald-700">unificado</span>
+                      )}
+                      {m.grafias.length > 1 && (
+                        <span className="block truncate text-xs text-[var(--texto-2)]">
+                          grafias: {m.grafias.map((g) => g.grafia).join(' · ')}
+                        </span>
+                      )}
+                    </span>
+                    <span className="shrink-0 text-xs text-[var(--texto-2)]">
+                      {m.veiculos} veíc.{m.tipos.length ? ` · ${m.tipos.join('/')}` : ''}
+                    </span>
+                  </label>
+                ))}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  className="campo max-w-xs"
+                  value={nome}
+                  onChange={(e) => setNome(e.target.value)}
+                  placeholder="Nome do modelo unificado"
+                  maxLength={80}
+                />
+                <button
+                  type="button"
+                  onClick={confirmar}
+                  disabled={sel.size < 1 || !nome.trim() || unificar.isPending}
+                  className="min-h-[44px] rounded-full bg-blue-600 px-5 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
+                >
+                  {unificar.isPending
+                    ? 'Unificando…'
+                    : sel.size === 1
+                      ? 'Renomear o grupo'
+                      : `Unificar ${sel.size || ''} selecionados`}
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
 
 function Tile({ rotulo, valor }: { rotulo: string; valor: string }) {
   return (
@@ -92,6 +214,8 @@ export default function Veiculos() {
           Array.from({ length: 4 }).map((_, i) => <div key={i} className="skeleton h-20 rounded-3xl" />)
         )}
       </div>
+
+      <UnificarModelos />
 
       {/* Busca */}
       <input

@@ -37,6 +37,7 @@ import {
   gerarAvisosSlaParado,
   gerarAvisosContasRecorrentes,
   gerarAvisosTrocaPrecipitada,
+  gerarAvisosAplicacaoDivergente,
   gerarAvisosIngestao,
   gerarResumoDescartes,
   gerarAvisosRecorrenteSemNota,
@@ -266,6 +267,12 @@ export default {
     ctx.waitUntil(
       gerarAvisosTrocaPrecipitada(env.DB, new Date()).catch((erro) => {
         console.error('Avisos de troca precipitada falharam:', erro);
+      })
+    );
+    // Reforma do Custo (0059): peça fora da aplicação conhecida (modelo novo).
+    ctx.waitUntil(
+      gerarAvisosAplicacaoDivergente(env.DB, new Date()).catch((erro) => {
+        console.error('Avisos de aplicação divergente falharam:', erro);
       })
     );
   },

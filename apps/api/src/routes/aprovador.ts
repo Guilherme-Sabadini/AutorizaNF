@@ -270,6 +270,12 @@ aprovadorRouter.post('/:token/fila', async (c) => {
      LEFT JOIN fornecedores f ON f.cnpj = n.emitente_cnpj
      WHERE n.gestor_id = ?
        AND n.status IN ('recebida', 'enviada_gestor')
+       -- Nota DESCARTADA (lixeira) NUNCA aparece pro aprovador (26/07/2026):
+       -- os dois caminhos de envio do admin já barravam, mas esta fila é
+       -- montada direto pelo gestor_id — sem isto, nota arquivada (carga da
+       -- JBS, energia, insumo) aparecia na aba dele e podia ser AUTORIZADA,
+       -- caindo na fila a pagar. Eram 34 notas / R$ 2,26 mi em produção.
+       AND n.descartada = 0
        AND NOT (n.rota_estoque = 1 OR COALESCE(f.rota_estoque, 0) = 1)
      ORDER BY n.criada_em ASC`
   )
@@ -371,11 +377,14 @@ aprovadorRouter.post('/:token/responder', async (c) => {
     }
   }
 
-  // A nota tem que ser DO aprovador do link e estar pendente.
-  const nota = await c.env.DB.prepare('SELECT id, gestor_id, status FROM notas WHERE id = ?')
+  // A nota tem que ser DO aprovador do link, estar pendente e NÃO estar
+  // descartada (a lixeira do admin tira a nota do fluxo — ver a fila acima).
+  const nota = await c.env.DB.prepare(
+    'SELECT id, gestor_id, status, descartada FROM notas WHERE id = ?'
+  )
     .bind(notaId)
-    .first<{ id: string; gestor_id: string | null; status: string }>();
-  if (!nota || nota.gestor_id !== gestor.id) {
+    .first<{ id: string; gestor_id: string | null; status: string; descartada: number }>();
+  if (!nota || !nota.gestor_id || nota.gestor_id !== gestor.id || nota.descartada === 1) {
     return c.json({ ok: false, erro: 'Esta nota não faz parte da sua fila.' }, 404);
   }
 
@@ -454,10 +463,12 @@ aprovadorRouter.post('/:token/anexo', async (c) => {
     return c.json({ ok: false, erro: "Envie ao menos um anexo no campo 'arquivos'." }, 400);
   }
 
-  const nota = await c.env.DB.prepare('SELECT id, gestor_id, status FROM notas WHERE id = ?')
+  const nota = await c.env.DB.prepare(
+    'SELECT id, gestor_id, status, descartada FROM notas WHERE id = ?'
+  )
     .bind(notaId)
-    .first<{ id: string; gestor_id: string | null; status: string }>();
-  if (!nota || nota.gestor_id !== gestor.id) {
+    .first<{ id: string; gestor_id: string | null; status: string; descartada: number }>();
+  if (!nota || !nota.gestor_id || nota.gestor_id !== gestor.id || nota.descartada === 1) {
     return c.json({ ok: false, erro: 'Esta nota não faz parte da sua fila.' }, 404);
   }
   if (nota.status !== 'recebida' && nota.status !== 'enviada_gestor') {
@@ -510,16 +521,17 @@ aprovadorRouter.get('/:token/arquivo', async (c) => {
   if (!notaId) return c.json({ ok: false, erro: 'Arquivo não encontrado' }, 404);
 
   const nota = await c.env.DB.prepare(
-    `SELECT id, gestor_id, arquivo_r2_key, danfe_r2_key FROM notas WHERE id = ?`
+    `SELECT id, gestor_id, descartada, arquivo_r2_key, danfe_r2_key FROM notas WHERE id = ?`
   )
     .bind(notaId)
     .first<{
       id: string;
       gestor_id: string | null;
+      descartada: number;
       arquivo_r2_key: string | null;
       danfe_r2_key: string | null;
     }>();
-  if (!nota || nota.gestor_id !== gestor.id) {
+  if (!nota || !nota.gestor_id || nota.gestor_id !== gestor.id || nota.descartada === 1) {
     return c.json({ ok: false, erro: 'Arquivo não encontrado' }, 404);
   }
 

@@ -82,11 +82,16 @@ export function precoUnitarioCentavos(
   quantidade_e4: number | null,
   valor_unitario_e6: number | null
 ): number | null {
+  // ARREDONDA pra centavo INTEIRO na fonte (reforma Fase 1, "dinheiro sempre
+  // inteiro"): a divisão produzia float que escorria pra todo o motor
+  // (medianas, comparações, telas). O erro máximo é meio centavo por unidade
+  // — irrelevante diante das tolerâncias de 5%+ das lentes — e em troca toda
+  // conta descendente volta a ser aritmética de inteiros.
   if (valor_total != null && quantidade_e4 != null && quantidade_e4 > 0) {
-    return (valor_total * 10000) / quantidade_e4;
+    return Math.round((valor_total * 10000) / quantidade_e4);
   }
   if (valor_unitario_e6 != null && valor_unitario_e6 > 0) {
-    return valor_unitario_e6 / 10000;
+    return Math.round(valor_unitario_e6 / 10000);
   }
   return null;
 }
@@ -143,6 +148,10 @@ export function unidadeCanonica(unidade: string | null | undefined): string | nu
     KG: 'KG', KGS: 'KG', QUILO: 'KG', G: 'G', GR: 'G',
     M: 'M', MT: 'M', MTR: 'M', METRO: 'M', ML: 'ML',
     CX: 'CX', CAIXA: 'CX', PAR: 'PAR', PARES: 'PAR', JG: 'JG', JOGO: 'JG', KIT: 'KIT',
+    // "Conjunto" e "jogo" são a mesma coisa em peça automotiva (jogo de juntas =
+    // conjunto de juntas). CJ ficava FORA do mapa e virava um balde isolado —
+    // o mesmo item em JG e CJ nunca se encontrava na comparação (reforma Fase 1).
+    CJ: 'JG', CONJ: 'JG', CJTO: 'JG', CONJUNTO: 'JG',
   };
   return mapa[u] ?? u;
 }
@@ -642,6 +651,10 @@ export interface ItemHistorico {
   // comparar-por-modelo) lê daqui sem uma 2ª viagem ao banco.
   /** UF do emitente (de onde vem o produto) — F4. Pode ser null. */
   uf?: string | null;
+  /** Município do emitente (0060): código IBGE + nome. A base do "mesma
+   * cidade" das oportunidades regionais (decisão do Guilherme 26/07). */
+  cmun?: string | null;
+  municipio?: string | null;
   /** Placa da nota (liga a nota ao veículo/modelo). Pode ser null. */
   placa?: string | null;
   /** Status da nota — pra deixar 'recusada' fora da comparação de preço. */
@@ -1875,10 +1888,26 @@ export function normalizarModelo(nome: string | null | undefined): string {
   return semPrefixo || base;
 }
 
+/**
+ * Modelo EFETIVO de um veículo (0058): o canônico definido à mão pela tela
+ * "Unificar modelos" quando existe, senão a normalização automática do texto
+ * da planilha. O canônico é SEMPRE gravado já normalizado, então os filtros
+ * que aplicam normalizarModelo por cima continuam batendo.
+ */
+export function modeloEfetivo(
+  modelo_canonico: string | null | undefined,
+  marca_modelo: string | null | undefined
+): string {
+  const c = (modelo_canonico ?? '').trim();
+  return c || normalizarModelo(marca_modelo);
+}
+
 /** Um veículo do cadastro, do jeito que a lente por modelo precisa. */
 export interface VeiculoFrota {
   placa: string;
   marca_modelo: string | null;
+  /** Nome canônico do modelo (0058) — null = derivar de marca_modelo. */
+  modelo_canonico?: string | null;
   ano_modelo: number | null;
   tipo: string | null;
 }
@@ -1934,7 +1963,7 @@ export function custoPorModelo(
   const grupos = new Map<string, Acc>();
 
   for (const v of frota) {
-    const modelo = normalizarModelo(v.marca_modelo);
+    const modelo = modeloEfetivo(v.modelo_canonico, v.marca_modelo);
     if (!modelo) continue;
     let g = grupos.get(modelo);
     if (!g) {
@@ -2117,8 +2146,11 @@ export interface CompraDePeca {
   /** Nome de exibição. */
   descricao: string;
   categoria: string;
-  /** Intervalo esperado entre trocas, em dias (da tabela editável). */
+  /** Intervalo esperado entre trocas, em dias (da tabela editável).
+   *  0 = categoria sem intervalo (a compra entra só pro controle de garantia). */
   intervalo_dias: number;
+  /** Prazo de GARANTIA da categoria, em dias (0057). null = sem controle. */
+  garantia_dias?: number | null;
   /** A categoria foi CONFIRMADA por uma pessoa? (false = só sugestão). */
   categoria_confirmada: boolean;
   nota_id: string | null;
@@ -2225,6 +2257,569 @@ export function trocasPrecipitadas(
       (a.atual.data < b.atual.data ? 1 : -1)
   );
   return achados;
+}
+
+// ===========================================================================
+// GARANTIA AUTOMÁTICA (reforma do Custo — inspirada no warranty recovery do
+// Trimble TMT, que recupera milhões/ano pras frotas). A troca precipitada
+// pergunta "por que durou tão pouco?"; a garantia é mais dura: se a recompra
+// aconteceu DENTRO do prazo de garantia da categoria, a resposta certa não é
+// pagar de novo — é ACIONAR a garantia da peça anterior. O sistema aponta e
+// prova (as duas notas); quem negocia é o Guilherme.
+// ===========================================================================
+
+export interface RecompraEmGarantia {
+  placa: string;
+  produto: string;
+  descricao: string;
+  categoria: string;
+  categoria_confirmada: boolean;
+  /** Dias entre a compra anterior e a repetida. */
+  dias_entre: number;
+  /** Prazo de garantia da categoria (dias). */
+  garantia_dias: number;
+  /** Quantos dias de garantia ainda restavam quando recomprou. */
+  restavam_dias: number;
+  anterior: { nota_id: string | null; numero: string | null; data: string; valor: number };
+  atual: { nota_id: string | null; numero: string | null; data: string; valor: number };
+  /** Quanto está em jogo (o valor da recompra, que a garantia cobriria). */
+  valor_em_jogo: number;
+  frase: string;
+}
+
+/**
+ * Acha recompras DENTRO da garantia: pra cada (placa + peça com categoria que
+ * tem `garantia_dias`), compara cada compra com a ANTERIOR — repetiu antes do
+ * prazo de garantia vencer = candidato a claim. Mesmos cuidados da troca
+ * precipitada: `minimoDias` (padrão 2) descarta a mesma manutenção lançada em
+ * duas notas, só pares consecutivos, e `dentroDeDias` limita a janela.
+ */
+export function recomprasEmGarantia(
+  compras: CompraDePeca[],
+  opts?: { agora?: number; dentroDeDias?: number | null; minimoDias?: number }
+): RecompraEmGarantia[] {
+  const agora = opts?.agora ?? Date.now();
+  const janela = opts?.dentroDeDias === null ? null : (opts?.dentroDeDias ?? 365);
+  const minimo = opts?.minimoDias ?? 2;
+  const limite = janela != null ? agora - janela * MS_DIA : -Infinity;
+
+  const grupos = new Map<string, CompraDePeca[]>();
+  for (const c of compras) {
+    if (!c.placa || !c.produto || !((c.garantia_dias ?? 0) > 0)) continue;
+    const chave = `${c.placa}::${c.produto}`;
+    const lista = grupos.get(chave) ?? [];
+    lista.push(c);
+    grupos.set(chave, lista);
+  }
+
+  const achados: RecompraEmGarantia[] = [];
+  for (const lista of grupos.values()) {
+    if (lista.length < 2) continue;
+    const ord = [...lista].sort((a, b) => (a.data < b.data ? -1 : a.data > b.data ? 1 : 0));
+
+    for (let i = 1; i < ord.length; i++) {
+      const anterior = ord[i - 1];
+      const atual = ord[i];
+      const garantia = atual.garantia_dias ?? 0;
+      if (!(garantia > 0)) continue;
+      const tA = tempo(anterior.data);
+      const tB = tempo(atual.data);
+      if (tA == null || tB == null) continue;
+      if (tB < limite) continue;
+
+      const dias = Math.round((tB - tA) / MS_DIA);
+      if (dias < minimo) continue; // mesma manutenção em duas notas
+      if (dias >= garantia) continue; // garantia já tinha vencido
+
+      achados.push({
+        placa: atual.placa,
+        produto: atual.produto,
+        descricao: atual.descricao || anterior.descricao,
+        categoria: atual.categoria,
+        categoria_confirmada: atual.categoria_confirmada && anterior.categoria_confirmada,
+        dias_entre: dias,
+        garantia_dias: garantia,
+        restavam_dias: garantia - dias,
+        anterior: {
+          nota_id: anterior.nota_id,
+          numero: anterior.numero,
+          data: anterior.data,
+          valor: anterior.valor,
+        },
+        atual: { nota_id: atual.nota_id, numero: atual.numero, data: atual.data, valor: atual.valor },
+        valor_em_jogo: atual.valor,
+        frase:
+          `${atual.descricao || atual.categoria} na placa ${atual.placa}: recomprado ${dias} ` +
+          `dia${dias === 1 ? '' : 's'} depois — a garantia de ${atual.categoria} é de ${garantia} dias ` +
+          `(ainda restavam ${garantia - dias}). Antes de pagar, acione a garantia da compra anterior ` +
+          `(NF ${anterior.numero ?? '—'}).`,
+      });
+    }
+  }
+
+  // Mais dinheiro em jogo primeiro; empate = mais recente primeiro.
+  achados.sort(
+    (a, b) => b.valor_em_jogo - a.valor_em_jogo || (a.atual.data < b.atual.data ? 1 : -1)
+  );
+  return achados;
+}
+
+// ===========================================================================
+// PEÇA FORA DA APLICAÇÃO CONHECIDA (reforma do Custo). O histórico É o
+// catálogo de aplicação: cada compra liga item→placa→modelo. Se um item foi
+// comprado 5× SEMPRE pro mesmo modelo e de repente aparece pra outro, ou a
+// placa da nota está errada, ou compraram a peça errada, ou é a peça certa
+// num veículo novo (aí é só confirmar). O sistema aponta; quem decide é o
+// admin. Peça comprada pra 3+ modelos é tratada como universal — nunca acusa.
+// ===========================================================================
+
+export interface AplicacaoDivergente {
+  canonico_id: string;
+  descricao: string;
+  /** O modelo NOVO (fora do histórico). */
+  modelo_novo: string;
+  /** Os modelos em que o item SEMPRE foi aplicado. */
+  modelos_conhecidos: string[];
+  /** Quantas compras sustentam a aplicação conhecida. */
+  compras_conhecidas: number;
+  nota_id: string | null;
+  placa: string | null;
+  data: string;
+  frase: string;
+}
+
+/**
+ * Acha compras recentes de item cujo MODELO foge da aplicação estabelecida.
+ * Conservador de propósito:
+ *  - só item com canônico (identidade forte) e compra COM modelo resolvido;
+ *  - aplicação "estabelecida" = ao menos `minHistorico` (3) compras ANTERIORES
+ *    com modelo, espalhadas em no máximo `maxModelos` (2) modelos distintos —
+ *    item comprado pra 3+ modelos é universal, nunca acusa;
+ *  - só compras dentro de `janelaDias` (30) acusam (novidade, não arqueologia);
+ *  - um achado por (item, modelo novo) — não repete por nota.
+ */
+export function aplicacoesDivergentes(
+  itens: ItemHistorico[],
+  opts?: { agora?: number; janelaDias?: number; minHistorico?: number; maxModelos?: number }
+): AplicacaoDivergente[] {
+  const agora = opts?.agora ?? Date.now();
+  const janela = opts?.janelaDias ?? 30;
+  const minHist = opts?.minHistorico ?? 3;
+  const maxModelos = opts?.maxModelos ?? 2;
+  const limite = agora - janela * MS_DIA;
+
+  const porCanonico = new Map<string, ItemHistorico[]>();
+  for (const it of itens) {
+    if (!it.canonico_id || !it.modelo) continue;
+    const lista = porCanonico.get(it.canonico_id) ?? [];
+    lista.push(it);
+    porCanonico.set(it.canonico_id, lista);
+  }
+
+  const achados: AplicacaoDivergente[] = [];
+  for (const [canonicoId, lista] of porCanonico) {
+    if (lista.length < minHist + 1) continue;
+    const ord = [...lista].sort((a, b) => (a.data < b.data ? -1 : a.data > b.data ? 1 : 0));
+    const vistos = new Set<string>();
+
+    for (let i = minHist; i < ord.length; i++) {
+      const atual = ord[i];
+      const t = tempo(atual.data);
+      if (t == null || t < limite) continue; // só novidade
+      const anteriores = ord.slice(0, i);
+      const modelosAntes = new Set(anteriores.map((x) => x.modelo!));
+      if (anteriores.length < minHist || modelosAntes.size > maxModelos) continue;
+      if (modelosAntes.has(atual.modelo!)) continue; // aplicação conhecida, tudo certo
+      if (vistos.has(atual.modelo!)) continue; // já acusado pra este modelo
+      vistos.add(atual.modelo!);
+
+      const conhecidos = [...modelosAntes].sort();
+      achados.push({
+        canonico_id: canonicoId,
+        descricao: atual.descricao,
+        modelo_novo: atual.modelo!,
+        modelos_conhecidos: conhecidos,
+        compras_conhecidas: anteriores.length,
+        nota_id: atual.nota_id ?? null,
+        placa: atual.placa ?? null,
+        data: atual.data,
+        frase:
+          `${atual.descricao}: ${anteriores.length} compras anteriores foram sempre pra ` +
+          `${conhecidos.join(' e ')} — esta veio pra ${atual.modelo}` +
+          `${atual.placa ? ` (placa ${atual.placa})` : ''}. Confira se a placa da nota está certa ` +
+          `e se é a peça certa pra esse veículo.`,
+      });
+    }
+  }
+
+  // Mais recente primeiro.
+  achados.sort((a, b) => (a.data < b.data ? 1 : -1));
+  return achados;
+}
+
+// ===========================================================================
+// CONSOLIDAÇÃO REGIONAL (Mapa, Fase 5) — "dá pra juntar compras e negociar
+// melhor nesta região?". Duas ferramentas dos ERPs grandes (Ariba/Coupa/BCG):
+//  1. HHI (índice de Herfindahl) por categoria×UF: soma dos QUADRADOS das
+//     participações. Perto de 0 = pulverizado (poder de negociação jogado
+//     fora); perto de 1 = concentrado (bom preço, mas risco de dependência).
+//  2. CAUDA (regra 80/20): os fornecedores fora dos 80% do gasto. Cruzando com
+//     o item canônico, o sistema mostra o que a cauda vende que o LÍDER da
+//     região também vende — a lista pronta de "quem dá pra absorver".
+// ===========================================================================
+
+export interface LinhaGastoRegional {
+  uf: string | null;
+  categoria: string | null;
+  cnpj: string | null;
+  fornecedor: string | null;
+  valor: number;
+}
+
+export interface GrupoConsolidacao {
+  uf: string;
+  categoria: string;
+  total: number;
+  fornecedores: number;
+  /** 0..1 — quanto o gasto está concentrado num fornecedor só. */
+  hhi: number;
+  situacao: 'pulverizado' | 'equilibrado' | 'concentrado';
+  lider: string | null;
+  lider_cnpj: string | null;
+  lider_pct: number;
+  /** Fornecedores fora dos 80% do gasto (a cauda), do maior pro menor. */
+  cauda: { cnpj: string; fornecedor: string | null; total: number }[];
+  cauda_total: number;
+  /** Itens que a cauda vende E o líder também vende (prova de absorção). */
+  itens_absorviveis: { canonico_id: string; descricao: string }[];
+  frase: string;
+}
+
+/**
+ * Consolidação por categoria × UF. `itens` é opcional: quando vem, o cruzamento
+ * de itens canônicos entre cauda e líder é calculado (a prova de que dá pra
+ * absorver). Só devolve grupo com 2+ fornecedores (com um só não há o que
+ * consolidar) e gasto > 0.
+ */
+export function consolidacaoRegional(
+  linhas: LinhaGastoRegional[],
+  itens?: ItemHistorico[],
+  opts?: { minFornecedores?: number }
+): GrupoConsolidacao[] {
+  const minForn = opts?.minFornecedores ?? 2;
+
+  // (uf|categoria) -> raiz -> {total, nome, cnpj}
+  const grupos = new Map<string, Map<string, { total: number; fornecedor: string | null; cnpj: string }>>();
+  for (const l of linhas) {
+    if (!l.uf || !l.cnpj || !(l.valor > 0)) continue;
+    const cat = (l.categoria ?? 'sem categoria').toLowerCase();
+    const chave = `${l.uf}|${cat}`;
+    const g = grupos.get(chave) ?? grupos.set(chave, new Map()).get(chave)!;
+    const raiz = raizCnpj(l.cnpj) || l.cnpj;
+    const b = g.get(raiz) ?? { total: 0, fornecedor: l.fornecedor, cnpj: l.cnpj };
+    b.total += l.valor;
+    if (!b.fornecedor && l.fornecedor) b.fornecedor = l.fornecedor;
+    g.set(raiz, b);
+  }
+
+  // Itens canônicos por (uf, raiz) — pro cruzamento cauda × líder.
+  const itensPorUfRaiz = new Map<string, Map<string, string>>(); // uf|raiz -> canonico -> descricao
+  for (const it of itens ?? []) {
+    if (!it.uf || !it.cnpj || !it.canonico_id) continue;
+    const chave = `${it.uf}|${raizCnpj(it.cnpj) || it.cnpj}`;
+    const m = itensPorUfRaiz.get(chave) ?? itensPorUfRaiz.set(chave, new Map()).get(chave)!;
+    if (!m.has(it.canonico_id)) m.set(it.canonico_id, it.descricao);
+  }
+
+  const resultado: GrupoConsolidacao[] = [];
+  for (const [chave, porRaiz] of grupos) {
+    const [uf, categoria] = chave.split('|');
+    if (porRaiz.size < minForn) continue;
+    const total = [...porRaiz.values()].reduce((s, b) => s + b.total, 0);
+    if (!(total > 0)) continue;
+
+    const ord = [...porRaiz.entries()].sort((a, b) => b[1].total - a[1].total);
+    const hhi = ord.reduce((s, [, b]) => s + (b.total / total) ** 2, 0);
+    const lider = ord[0];
+    const liderPct = Math.round((lider[1].total / total) * 100);
+
+    // Cauda: quem está FORA dos primeiros 80% do gasto acumulado.
+    const cauda: GrupoConsolidacao['cauda'] = [];
+    let acumulado = 0;
+    for (const [, b] of ord) {
+      const antes = acumulado;
+      acumulado += b.total;
+      if (antes / total >= 0.8) cauda.push({ cnpj: b.cnpj, fornecedor: b.fornecedor, total: b.total });
+    }
+
+    // Itens da cauda que o líder TAMBÉM vende.
+    const doLider = itensPorUfRaiz.get(`${uf}|${lider[0]}`) ?? new Map<string, string>();
+    const absorviveis = new Map<string, string>();
+    for (const c of cauda) {
+      const daCauda = itensPorUfRaiz.get(`${uf}|${raizCnpj(c.cnpj) || c.cnpj}`);
+      if (!daCauda) continue;
+      for (const [canonico, descricao] of daCauda) {
+        if (doLider.has(canonico)) absorviveis.set(canonico, descricao);
+      }
+    }
+
+    const situacao: GrupoConsolidacao['situacao'] =
+      hhi >= 0.6 ? 'concentrado' : hhi < 0.25 && porRaiz.size >= 3 ? 'pulverizado' : 'equilibrado';
+    const caudaTotal = cauda.reduce((s, c) => s + c.total, 0);
+
+    resultado.push({
+      uf,
+      categoria,
+      total,
+      fornecedores: porRaiz.size,
+      hhi: Math.round(hhi * 100) / 100,
+      situacao,
+      lider: lider[1].fornecedor,
+      lider_cnpj: lider[1].cnpj,
+      lider_pct: liderPct,
+      cauda,
+      cauda_total: caudaTotal,
+      itens_absorviveis: [...absorviveis.entries()].map(([canonico_id, descricao]) => ({ canonico_id, descricao })),
+      frase:
+        situacao === 'pulverizado'
+          ? `${categoria} em ${uf}: ${porRaiz.size} fornecedores e o maior tem só ${liderPct}% do gasto — ` +
+            `poder de negociação diluído. A cauda (${cauda.length} fornecedor(es), ${(caudaTotal / 100).toFixed(2)}) ` +
+            `é a primeira coisa a juntar.`
+          : situacao === 'concentrado'
+            ? `${categoria} em ${uf}: ${lider[1].fornecedor ?? 'o líder'} concentra ${liderPct}% do gasto — ` +
+              `bom pra negociar preço, mas é dependência: vale ter um segundo fornecedor de reserva.`
+            : `${categoria} em ${uf}: gasto equilibrado entre ${porRaiz.size} fornecedores (maior com ${liderPct}%).`,
+    });
+  }
+
+  // Maior oportunidade de consolidação primeiro: cauda gorda e pulverizado.
+  resultado.sort(
+    (a, b) =>
+      (b.situacao === 'pulverizado' ? 1 : 0) - (a.situacao === 'pulverizado' ? 1 : 0) ||
+      b.cauda_total - a.cauda_total ||
+      b.total - a.total
+  );
+  return resultado;
+}
+
+// ===========================================================================
+// OPORTUNIDADE REGIONAL (Mapa, Fase 4) — "podia ter comprado mais barato na
+// MESMA REGIÃO". Decisão do Guilherme (26/07): região = mesma CIDADE (nível
+// forte) e, se não houver vizinho na cidade, mesmo ESTADO. Sem raio de km.
+//
+// Espírito da casa: só aponta o que consegue PROVAR — item com identidade
+// canônica firme, mesma unidade, vizinho com histórico mínimo, artefato de
+// escala filtrado, e o NÍVEL (cidade/estado) sempre declarado. Frete e
+// urgência não estão na nota: o sistema mostra, quem decide é o dono.
+// ===========================================================================
+
+export interface OportunidadeRegional {
+  /** item_canonico_id — abre a ficha do item. */
+  canonico_id: string;
+  descricao: string;
+  unidade: string | null;
+  /** Força da comparação: mesma cidade é mais acionável que mesmo estado. */
+  nivel: 'cidade' | 'estado';
+  /** Rótulo da região ("Chapecó · SC" ou "SC"). */
+  regiao: string;
+  /** Quem recebeu o dinheiro (o mais caro). */
+  cnpj: string | null;
+  fornecedor: string | null;
+  /** Mediana do que ESTE fornecedor cobrou na região (centavos/unidade). */
+  preco_pago: number;
+  /** O vizinho mais barato da MESMA região. */
+  cnpj_vizinho: string | null;
+  fornecedor_vizinho: string | null;
+  municipio_vizinho: string | null;
+  preco_vizinho: number;
+  compras_vizinho: number;
+  economia_pct: number;
+  /** Unidades compradas do mais caro no período. */
+  unidades: number;
+  /** (preco_pago − preco_vizinho) × unidades, centavos. */
+  economia: number;
+  /** Notas envolvidas (drill-down). */
+  notas: string[];
+  frase: string;
+}
+
+/**
+ * Acha, item por item, o que dava pra ter economizado comprando do vizinho da
+ * MESMA região. Conservador:
+ *  - só item com `canonico_id` (identidade firme) e preço na mesma unidade;
+ *  - vizinho precisa de `minComprasVizinho` (3) compras — não compara com um
+ *    preço solto de uma nota só;
+ *  - diferença mínima de `minDiferencaPct` (5%) pra não caçar centavos;
+ *  - preços passam por `filtrarArtefatosDeEscala` (erro de quantidade 10×/100×);
+ *  - CIDADE tem prioridade: com vizinho na cidade, o caso do estado não sai
+ *    duplicado pro mesmo par (item, fornecedor).
+ */
+export function oportunidadesRegionais(
+  itens: ItemHistorico[],
+  opts?: { minComprasVizinho?: number; minDiferencaPct?: number }
+): OportunidadeRegional[] {
+  const minCompras = opts?.minComprasVizinho ?? 3;
+  const minDif = (opts?.minDiferencaPct ?? 5) / 100;
+
+  interface Bloco {
+    precos: number[];
+    unidades: number;
+    notas: Set<string>;
+    fornecedor: string | null;
+    cnpj: string | null;
+    municipio: string | null;
+  }
+  // (canonico|unidade|nivel|regiao) -> raiz -> bloco
+  const grupos = new Map<string, { descricao: string; unidade: string | null; regiao: string; porRaiz: Map<string, Bloco> }>();
+
+  const empilhar = (chave: string, regiao: string, it: ItemHistorico) => {
+    const g =
+      grupos.get(chave) ??
+      grupos.set(chave, { descricao: it.descricao, unidade: it.unidade, regiao, porRaiz: new Map() }).get(chave)!;
+    const raiz = raizCnpj(it.cnpj ?? '') || (it.cnpj ?? '?');
+    const b =
+      g.porRaiz.get(raiz) ??
+      g.porRaiz
+        .set(raiz, { precos: [], unidades: 0, notas: new Set(), fornecedor: it.fornecedor, cnpj: it.cnpj, municipio: it.municipio ?? null })
+        .get(raiz)!;
+    b.precos.push(it.preco);
+    b.unidades += it.quantidade > 0 ? it.quantidade : 0;
+    if (it.nota_id) b.notas.add(it.nota_id);
+    if (!b.fornecedor && it.fornecedor) b.fornecedor = it.fornecedor;
+    if (!b.municipio && it.municipio) b.municipio = it.municipio;
+  };
+
+  for (const it of itens) {
+    if (!it.canonico_id || !it.cnpj || !(it.preco > 0)) continue;
+    const un = it.unidade ?? '?';
+    if (it.cmun) empilhar(`${it.canonico_id}|${un}|cidade|${it.cmun}`, `${it.municipio ?? it.cmun} · ${it.uf ?? ''}`.trim(), it);
+    if (it.uf) empilhar(`${it.canonico_id}|${un}|estado|${it.uf}`, it.uf, it);
+  }
+
+  const achados: OportunidadeRegional[] = [];
+  const jaNaCidade = new Set<string>(); // `${canonico}|${raiz}` resolvido na cidade
+
+  // Cidade primeiro (nível forte), depois estado.
+  for (const nivel of ['cidade', 'estado'] as const) {
+    for (const [chave, g] of grupos) {
+      const [canonicoId, , nivelDaChave] = chave.split('|');
+      if (nivelDaChave !== nivel) continue;
+      if (g.porRaiz.size < 2) continue; // sem vizinho na região, nada a dizer
+
+      const medianas = [...g.porRaiz.entries()]
+        .map(([raiz, b]) => {
+          const limpos = filtrarArtefatosDeEscala(b.precos);
+          return { raiz, b, mediana: limpos.length ? mediana(limpos) : 0, compras: limpos.length };
+        })
+        .filter((x) => x.mediana > 0)
+        .sort((a, b) => a.mediana - b.mediana);
+      if (medianas.length < 2) continue;
+
+      const barato = medianas[0];
+      if (barato.compras < minCompras) continue; // referência fraca
+
+      for (const caro of medianas.slice(1)) {
+        if (caro.mediana < barato.mediana * (1 + minDif)) continue;
+        const marcador = `${canonicoId}|${caro.raiz}`;
+        if (nivel === 'cidade') jaNaCidade.add(marcador);
+        else if (jaNaCidade.has(marcador)) continue; // já apontado na cidade
+
+        const economia = Math.round((caro.mediana - barato.mediana) * caro.b.unidades);
+        if (economia <= 0) continue;
+        const pct = Math.round((caro.mediana / barato.mediana - 1) * 100);
+        achados.push({
+          canonico_id: canonicoId,
+          descricao: g.descricao,
+          unidade: g.unidade,
+          nivel,
+          regiao: g.regiao,
+          cnpj: caro.b.cnpj,
+          fornecedor: caro.b.fornecedor,
+          preco_pago: Math.round(caro.mediana),
+          cnpj_vizinho: barato.b.cnpj,
+          fornecedor_vizinho: barato.b.fornecedor,
+          municipio_vizinho: barato.b.municipio,
+          preco_vizinho: Math.round(barato.mediana),
+          compras_vizinho: barato.compras,
+          economia_pct: pct,
+          unidades: Math.round(caro.b.unidades),
+          economia,
+          notas: [...caro.b.notas],
+          frase:
+            `${g.descricao}: pagou ${(caro.mediana / 100).toFixed(2)} por ${g.unidade ?? 'un'} em ` +
+            `${caro.b.fornecedor ?? 'fornecedor'}; ${barato.b.fornecedor ?? 'outro fornecedor'}` +
+            `${nivel === 'cidade' ? ` na MESMA cidade (${g.regiao})` : ` no MESMO estado (${g.regiao})`}` +
+            ` cobra ${(barato.mediana / 100).toFixed(2)} (${pct}% menos, ${barato.compras} compras). ` +
+            `No período isso deu ${(economia / 100).toFixed(2)} a mais.`,
+        });
+      }
+    }
+  }
+
+  // Mais dinheiro primeiro; cidade desempata na frente (comparação mais forte).
+  achados.sort((a, b) => b.economia - a.economia || (a.nivel === 'cidade' ? -1 : 1));
+  return achados;
+}
+
+// ===========================================================================
+// RANKING REGIONAL (Mapa, Fase 3): "quem são os melhores da região?". Nota
+// 0–100 composta = 50% preço relativo aos vizinhos + 35% confiabilidade
+// (score 0-100 com MÉDIA BAYESIANA — 1 nota boa não desbanca quem tem 30) +
+// 15% volume/recência. Sem amostra de preço, os pesos se redistribuem e o
+// selo declara. Padrão dos marketplaces (Algolia/IMDb) + Decisiv Service
+// Excellence.
+// ===========================================================================
+
+export interface EntradaRankingRegional {
+  /** Ratios preço_pago/mediana_regional_do_item, um por compra comparável. */
+  precos_relativos: number[];
+  /** Score 0–100 do fornecedor (null = menos de 3 notas decididas). */
+  score: number | null;
+  /** Nº de notas decididas (o "n" da bayesiana). */
+  decididas: number;
+  /** Notas nos últimos 12 meses (volume/recência). */
+  notas_12m: number;
+}
+
+export interface RankingRegional {
+  nota: number;
+  preco_score: number | null;
+  confiabilidade: number;
+  volume_score: number;
+  /** true = base fraca (sem comparação de preço OU <3 decididas) — a UI avisa. */
+  poucos_dados: boolean;
+}
+
+/**
+ * `priorScore` = média dos scores da região (fallback 75) — o "palpite
+ * conservador" pra quem tem pouca amostra; C=3 observações valem o prior.
+ */
+export function rankingRegional(e: EntradaRankingRegional, priorScore = 75): RankingRegional {
+  const C = 3;
+  // Preço: ratio 0,85 (15% abaixo da região) = 100; 1,15 (15% acima) = 0.
+  let precoScore: number | null = null;
+  if (e.precos_relativos.length >= 3) {
+    const ord = [...e.precos_relativos].sort((a, b) => a - b);
+    const m = Math.floor(ord.length / 2);
+    const ratio = ord.length % 2 === 1 ? ord[m] : (ord[m - 1] + ord[m]) / 2;
+    precoScore = Math.max(0, Math.min(100, Math.round(((1.15 - ratio) / 0.3) * 100)));
+  }
+  const confiabilidade = Math.round(
+    (C * priorScore + (e.score ?? priorScore) * e.decididas) / (C + e.decididas)
+  );
+  const volumeScore = Math.min(100, Math.round((100 * Math.log10(1 + e.notas_12m)) / Math.log10(21)));
+
+  const nota =
+    precoScore == null
+      ? Math.round(0.7 * confiabilidade + 0.3 * volumeScore)
+      : Math.round(0.5 * precoScore + 0.35 * confiabilidade + 0.15 * volumeScore);
+  return {
+    nota,
+    preco_score: precoScore,
+    confiabilidade,
+    volume_score: volumeScore,
+    poucos_dados: precoScore == null || e.score == null,
+  };
 }
 
 /** MAIÚSCULA sem acento — "ÓLEO" e "OLEO" precisam casar na classificação. */
@@ -2902,6 +3497,17 @@ export interface OfensorPpv {
   compras: number;
   /** PPV deste fornecedor neste item (centavos) — (pago − padrão) × unidades. */
   ppv: number;
+  /**
+   * CAUSA provável da variação (reforma do Custo — PPV etiquetado, padrão dos
+   * ERPs): alerta sem causa treina o usuário a ignorar alerta.
+   *  - 'mercado'    → o item subiu pra TODO fornecedor (inflação, não culpa dele)
+   *  - 'volume'     → quem compra quantidade maior paga menos; este comprou pouco
+   *  - 'fornecedor' → existe fornecedor com mediana mais barata pro mesmo item
+   *  - 'sem_causa'  → pagou acima do padrão sem explicação óbvia — negocie
+   */
+  causa: 'mercado' | 'volume' | 'fornecedor' | 'sem_causa';
+  /** Diagnóstico pronto em pt-BR (a munição da negociação). */
+  causa_frase: string;
 }
 
 export interface ResultadoPpv {
@@ -2955,6 +3561,8 @@ export function calcularPpv(
       unidades: number;
       notas: Set<string>;
       ppv: number;
+      causa: OfensorPpv['causa'];
+      causa_frase: string;
     }
   >();
 
@@ -2973,8 +3581,53 @@ export function calcularPpv(
     }
     analisados += 1;
 
+    // ---- Diagnóstico do GRUPO (PPV etiquetado): a matéria-prima das causas ----
+    // Mercado: metade antiga × metade recente (por data) — se a mediana recente
+    // subiu ≥10% pra TODOS, é inflação do item, não culpa de um fornecedor.
+    const porData = [...g.todas].sort((a, b) => (a.data < b.data ? -1 : 1));
+    const meioD = Math.floor(porData.length / 2);
+    const medAntiga = mediana(porData.slice(0, meioD).map((l) => l.preco));
+    const medRecente = mediana(porData.slice(meioD).map((l) => l.preco));
+    const mercadoSubiu =
+      meioD >= 2 && porData.length - meioD >= 2 && medAntiga > 0 && medRecente >= medAntiga * 1.1;
+    const mercadoPct = medAntiga > 0 ? Math.round((medRecente / medAntiga - 1) * 100) : 0;
+    // Volume: metade de compras pequenas × metade de grandes (por quantidade) —
+    // se comprar mais sai ≥10% mais barato, volume explica preço alto de quem
+    // compra pouco.
+    const porQtd = [...g.todas].sort((a, b) => a.quantidade - b.quantidade);
+    const meioQ = Math.floor(porQtd.length / 2);
+    const medPrecoQtdBaixa = mediana(porQtd.slice(0, meioQ).map((l) => l.preco));
+    const medPrecoQtdAlta = mediana(porQtd.slice(meioQ).map((l) => l.preco));
+    const volumeImporta =
+      meioQ >= 2 && medPrecoQtdAlta > 0 && medPrecoQtdAlta <= medPrecoQtdBaixa * 0.9;
+    const qtdMedianaGrupo = mediana(g.todas.map((l) => l.quantidade));
+    // Fornecedor: mediana por raiz — existe alguém estruturalmente mais barato?
+    const medianaPorRaiz = new Map<string, number>();
+    for (const [raiz, linhas] of g.porRaiz) {
+      medianaPorRaiz.set(raiz, mediana(linhas.map((l) => l.preco)));
+    }
+    const melhorMediana = Math.min(...medianaPorRaiz.values());
+
     for (const [raiz, linhas] of g.porRaiz) {
       const chaveOf = `${g.chave}::${raiz}`;
+      // Causa deste fornecedor neste item (a primeira que explica, na ordem
+      // mercado → volume → fornecedor → sem causa).
+      let causa: OfensorPpv['causa'] = 'sem_causa';
+      let causaFrase =
+        'Pagou acima do padrão do próprio histórico sem causa aparente — bom argumento pra negociar.';
+      const qtdMedianaRaiz = mediana(linhas.map((l) => l.quantidade));
+      if (mercadoSubiu) {
+        causa = 'mercado';
+        causaFrase = `O preço deste item subiu ~${mercadoPct}% pra TODOS os fornecedores — é o mercado, não este fornecedor. Compare com a inflação da sua cesta antes de cobrar.`;
+      } else if (volumeImporta && qtdMedianaRaiz < qtdMedianaGrupo) {
+        causa = 'volume';
+        causaFrase =
+          'Neste item, quem compra quantidade MAIOR paga menos — estas compras foram em volume abaixo da mediana. Vale juntar pedidos.';
+      } else if (medianaPorRaiz.size >= 2 && (medianaPorRaiz.get(raiz) ?? 0) > melhorMediana * 1.05) {
+        causa = 'fornecedor';
+        causaFrase =
+          'Existe fornecedor com mediana mais barata pro MESMO item — veja "Onde economizar" e considere migrar a compra.';
+      }
       for (const l of linhas) {
         const variacaoLinha = (l.preco - padrao) * l.quantidade;
         const mes = mesBrt(l.data);
@@ -2998,6 +3651,8 @@ export function calcularPpv(
             unidades: 0,
             notas: new Set<string>(),
             ppv: 0,
+            causa,
+            causa_frase: causaFrase,
           };
           porOfensor.set(chaveOf, of);
         }
@@ -3036,6 +3691,8 @@ export function calcularPpv(
         unidades: Math.round(o.unidades),
         compras: o.notas.size,
         ppv: Math.round(o.ppv),
+        causa: o.causa,
+        causa_frase: o.causa_frase,
       };
     })
     .sort((a, b) => b.ppv - a.ppv);

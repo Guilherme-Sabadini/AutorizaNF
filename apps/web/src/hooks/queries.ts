@@ -54,6 +54,15 @@ import {
   consolidacaoCusto,
   roiCusto,
   benfordCusto,
+  custoForaDasContas,
+  itemCustoDetalhe,
+  listarModelosFrota,
+  unificarModelosFrota,
+  mapaCusto,
+  oportunidadesRegiao,
+  consolidacaoRegiao,
+  painelCategorizar,
+  categorizarLote,
   acionarAchado,
   type EixoAbc,
   type EixoCubo,
@@ -402,6 +411,104 @@ export function useBenfordCusto(ativo: boolean) {
     queryFn: () => benfordCusto(),
     enabled: ativo,
     staleTime: 5 * 60 * 1000,
+  })
+}
+
+/** Painel de categorização: fornecedores ordenados pelo gasto sem categoria. */
+export function usePainelCategorizar(ativo: boolean) {
+  return useQuery({
+    queryKey: ['custo', 'categorizar'] as const,
+    queryFn: () => painelCategorizar(),
+    enabled: ativo,
+    staleTime: 30 * 1000,
+  })
+}
+
+/** Classifica fornecedores em lote e retroage nas notas antigas. */
+export function useCategorizarLote() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (itens: { fornecedor_id: string; categoria: string }[]) => categorizarLote(itens),
+    onSuccess: () => {
+      // Categoria mexe em nota, fornecedor e em TODA lente de custo.
+      qc.invalidateQueries({ queryKey: ['custo'] })
+      qc.invalidateQueries({ queryKey: ['fornecedores'] })
+      qc.invalidateQueries({ queryKey: ['notas'] })
+    },
+  })
+}
+
+/** Consolidação regional: onde o gasto está pulverizado e o que dá pra juntar. */
+export function useConsolidacaoRegiao(ativo: boolean, controles?: ControlesLente) {
+  return useQuery({
+    queryKey: ['custo', 'consolidacao-regiao', controles] as const,
+    queryFn: () => consolidacaoRegiao(controles),
+    enabled: ativo,
+    placeholderData: (anterior) => anterior,
+    staleTime: 60 * 1000,
+  })
+}
+
+/** Oportunidades regionais: dava pra ter comprado do vizinho por menos. */
+export function useOportunidadesRegiao(ativo: boolean, controles?: ControlesLente) {
+  return useQuery({
+    queryKey: ['custo', 'oportunidades-regiao', controles] as const,
+    queryFn: () => oportunidadesRegiao(controles),
+    enabled: ativo,
+    placeholderData: (anterior) => anterior,
+    staleTime: 60 * 1000,
+  })
+}
+
+/** Mapa do Brasil: gasto por UF + fornecedores localizados (bolhas). */
+export function useMapaCusto(dias: number | 'tudo', ativo: boolean) {
+  return useQuery({
+    queryKey: ['custo', 'mapa', dias] as const,
+    queryFn: () => mapaCusto(dias),
+    enabled: ativo,
+    staleTime: 60 * 1000,
+  })
+}
+
+/** Modelos EFETIVOS da frota (com grafias) — a tela "Unificar modelos". */
+export function useModelosFrota(ativo: boolean) {
+  return useQuery({
+    queryKey: ['veiculos', 'modelos'] as const,
+    queryFn: () => listarModelosFrota(),
+    enabled: ativo,
+    staleTime: 60 * 1000,
+  })
+}
+
+/** Unifica grafias de modelo num nome canônico (invalida frota + custo). */
+export function useUnificarModelos() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ de, para }: { de: string[]; para: string }) => unificarModelosFrota(de, para),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['veiculos'] })
+      qc.invalidateQueries({ queryKey: ['custo'] })
+    },
+  })
+}
+
+/** Página do item: ficha da peça com série de preço, fornecedores e aplicação. */
+export function useItemCusto(id: string | undefined) {
+  return useQuery({
+    queryKey: ['custo', 'item', id] as const,
+    queryFn: () => itemCustoDetalhe(id!),
+    enabled: !!id,
+    staleTime: 60 * 1000,
+  })
+}
+
+/** Fora das contas: o que o motor de custo NÃO conseguiu comparar (e por quê). */
+export function useForaDasContas(ativo: boolean) {
+  return useQuery({
+    queryKey: ['custo', 'fora-das-contas'] as const,
+    queryFn: () => custoForaDasContas(),
+    enabled: ativo,
+    staleTime: 60 * 1000,
   })
 }
 

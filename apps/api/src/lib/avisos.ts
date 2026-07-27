@@ -5,8 +5,13 @@
 
 import { avisoTipoAtivo } from './configuracoes.ts';
 import { proximoVencimento, somarDias } from './recorrencia.ts';
-import { trocasPrecipitadas } from './custo.ts';
-import { carregarComprasDePeca, avaliarCustoDaNota, avaliarAcordadosDaNota } from './custo-consulta.ts';
+import { trocasPrecipitadas, recomprasEmGarantia, aplicacoesDivergentes } from './custo.ts';
+import {
+  carregarComprasDePeca,
+  carregarItensHistorico,
+  avaliarCustoDaNota,
+  avaliarAcordadosDaNota,
+} from './custo-consulta.ts';
 
 export type TipoAviso =
   | 'duplicata'
@@ -26,7 +31,13 @@ export type TipoAviso =
   | 'robo_mudo'
   | 'ingestao_atrasada'
   | 'resumo_descartes'
-  | 'recorrente_sem_nota';
+  | 'recorrente_sem_nota'
+  // Reforma do Custo (25/07/2026, migration 0056): falha ao gravar nota_itens
+  // deixava a nota SEM itens em silêncio — agora vira aviso no sino.
+  | 'itens_nao_gravados'
+  // Reforma do Custo (26/07/2026, migration 0059): item que sempre foi pro
+  // mesmo modelo apareceu pra outro — placa errada, peça errada ou frota nova.
+  | 'aplicacao_divergente';
 export type SeveridadeAviso = 'info' | 'atencao';
 
 /** Uma linha da comparação lado a lado da tela de avisos */
@@ -177,7 +188,31 @@ export async function gerarAvisosTrocaPrecipitada(db: D1Database, agora: Date): 
     });
 
     let criados = 0;
+    // GARANTIA primeiro (0057) — é a versão "não pague" da mesma detecção. O
+    // dedupe usa a MESMA chave base do par de notas, então quando o caso está
+    // dentro da garantia o aviso sai com o tom de garantia (mais forte) e a
+    // troca precipitada comum não duplica por cima.
+    const garantias = recomprasEmGarantia(compras, { agora: agora.getTime(), dentroDeDias: 90 });
+    const paresComGarantia = new Set<string>();
+    for (const g of garantias.slice(0, 20)) {
+      const par = `${g.anterior.nota_id ?? '?'}:${g.atual.nota_id ?? '?'}`;
+      paresComGarantia.add(par);
+      const sugestao = g.categoria_confirmada ? '' : ' (categoria sugerida pelo sistema — confirme)';
+      await criarAviso(db, {
+        tipo: 'troca_precipitada',
+        severidade: 'atencao',
+        titulo: `🛡 EM GARANTIA: ${g.descricao} de novo na ${g.placa} em ${g.dias_entre} dias`,
+        descricao:
+          `A garantia de ${g.categoria} é de ${g.garantia_dias} dias — ainda restavam ${g.restavam_dias}. ` +
+          `Antes de pagar, acione a garantia da compra anterior (NF ${g.anterior.numero ?? '—'}).${sugestao}`,
+        chave: `troca_precipitada:${par}`,
+        payload: { nota_id: g.atual.nota_id ?? undefined, nota_existente_id: g.anterior.nota_id ?? undefined },
+      });
+      criados += 1;
+    }
     for (const t of achados.slice(0, 20)) {
+      const par = `${t.anterior.nota_id ?? '?'}:${t.atual.nota_id ?? '?'}`;
+      if (paresComGarantia.has(par)) continue; // já saiu como garantia
       const sugestao = t.categoria_confirmada ? '' : ' (categoria sugerida pelo sistema — confirme)';
       await criarAviso(db, {
         tipo: 'troca_precipitada',
@@ -186,7 +221,7 @@ export async function gerarAvisosTrocaPrecipitada(db: D1Database, agora: Date): 
         descricao:
           `O esperado pra ${t.categoria} é ${t.intervalo_dias} dias — veio ${t.antecipacao_dias} dias antes.` +
           ` Vale conferir se a peça falhou, se o serviço foi refeito ou se a placa/nota está trocada.${sugestao}`,
-        chave: `troca_precipitada:${t.anterior.nota_id ?? '?'}:${t.atual.nota_id ?? '?'}`,
+        chave: `troca_precipitada:${par}`,
         payload: { nota_id: t.atual.nota_id ?? undefined },
       });
       criados += 1;
@@ -194,6 +229,35 @@ export async function gerarAvisosTrocaPrecipitada(db: D1Database, agora: Date): 
     return criados;
   } catch (erro) {
     console.error('Falha ao gerar avisos de troca precipitada (ignorada):', erro);
+    return 0;
+  }
+}
+
+/**
+ * PEÇA FORA DA APLICAÇÃO CONHECIDA (0059, roda no cron diário): item com
+ * histórico concentrado num modelo apareceu pra outro. Dedupe por
+ * item+modelo novo — um aviso por caso, não um por dia. Nunca lança.
+ */
+export async function gerarAvisosAplicacaoDivergente(db: D1Database, agora: Date): Promise<number> {
+  try {
+    const itens = await carregarItensHistorico(db);
+    const achados = aplicacoesDivergentes(itens, { agora: agora.getTime(), janelaDias: 30 });
+
+    let criados = 0;
+    for (const a of achados.slice(0, 20)) {
+      await criarAviso(db, {
+        tipo: 'aplicacao_divergente',
+        severidade: 'atencao',
+        titulo: `${a.descricao} apareceu pra ${a.modelo_novo} — sempre foi ${a.modelos_conhecidos.join('/')}`,
+        descricao: a.frase,
+        chave: `aplicacao_divergente:${a.canonico_id}:${a.modelo_novo}`,
+        payload: { nota_id: a.nota_id ?? undefined },
+      });
+      criados += 1;
+    }
+    return criados;
+  } catch (erro) {
+    console.error('Falha ao gerar avisos de aplicação divergente (ignorada):', erro);
     return 0;
   }
 }

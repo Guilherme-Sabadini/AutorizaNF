@@ -44,6 +44,7 @@ function Formulario({ inicial, salvando, erro, onSalvar, onCancelar }: Formulari
   const [entreAnos, setEntreAnos] = useState(inicial ? inicial.compativel_entre_anos === 1 : false)
   const [essencial, setEssencial] = useState(inicial ? inicial.essencial === 1 : false)
   const [dias, setDias] = useState(inicial?.intervalo_dias != null ? String(inicial.intervalo_dias) : '')
+  const [garantia, setGarantia] = useState(inicial?.garantia_dias != null ? String(inicial.garantia_dias) : '')
   const [observacao, setObservacao] = useState(inicial?.observacao ?? '')
   const [aviso, setAviso] = useState<string | null>(null)
 
@@ -68,6 +69,15 @@ function Formulario({ inicial, salvando, erro, onSalvar, onCancelar }: Formulari
       }
       intervalo = n
     }
+    let garantiaDias: number | null = null
+    if (garantia.trim()) {
+      const n = Number(garantia)
+      if (!Number.isInteger(n) || n < 1 || n > 3650) {
+        setAviso('A garantia precisa ser um número de dias entre 1 e 3650.')
+        return
+      }
+      garantiaDias = n
+    }
     setAviso(null)
     onSalvar({
       categoria: nomeLimpo,
@@ -75,6 +85,7 @@ function Formulario({ inicial, salvando, erro, onSalvar, onCancelar }: Formulari
       compativel_entre_anos: entreAnos,
       essencial,
       intervalo_dias: intervalo,
+      garantia_dias: garantiaDias,
       observacao: observacao.trim() ? observacao.trim() : null,
     })
   }
@@ -106,6 +117,21 @@ function Formulario({ inicial, salvando, erro, onSalvar, onCancelar }: Formulari
             placeholder="Ex.: 180"
             inputMode="numeric"
           />
+        </label>
+
+        <label className="block">
+          <span className="text-xs font-medium text-[var(--texto-medio)]">🛡 Garantia (dias) — opcional</span>
+          <input
+            className="campo mt-1"
+            value={garantia}
+            onChange={(e) => setGarantia(e.target.value.replace(/\D/g, ''))}
+            placeholder="Ex.: 90"
+            inputMode="numeric"
+          />
+          <span className="mt-1 block text-xs text-[var(--texto-2)]">
+            Recompra da mesma peça pro mesmo caminhão dentro deste prazo vira alerta
+            "acione a garantia — não pague de novo".
+          </span>
         </label>
       </div>
 
@@ -231,6 +257,11 @@ function Cartao({
           {categoria.intervalo_dias != null && (
             <span className="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-700">
               troca a cada {categoria.intervalo_dias} dias
+            </span>
+          )}
+          {categoria.garantia_dias != null && (
+            <span className="rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-semibold text-emerald-700">
+              🛡 garantia {categoria.garantia_dias} dias
             </span>
           )}
         </div>

@@ -66,6 +66,12 @@ type TokenResolvido = {
   gestor_id: string | null;
   gestor_nome: string | null;
   pin_hash: string | null;
+  /** 1 = aprovador ATIVO. Desativar alguém em Configurações precisa cortar o
+   * acesso pelos links JÁ enviados (26/07/2026) — antes, quem saía da empresa
+   * seguia abrindo a fila por até 7 dias. ⚠️ Não dá pra filtrar `ativo = 1` no
+   * LEFT JOIN: o pin_hash viria nulo e o inativo entraria SEM PIN. Por isso o
+   * campo é lido e o token tratado como INVALIDADO em `situacaoDoToken`. */
+  gestor_ativo: number | null;
 };
 
 async function resolverToken(env: Bindings, tokenApresentado: string): Promise<TokenResolvido | null> {
@@ -75,7 +81,7 @@ async function resolverToken(env: Bindings, tokenApresentado: string): Promise<T
   const linha = await env.DB.prepare(
     `SELECT t.id AS token_id, t.status AS token_status, t.expira_em,
             n.id AS nota_id, n.gestor_id,
-            g.nome AS gestor_nome, g.pin_hash
+            g.nome AS gestor_nome, g.pin_hash, g.ativo AS gestor_ativo
      FROM tokens t
      JOIN notas n ON n.id = t.nota_id
      LEFT JOIN gestores g ON g.id = n.gestor_id
@@ -96,7 +102,12 @@ async function resolverToken(env: Bindings, tokenApresentado: string): Promise<T
 
 type Situacao = 'ativa' | 'expirada' | 'invalidada';
 
-function situacaoDoToken(statusToken: string): Situacao {
+function situacaoDoToken(linha: { token_status: string; gestor_ativo: number | null }): Situacao {
+  const statusToken = linha.token_status;
+  // Aprovador DESATIVADO (ou nota sem gestor resolvido) → o link morre na hora,
+  // mesmo dentro dos 7 dias (26/07/2026). A assinatura recebe a LINHA de
+  // propósito: obriga todos os pontos de entrada a passarem pela checagem.
+  if (linha.gestor_ativo !== 1) return 'invalidada';
   if (statusToken === 'ativo') return 'ativa';
   if (statusToken === 'invalidado') return 'invalidada';
   // Só 'ativo' abre a fila. 'expirado', 'consumido' (tokens ANTIGOS já usados,
@@ -347,7 +358,7 @@ publicoRouter.get('/:token', async (c) => {
     return c.json({ ok: false, erro: 'Este link não é válido.' }, 404);
   }
 
-  const situacao = situacaoDoToken(linha.token_status);
+  const situacao = situacaoDoToken(linha);
   await registrarEvento(
     c.env,
     linha.nota_id,
@@ -371,7 +382,7 @@ publicoRouter.post('/:token/fila', async (c) => {
   const linha = await resolverToken(c.env, c.req.param('token'));
   if (!linha) return c.json({ ok: false, erro: 'Este link não é válido.' }, 404);
 
-  const situacao = situacaoDoToken(linha.token_status);
+  const situacao = situacaoDoToken(linha);
   if (situacao !== 'ativa') {
     return c.json({ ok: false, erro: 'Este link não está mais ativo.', situacao }, 409);
   }
@@ -463,7 +474,7 @@ publicoRouter.post('/:token/responder', async (c) => {
   const linha = await resolverToken(c.env, c.req.param('token'));
   if (!linha) return c.json({ ok: false, erro: 'Este link não é válido.' }, 404);
 
-  const situacao = situacaoDoToken(linha.token_status);
+  const situacao = situacaoDoToken(linha);
   if (situacao !== 'ativa') {
     return c.json({ ok: false, erro: 'Este link não está mais ativo.', situacao }, 409);
   }
@@ -530,7 +541,7 @@ publicoRouter.post('/:token/responder', async (c) => {
   )
     .bind(notaId)
     .first<{ id: string; gestor_id: string | null; status: string; itens_json: string | null }>();
-  if (!nota || nota.gestor_id !== linha.gestor_id) {
+  if (!nota || !linha.gestor_id || nota.gestor_id !== linha.gestor_id) {
     return c.json({ ok: false, erro: 'Esta nota não faz parte da sua fila.' }, 404);
   }
   if (nota.status !== 'enviada_gestor') {
@@ -653,7 +664,7 @@ publicoRouter.post('/:token/placa', async (c) => {
   const linha = await resolverToken(c.env, c.req.param('token'));
   if (!linha) return c.json({ ok: false, erro: 'Este link não é válido.' }, 404);
 
-  const situacao = situacaoDoToken(linha.token_status);
+  const situacao = situacaoDoToken(linha);
   if (situacao !== 'ativa') {
     return c.json({ ok: false, erro: 'Este link não está mais ativo.', situacao }, 409);
   }
@@ -684,7 +695,7 @@ publicoRouter.post('/:token/placa', async (c) => {
   const nota = await c.env.DB.prepare('SELECT id, gestor_id, status, placa FROM notas WHERE id = ?')
     .bind(notaId)
     .first<{ id: string; gestor_id: string | null; status: string; placa: string | null }>();
-  if (!nota || nota.gestor_id !== linha.gestor_id) {
+  if (!nota || !linha.gestor_id || nota.gestor_id !== linha.gestor_id) {
     return c.json({ ok: false, erro: 'Esta nota não faz parte da sua fila.' }, 404);
   }
   if (nota.status !== 'enviada_gestor') {
@@ -726,7 +737,7 @@ publicoRouter.post('/:token/audio', async (c) => {
   const linha = await resolverToken(c.env, c.req.param('token'));
   if (!linha) return c.json({ ok: false, erro: 'Este link não é válido.' }, 404);
 
-  const situacao = situacaoDoToken(linha.token_status);
+  const situacao = situacaoDoToken(linha);
   if (situacao !== 'ativa') {
     return c.json({ ok: false, erro: 'Este link não está mais ativo.', situacao }, 409);
   }
@@ -762,7 +773,7 @@ publicoRouter.post('/:token/audio', async (c) => {
   const nota = await c.env.DB.prepare('SELECT id, gestor_id, status FROM notas WHERE id = ?')
     .bind(notaId)
     .first<{ id: string; gestor_id: string | null; status: string }>();
-  if (!nota || nota.gestor_id !== linha.gestor_id) {
+  if (!nota || !linha.gestor_id || nota.gestor_id !== linha.gestor_id) {
     return c.json({ ok: false, erro: 'Esta nota não faz parte da sua fila.' }, 404);
   }
   if (nota.status !== 'enviada_gestor') {
@@ -819,7 +830,7 @@ publicoRouter.post('/:token/anexo', async (c) => {
   const linha = await resolverToken(c.env, c.req.param('token'));
   if (!linha) return c.json({ ok: false, erro: 'Este link não é válido.' }, 404);
 
-  const situacao = situacaoDoToken(linha.token_status);
+  const situacao = situacaoDoToken(linha);
   if (situacao !== 'ativa') {
     return c.json({ ok: false, erro: 'Este link não está mais ativo.', situacao }, 409);
   }
@@ -845,7 +856,7 @@ publicoRouter.post('/:token/anexo', async (c) => {
   const nota = await c.env.DB.prepare('SELECT id, gestor_id, status FROM notas WHERE id = ?')
     .bind(notaId)
     .first<{ id: string; gestor_id: string | null; status: string }>();
-  if (!nota || nota.gestor_id !== linha.gestor_id) {
+  if (!nota || !linha.gestor_id || nota.gestor_id !== linha.gestor_id) {
     return c.json({ ok: false, erro: 'Esta nota não faz parte da sua fila.' }, 404);
   }
   if (nota.status !== 'enviada_gestor') {
@@ -871,7 +882,7 @@ publicoRouter.post('/:token/anexo', async (c) => {
 // (que só sai da /fila, depois do PIN) e que a nota seja do gestor do token.
 publicoRouter.get('/:token/arquivo', async (c) => {
   const linha = await resolverToken(c.env, c.req.param('token'));
-  if (!linha || situacaoDoToken(linha.token_status) !== 'ativa') {
+  if (!linha || situacaoDoToken(linha) !== 'ativa') {
     return c.json({ ok: false, erro: 'Arquivo não disponível.' }, 404);
   }
 
@@ -893,7 +904,7 @@ publicoRouter.get('/:token/arquivo', async (c) => {
   )
     .bind(notaId)
     .first<{ gestor_id: string | null; arquivo_r2_key: string | null; danfe_r2_key: string | null }>();
-  if (!nota || nota.gestor_id !== linha.gestor_id) {
+  if (!nota || !linha.gestor_id || nota.gestor_id !== linha.gestor_id) {
     return c.json({ ok: false, erro: 'Arquivo não disponível.' }, 404);
   }
 
@@ -927,7 +938,7 @@ publicoRouter.get('/:token/arquivo', async (c) => {
 // PIN + a nota precisa ser do gestor do token; e o anexo, da nota.
 publicoRouter.get('/:token/anexo', async (c) => {
   const linha = await resolverToken(c.env, c.req.param('token'));
-  if (!linha || situacaoDoToken(linha.token_status) !== 'ativa') {
+  if (!linha || situacaoDoToken(linha) !== 'ativa') {
     return c.json({ ok: false, erro: 'Arquivo não disponível.' }, 404);
   }
   if (linha.pin_hash) {
@@ -945,7 +956,7 @@ publicoRouter.get('/:token/anexo', async (c) => {
   const nota = await c.env.DB.prepare('SELECT gestor_id FROM notas WHERE id = ?')
     .bind(notaId)
     .first<{ gestor_id: string | null }>();
-  if (!nota || nota.gestor_id !== linha.gestor_id) {
+  if (!nota || !linha.gestor_id || nota.gestor_id !== linha.gestor_id) {
     return c.json({ ok: false, erro: 'Arquivo não disponível.' }, 404);
   }
   const anexo = await c.env.DB.prepare(

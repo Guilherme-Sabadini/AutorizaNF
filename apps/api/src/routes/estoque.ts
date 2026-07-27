@@ -143,6 +143,9 @@ estoqueRouter.get('/fila', async (c) => {
      FROM notas n
      LEFT JOIN fornecedores f ON f.cnpj = n.emitente_cnpj
      WHERE (n.rota_estoque = 1 OR COALESCE(f.rota_estoque, 0) = 1) AND n.status = 'recebida'
+       -- Nota DESCARTADA (lixeira) não entra na fila do estoque (26/07/2026 —
+       -- mesmo conserto da página do aprovador).
+       AND n.descartada = 0
      ORDER BY n.criada_em ASC`
   ).all<LinhaFila>();
 
@@ -159,6 +162,7 @@ type NotaEstoque = {
   arquivo_r2_key: string | null;
   danfe_r2_key: string | null;
   itens_json: string | null;
+  descartada: number;
   eh_estoque: number;
 };
 
@@ -169,7 +173,7 @@ async function carregarNotaEstoque(db: D1Database, id: string): Promise<NotaEsto
   const nota = await db
     .prepare(
       `SELECT n.id, n.status, n.numero, n.emitente_nome, n.arquivo_r2_key, n.danfe_r2_key,
-              n.itens_json,
+              n.itens_json, n.descartada,
               (n.rota_estoque = 1 OR COALESCE(f.rota_estoque, 0) = 1) AS eh_estoque
        FROM notas n
        LEFT JOIN fornecedores f ON f.cnpj = n.emitente_cnpj
@@ -177,7 +181,8 @@ async function carregarNotaEstoque(db: D1Database, id: string): Promise<NotaEsto
     )
     .bind(id)
     .first<NotaEstoque>();
-  if (!nota || nota.eh_estoque !== 1) return null;
+  // Descartada não pertence a NENHUMA fila de decisão (26/07/2026).
+  if (!nota || nota.eh_estoque !== 1 || nota.descartada === 1) return null;
   return nota;
 }
 

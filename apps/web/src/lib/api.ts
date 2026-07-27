@@ -600,6 +600,9 @@ export interface OfensorPpv {
   compras: number
   /** PPV deste fornecedor neste item, centavos. */
   ppv: number
+  /** Causa provável da variação (PPV etiquetado) + diagnóstico pronto. */
+  causa: 'mercado' | 'volume' | 'fornecedor' | 'sem_causa'
+  causa_frase: string
 }
 
 export interface PpvCusto {
@@ -815,6 +818,273 @@ export interface BenfordCusto {
 export async function benfordCusto(): Promise<BenfordCusto> {
   const d = await requisitar<{ ok: true } & BenfordCusto>('/api/custo/benford')
   return { min_amostra: d.min_amostra, geral: d.geral, fornecedores: d.fornecedores, suspeitos: d.suspeitos }
+}
+
+// ---- Reforma Fase 1: lente "fora das contas" (o que o motor NÃO compara) ----
+
+export interface ForaDasContas {
+  /** Notas ativas sem NENHUM item no histórico (CT-e/NFS-e/PDF ou falha), por tipo. */
+  notas_sem_itens: { tipo: string; notas: number; total: number }[]
+  /** Itens sem identidade de produto (sem canônico e sem NCM). */
+  itens_sem_identidade: { itens: number; total: number | null }
+  /** Itens sem preço unitário calculável. */
+  itens_sem_preco: { itens: number; total: number | null }
+  /** Itens de nota com 2+ placas de modelos diferentes (sem modelo na lente). */
+  modelo_indefinido: { notas: number; itens: number; total: number }
+  /** Avisos abertos de falha de gravação de itens (monitor). */
+  falhas_gravacao_abertas: number
+  /** NF-e em XML ainda sem itens ricos — "Reconstruir histórico" resolve. */
+  nfe_xml_pendentes_backfill: number
+}
+
+/** Tudo que ficou FORA das comparações de custo, com o porquê. */
+export async function custoForaDasContas(): Promise<ForaDasContas> {
+  const d = await requisitar<{ ok?: true } & ForaDasContas>('/api/custo/fora-das-contas')
+  return {
+    notas_sem_itens: d.notas_sem_itens,
+    itens_sem_identidade: d.itens_sem_identidade,
+    itens_sem_preco: d.itens_sem_preco,
+    modelo_indefinido: d.modelo_indefinido,
+    falhas_gravacao_abertas: d.falhas_gravacao_abertas,
+    nfe_xml_pendentes_backfill: d.nfe_xml_pendentes_backfill,
+  }
+}
+
+// ---- Categorizar o gasto (26/07): classificar fornecedores em massa ----
+
+export interface FornecedorPraCategorizar {
+  id: string
+  cnpj: string
+  nome: string | null
+  apelido: string | null
+  categoria_padrao: string | null
+  notas: number
+  notas_sem_categoria: number
+  total: number
+  total_sem_categoria: number
+}
+
+export interface PainelCategorizar {
+  fornecedores: FornecedorPraCategorizar[]
+  categorias: string[]
+  resumo: {
+    notas: number
+    total: number
+    sem_categoria: number
+    total_sem_categoria: number
+    pct_categorizado: number
+  }
+}
+
+export async function painelCategorizar(): Promise<PainelCategorizar> {
+  const d = await requisitar<{ ok: true } & PainelCategorizar>('/api/custo/categorizar')
+  return { fornecedores: d.fornecedores, categorias: d.categorias, resumo: d.resumo }
+}
+
+/** Define a categoria padrão de vários fornecedores E retroage nas notas sem categoria. */
+export async function categorizarLote(
+  itens: { fornecedor_id: string; categoria: string }[],
+): Promise<{ fornecedores: number; notas_atualizadas: number; erros: string[] }> {
+  const d = await requisitar<{
+    ok: true
+    fornecedores: number
+    notas_atualizadas: number
+    erros: string[]
+  }>('/api/custo/categorizar-lote', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ itens }),
+  })
+  return { fornecedores: d.fornecedores, notas_atualizadas: d.notas_atualizadas, erros: d.erros ?? [] }
+}
+
+// ---- Consolidação regional (Fase 5): HHI + cauda 80/20 por categoria×UF ----
+
+export interface GrupoConsolidacaoRegional {
+  uf: string
+  categoria: string
+  total: number
+  fornecedores: number
+  hhi: number
+  situacao: 'pulverizado' | 'equilibrado' | 'concentrado'
+  lider: string | null
+  lider_cnpj: string | null
+  lider_pct: number
+  cauda: { cnpj: string; fornecedor: string | null; total: number }[]
+  cauda_total: number
+  itens_absorviveis: { canonico_id: string; descricao: string }[]
+  frase: string
+}
+
+export interface ConsolidacaoRegiao {
+  grupos: GrupoConsolidacaoRegional[]
+  paginacao: Paginacao
+  total: number
+  pulverizados: number
+  concentrados: number
+  cauda_total: number
+}
+
+export async function consolidacaoRegiao(controles?: ControlesLente): Promise<ConsolidacaoRegiao> {
+  const qs = qsLente(controles)
+  const d = await requisitar<{ ok: true } & ConsolidacaoRegiao>(
+    `/api/custo/consolidacao-regiao${qs ? `?${qs}` : ''}`,
+  )
+  return {
+    grupos: d.grupos,
+    paginacao: d.paginacao,
+    total: d.total,
+    pulverizados: d.pulverizados,
+    concentrados: d.concentrados,
+    cauda_total: d.cauda_total,
+  }
+}
+
+// ---- Oportunidades regionais (Fase 4): "podia ter comprado mais barato" ----
+
+export interface OportunidadeRegional {
+  canonico_id: string
+  descricao: string
+  unidade: string | null
+  nivel: 'cidade' | 'estado'
+  regiao: string
+  cnpj: string | null
+  fornecedor: string | null
+  preco_pago: number
+  cnpj_vizinho: string | null
+  fornecedor_vizinho: string | null
+  municipio_vizinho: string | null
+  preco_vizinho: number
+  compras_vizinho: number
+  economia_pct: number
+  unidades: number
+  economia: number
+  notas: string[]
+  frase: string
+}
+
+export interface OportunidadesRegiao {
+  oportunidades: OportunidadeRegional[]
+  paginacao: Paginacao
+  total: number
+  economia_total: number
+  na_cidade: number
+  por_uf: { uf: string; economia: number }[]
+}
+
+export async function oportunidadesRegiao(controles?: ControlesLente): Promise<OportunidadesRegiao> {
+  const qs = qsLente(controles)
+  const d = await requisitar<{ ok: true } & OportunidadesRegiao>(
+    `/api/custo/oportunidades-regiao${qs ? `?${qs}` : ''}`,
+  )
+  return {
+    oportunidades: d.oportunidades,
+    paginacao: d.paginacao,
+    total: d.total,
+    economia_total: d.economia_total,
+    na_cidade: d.na_cidade,
+    por_uf: d.por_uf,
+  }
+}
+
+// ---- Mapa do Brasil (Fase 2 do plano de fornecedores) ----
+
+export interface MapaCusto {
+  dias: number | 'tudo'
+  ufs: { uf: string; total: number; notas: number; fornecedores: number }[]
+  pontos: {
+    fornecedor_id: string
+    nome: string
+    municipio: string | null
+    uf: string
+    lat: number
+    lng: number
+    total: number
+    notas: number
+    /** Ranking regional 0–100 (Fase 3): preço vs vizinhos + confiabilidade + volume. */
+    ranking: number
+    ranking_poucos_dados: boolean
+    preco_score: number | null
+    confiabilidade: number
+  }[]
+  /** CNPJs com gasto mas sem localização (NFS-e sem cMun) — declarado. */
+  sem_localizacao: number
+}
+
+export async function mapaCusto(dias: number | 'tudo'): Promise<MapaCusto> {
+  const d = await requisitar<{ ok: true } & MapaCusto>(`/api/custo/mapa?dias=${dias}`)
+  return { dias: d.dias, ufs: d.ufs, pontos: d.pontos, sem_localizacao: d.sem_localizacao }
+}
+
+// ---- Reforma Fase 3: página do item (ficha da peça com série de preço) ----
+
+export interface CompraDoItem {
+  nota_id: string
+  numero: string | null
+  fornecedor: string | null
+  cnpj: string | null
+  data: string
+  /** Preço unitário em centavos, já na unidade efetiva (tributável quando há). */
+  preco: number
+  quantidade: number
+  unidade: string | null
+  gtin: string | null
+  placas: string[]
+}
+
+export interface ItemCustoDetalhe {
+  canonico: {
+    id: string
+    nome: string
+    unidade_canonica: string | null
+    ncm: string | null
+    categoria_peca: string | null
+  }
+  identidade: { gtins: string[]; chaves: number; confirmada: boolean }
+  resumo: {
+    compras: number
+    unidade: string | null
+    fora_da_unidade: number
+    sem_preco: number
+    mediana: number
+    minimo: number
+    maximo: number
+    ultima: CompraDoItem | null
+  }
+  /** Série mensal da MEDIANA de preço (centavos) na unidade dominante;
+   *  `notas` = nº de compras no mês (o tooltip do gráfico usa). */
+  serie: { mes: string; total: number; notas: number }[]
+  compras: CompraDoItem[]
+  fornecedores: {
+    raiz: string
+    nome: string | null
+    compras: number
+    mediana: number
+    ultima_data: string
+    ultimo_preco: number
+    pct_vs_melhor: number
+  }[]
+  modelos: { modelo: string; compras: number }[]
+  placas: string[]
+  apelidos: { descricao: string; fornecedor: string | null; codigo: string | null; n: number }[]
+}
+
+/** A ficha completa de um item canônico (a "página do item"). */
+export async function itemCustoDetalhe(id: string): Promise<ItemCustoDetalhe> {
+  const d = await requisitar<{ ok: true } & ItemCustoDetalhe>(
+    `/api/custo/item/${encodeURIComponent(id)}`
+  )
+  return {
+    canonico: d.canonico,
+    identidade: d.identidade,
+    resumo: d.resumo,
+    serie: d.serie,
+    compras: d.compras,
+    fornecedores: d.fornecedores,
+    modelos: d.modelos,
+    placas: d.placas,
+    apelidos: d.apelidos,
+  }
 }
 
 export async function acionarAchado(dados: {
@@ -1142,6 +1412,22 @@ export interface TrocaPrecipitada {
   frase: string
 }
 
+/** Recompra DENTRO da garantia (0057) — "não pague de novo, acione a garantia". */
+export interface RecompraEmGarantia {
+  placa: string
+  produto: string
+  descricao: string
+  categoria: string
+  categoria_confirmada: boolean
+  dias_entre: number
+  garantia_dias: number
+  restavam_dias: number
+  anterior: { nota_id: string | null; numero: string | null; data: string; valor: number }
+  atual: { nota_id: string | null; numero: string | null; data: string; valor: number }
+  valor_em_jogo: number
+  frase: string
+}
+
 export interface TrocasPrecipitadas {
   dias: number | 'tudo'
   trocas: TrocaPrecipitada[]
@@ -1152,6 +1438,9 @@ export interface TrocasPrecipitadas {
   pecas_vigiadas: number
   /** Quanto custaram as compras repetidas apontadas (centavos). */
   custo_repeticoes: number
+  /** Garantia automática (0057). */
+  garantias: RecompraEmGarantia[]
+  valor_em_garantia: number
 }
 
 /** Peça essencial comprada de novo pra mesma placa antes do intervalo esperado. */
@@ -1172,6 +1461,8 @@ export async function trocasPrecipitadas(
     placas_vigiadas: d.placas_vigiadas,
     pecas_vigiadas: d.pecas_vigiadas,
     custo_repeticoes: d.custo_repeticoes,
+    garantias: d.garantias ?? [],
+    valor_em_garantia: d.valor_em_garantia ?? 0,
   }
 }
 
@@ -1182,6 +1473,8 @@ export interface CategoriaPeca {
   compativel_entre_anos: number
   essencial: number
   intervalo_dias: number | null
+  /** Prazo de garantia em dias (0057) — null = sem controle. */
+  garantia_dias: number | null
   observacao: string | null
 }
 
@@ -1197,6 +1490,7 @@ export type DadosCategoriaPeca = {
   compativel_entre_anos: boolean
   essencial: boolean
   intervalo_dias: number | null
+  garantia_dias: number | null
   observacao: string | null
 }
 
@@ -1342,6 +1636,36 @@ export interface DadosVeiculo {
   marca_modelo?: string | null
   chassi?: string | null
   cidade?: string | null
+}
+
+// ---- Modelo canônico da frota (0058) — unificar grafias do mesmo modelo ----
+
+export interface ModeloFrota {
+  /** Nome EFETIVO do grupo (canônico quando unificado, senão o normalizado). */
+  modelo: string
+  veiculos: number
+  tipos: string[]
+  /** true = alguém já unificou/nomeou este grupo à mão. */
+  unificado: boolean
+  /** As grafias originais do cadastro dentro do grupo (mais comum primeiro). */
+  grafias: { grafia: string; n: number }[]
+}
+
+export async function listarModelosFrota(): Promise<ModeloFrota[]> {
+  const d = await requisitar<{ ok: true; modelos: ModeloFrota[] }>('/api/veiculos/modelos')
+  return d.modelos
+}
+
+/** Junta as grafias escolhidas num nome canônico só (grava nos veículos). */
+export async function unificarModelosFrota(
+  de: string[],
+  para: string
+): Promise<{ para: string; veiculos: number }> {
+  const d = await requisitar<{ ok: true; para: string; veiculos: number }>(
+    '/api/veiculos/modelos/unificar',
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ de, para }) }
+  )
+  return { para: d.para, veiculos: d.veiculos }
 }
 
 export async function listarVeiculos(params: {
@@ -3325,6 +3649,8 @@ export type TipoAviso =
   | 'ingestao_atrasada'
   | 'resumo_descartes'
   | 'recorrente_sem_nota'
+  | 'itens_nao_gravados'
+  | 'aplicacao_divergente'
 export type SeveridadeAviso = 'info' | 'atencao'
 export type StatusAviso = 'aberto' | 'resolvido' | 'ignorado'
 

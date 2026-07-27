@@ -55,6 +55,40 @@ export interface ItemNota {
   quantidade_e4?: number | null;
   /** vUnCom × 1.000.000, inteiro. null quando não veio. */
   valor_unitario_e6?: number | null;
+  /** cEAN — GTIN (código de barras global). Só entra VALIDADO (8/12/13/14
+   * dígitos + dígito verificador conferido); "SEM GTIN"/inválido vira null.
+   * Quando existe, é identidade de item nível OURO entre fornecedores. */
+  gtin?: string | null;
+  /** uTrib — unidade TRIBUTÁVEL (a mais granular; a SEFAZ garante
+   * qCom×vUnCom = qTrib×vUnTrib, então o fator de conversão CX→UN vem
+   * auditado de graça). null quando igual/ausente. */
+  unidade_trib?: string | null;
+  /** qTrib × 10.000, inteiro. */
+  quantidade_trib_e4?: number | null;
+  /** vUnTrib × 1.000.000, inteiro — o preço na unidade mais granular,
+   * a base certa pra comparar preço entre embalagens diferentes. */
+  valor_unitario_trib_e6?: number | null;
+}
+
+/**
+ * Normaliza e VALIDA um GTIN (cEAN do XML): só dígitos, comprimento 8/12/13/14
+ * e dígito verificador (mod 10, pesos 3/1 da direita pra esquerda) conferido.
+ * "SEM GTIN", zeros e qualquer coisa inválida viram null — GTIN errado como
+ * identidade é pior que nenhum.
+ */
+export function normalizarGtin(v: string | null | undefined): string | null {
+  if (!v) return null;
+  const d = v.trim();
+  if (!/^\d{8}$|^\d{12,14}$/.test(d)) return null;
+  if (/^0+$/.test(d)) return null;
+  let soma = 0;
+  for (let i = 0; i < d.length - 1; i++) {
+    const digito = d.charCodeAt(d.length - 2 - i) - 48; // da direita pra esquerda, sem o DV
+    soma += digito * (i % 2 === 0 ? 3 : 1);
+  }
+  const dv = (10 - (soma % 10)) % 10;
+  if (dv !== d.charCodeAt(d.length - 1) - 48) return null;
+  return d;
 }
 
 // Dados extraídos do XML — nomes idênticos ao contrato da API
@@ -66,6 +100,14 @@ export interface DadosDocumentoFiscal {
   emitente_nome: string;
   emitente_cnpj: string | null;
   uf_emitente: string | null;
+  /** enderEmit/cMun — código IBGE (7 dígitos) do MUNICÍPIO do emitente,
+   * VALIDADO pela SEFAZ (rejeições 272/273). A fundação do mapa de
+   * fornecedores: localização auditada, não texto solto. */
+  emitente_cmun: string | null;
+  /** enderEmit/xMun — nome do município (pra exibir sem lookup). */
+  emitente_municipio: string | null;
+  /** enderEmit/CEP — 8 dígitos; fallback de localização pra NFS-e. */
+  emitente_cep: string | null;
   /** Valor total em CENTAVOS (inteiro) */
   valor: number;
   natureza_operacao: string | null;
@@ -363,6 +405,12 @@ export function parseDocumentoFiscal(xmlTexto: string): ResultadoParse {
           unidade: texto(prod?.['uCom']),
           quantidade_e4: escalarDecimal(texto(prod?.['qCom']), 4),
           valor_unitario_e6: escalarDecimal(texto(prod?.['vUnCom']), 6),
+          // Identidade OURO + preço na unidade granular (reforma do custo):
+          // cEAN validado com DV; uTrib/qTrib/vUnTrib só quando o XML traz.
+          gtin: normalizarGtin(texto(prod?.['cEAN'])) ?? normalizarGtin(texto(prod?.['cEANTrib'])),
+          unidade_trib: texto(prod?.['uTrib']),
+          quantidade_trib_e4: escalarDecimal(texto(prod?.['qTrib']), 4),
+          valor_unitario_trib_e6: escalarDecimal(texto(prod?.['vUnTrib']), 6),
         });
       }
     }
@@ -404,6 +452,17 @@ export function parseDocumentoFiscal(xmlTexto: string): ResultadoParse {
     emitente_nome: emitenteNome,
     emitente_cnpj: texto(emit?.['CNPJ']),
     uf_emitente: ufEmitente,
+    // Endereço do emitente (Mapa de fornecedores, Fase 1): cMun só entra com
+    // 7 dígitos exatos; CEP só com 8 — qualquer outra coisa vira null.
+    emitente_cmun: (() => {
+      const v = texto(objeto(emit?.['enderEmit'])?.['cMun']);
+      return v && /^\d{7}$/.test(v) ? v : null;
+    })(),
+    emitente_municipio: texto(objeto(emit?.['enderEmit'])?.['xMun']),
+    emitente_cep: (() => {
+      const v = (texto(objeto(emit?.['enderEmit'])?.['CEP']) ?? '').replace(/\D/g, '');
+      return /^\d{8}$/.test(v) ? v : null;
+    })(),
     valor,
     natureza_operacao: texto(ide?.['natOp']),
     tipo_operacao: tipoOperacao,

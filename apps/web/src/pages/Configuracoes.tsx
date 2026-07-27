@@ -73,6 +73,8 @@ const AVISOS_INFO: { tipo: TipoAviso; label: string; ajuda: string }[] = [
   { tipo: 'ingestao_atrasada', label: 'Filial sem baixar', ajuda: 'CNPJ só tomando bloqueio 656 ou com fila grande na Receita' },
   { tipo: 'resumo_descartes', label: 'Resumo do filtro de posto', ajuda: 'Toda segunda: quantas notas de posto o filtro descartou na semana e quanto somavam' },
   { tipo: 'recorrente_sem_nota', label: 'Recorrente sem nota no mês', ajuda: 'Fornecedor que fatura todo mês e este mês está acabando sem nota dele' },
+  { tipo: 'itens_nao_gravados', label: 'Itens fora do custo', ajuda: 'Uma nota foi cadastrada mas os itens não entraram no histórico de custo (dá pra completar com "Reconstruir histórico")' },
+  { tipo: 'aplicacao_divergente', label: 'Peça fora da aplicação', ajuda: 'Item que sempre foi comprado pro mesmo modelo de caminhão apareceu pra outro — placa errada na nota, peça errada ou veículo novo' },
 ]
 
 interface Rascunho {
@@ -159,6 +161,8 @@ function AjustesGerais() {
     ingestao_atrasada: true,
     resumo_descartes: true,
     recorrente_sem_nota: true,
+    itens_nao_gravados: true,
+    aplicacao_divergente: true,
   })
 
   useEffect(() => {

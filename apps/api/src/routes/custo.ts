@@ -24,6 +24,10 @@ import {
   melhorFornecedorPorCategoria,
   compararPecasPorFornecedorNoModelo,
   trocasPrecipitadas,
+  recomprasEmGarantia,
+  rankingRegional,
+  oportunidadesRegionais,
+  consolidacaoRegional,
   serieMensal,
   analisarSeriePreco,
   medianaCentavos,
@@ -55,10 +59,14 @@ import {
   carregarItensHistorico,
   dataDaCompra,
   regraDaCategoria,
+  frotaParaModelo,
+  precoEQuantidadeEfetivos,
+  SQL_FROTA_MODELO,
   type CategoriaPeca,
 } from '../lib/custo-consulta';
 import { limparNomeProduto } from '../lib/custo';
 import { analisarBenford, MIN_AMOSTRA_BENFORD, type ResultadoBenford } from '../lib/benford';
+import { calcularScoreFornecedor, type NotaDecidida } from '../lib/score-fornecedor';
 import { normalizarCnpj } from '../lib/cnpj';
 import { normalizarPlacas } from '../lib/placa';
 import { sugerirCategoriasComIa } from '../lib/ia-categoria';
@@ -732,7 +740,7 @@ custoRouter.get('/modelos', async (c) => {
          FROM nota_itens i JOIN notas n ON n.id = i.nota_id
         WHERE ${filtroPlacaN}`
     ),
-    c.env.DB.prepare('SELECT placa, marca_modelo, ano_modelo, tipo FROM veiculos'),
+    c.env.DB.prepare('SELECT placa, marca_modelo, modelo_canonico, ano_modelo, tipo FROM veiculos'),
     c.env.DB.prepare(
       'SELECT id, categoria, palavras_chave, compativel_entre_anos, essencial, intervalo_dias, observacao FROM categorias_peca'
     ),
@@ -903,6 +911,9 @@ custoRouter.get('/trocas', async (c) => {
 
   const compras = await carregarComprasDePeca(c.env.DB);
   const achados = trocasPrecipitadas(compras, { agora: Date.now(), dentroDeDias });
+  // Garantia automática (0057): recompra DENTRO do prazo de garantia — antes
+  // de pagar, aciona a garantia da compra anterior. Vai em destaque na lente.
+  const garantias = recomprasEmGarantia(compras, { agora: Date.now(), dentroDeDias });
 
   // Quantas peças o sistema consegue vigiar hoje (dá contexto pro "nada aqui").
   const placasVigiadas = new Set(compras.map((x) => x.placa)).size;
@@ -930,6 +941,9 @@ custoRouter.get('/trocas', async (c) => {
     pecas_vigiadas: pecasVigiadas,
     /** Quanto custaram as repetições apontadas (soma da nota mais nova do par). */
     custo_repeticoes: achados.reduce((s, t) => s + t.atual.valor, 0),
+    // Garantia automática (0057) — lista curta, sem paginação (é raro e urgente).
+    garantias,
+    valor_em_garantia: garantias.reduce((s, g) => s + g.valor_em_jogo, 0),
   });
 });
 
@@ -938,7 +952,7 @@ custoRouter.get('/trocas', async (c) => {
 // ---------------------------------------------------------------------------
 custoRouter.get('/categorias-peca', async (c) => {
   const { results } = await c.env.DB.prepare(
-    `SELECT id, categoria, palavras_chave, compativel_entre_anos, essencial, intervalo_dias, observacao
+    `SELECT id, categoria, palavras_chave, compativel_entre_anos, essencial, intervalo_dias, garantia_dias, observacao
        FROM categorias_peca ORDER BY categoria`
   ).all<CategoriaPeca>();
   return c.json({ ok: true, categorias: results ?? [] });
@@ -951,6 +965,10 @@ function validarCategoria(corpo: Record<string, unknown>): string | null {
   const dias = corpo.intervalo_dias;
   if (dias != null && dias !== '' && (!Number.isFinite(Number(dias)) || Number(dias) < 1 || Number(dias) > 3650)) {
     return 'O intervalo precisa ser um número de dias entre 1 e 3650.';
+  }
+  const garantia = corpo.garantia_dias;
+  if (garantia != null && garantia !== '' && (!Number.isFinite(Number(garantia)) || Number(garantia) < 1 || Number(garantia) > 3650)) {
+    return 'A garantia precisa ser um número de dias entre 1 e 3650.';
   }
   const palavras = String(corpo.palavras_chave ?? '');
   if (palavras.length > 500) return 'A lista de palavras-chave está longa demais (máx. 500 letras).';
@@ -974,8 +992,8 @@ custoRouter.post('/categorias-peca', async (c) => {
   const agora = new Date().toISOString();
   await c.env.DB.prepare(
     `INSERT INTO categorias_peca
-       (id, categoria, palavras_chave, compativel_entre_anos, essencial, intervalo_dias, observacao, criado_em, atualizado_em)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       (id, categoria, palavras_chave, compativel_entre_anos, essencial, intervalo_dias, garantia_dias, observacao, criado_em, atualizado_em)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   )
     .bind(
       id,
@@ -984,6 +1002,7 @@ custoRouter.post('/categorias-peca', async (c) => {
       corpo.compativel_entre_anos ? 1 : 0,
       corpo.essencial ? 1 : 0,
       corpo.intervalo_dias ? Number(corpo.intervalo_dias) : null,
+      corpo.garantia_dias ? Number(corpo.garantia_dias) : null,
       String(corpo.observacao ?? '').trim() || null,
       agora,
       agora
@@ -1016,7 +1035,7 @@ custoRouter.put('/categorias-peca/:id', async (c) => {
   await c.env.DB.prepare(
     `UPDATE categorias_peca
         SET categoria = ?, palavras_chave = ?, compativel_entre_anos = ?, essencial = ?,
-            intervalo_dias = ?, observacao = ?, atualizado_em = ?
+            intervalo_dias = ?, garantia_dias = ?, observacao = ?, atualizado_em = ?
       WHERE id = ?`
   )
     .bind(
@@ -1025,6 +1044,7 @@ custoRouter.put('/categorias-peca/:id', async (c) => {
       corpo.compativel_entre_anos ? 1 : 0,
       corpo.essencial ? 1 : 0,
       corpo.intervalo_dias ? Number(corpo.intervalo_dias) : null,
+      corpo.garantia_dias ? Number(corpo.garantia_dias) : null,
       String(corpo.observacao ?? '').trim() || null,
       new Date().toISOString(),
       id
@@ -1717,6 +1737,679 @@ custoRouter.put('/itens-categoria-lote', async (c) => {
 // a MESMA peça mas ficaram separados (o automático é conservador). Só aponta;
 // juntar de verdade é POST /api/canonicos/merge, com a pessoa confirmando.
 // ---------------------------------------------------------------------------
+// GET /api/custo/item/:id — a PÁGINA DO ITEM (reforma Fase 3): cada peça vira
+// um ativo com ficha própria — série de preço com cada compra, comparação por
+// fornecedor, em quais veículos/modelos foi aplicada e os "apelidos" (como
+// cada fornecedor escreve o nome). Tudo derivado em memória de UM batch.
+custoRouter.get('/item/:id', async (c) => {
+  const id = c.req.param('id');
+  const canonico = await c.env.DB.prepare(
+    'SELECT id, nome, unidade_canonica, ncm, categoria_peca FROM itens_canonicos WHERE id = ?'
+  )
+    .bind(id)
+    .first<{
+      id: string;
+      nome: string;
+      unidade_canonica: string | null;
+      ncm: string | null;
+      categoria_peca: string | null;
+    }>();
+  if (!canonico) return c.json({ ok: false, erro: 'Item não encontrado.' }, 404);
+
+  const [comprasRes, chavesRes, frotaRes] = await c.env.DB.batch<Record<string, unknown>>([
+    c.env.DB.prepare(
+      `SELECT i.nota_id, i.codigo, i.descricao_base, i.descricao, i.unidade,
+              i.quantidade_e4, i.valor_unitario_e6, i.unidade_trib,
+              i.quantidade_trib_e4, i.valor_unitario_trib_e6, i.valor_total,
+              i.gtin, i.criada_em, i.emitente_cnpj,
+              n.numero, n.emitente_nome, n.data_emissao, n.placa, n.placas
+         FROM nota_itens i JOIN notas n ON n.id = i.nota_id
+        WHERE i.item_canonico_id = ? AND n.descartada = 0 AND n.status != 'recusada'`
+    ).bind(id),
+    c.env.DB.prepare('SELECT chave FROM item_canonico_chave WHERE item_canonico_id = ?').bind(id),
+    c.env.DB.prepare(SQL_FROTA_MODELO),
+  ]);
+
+  const frota = frotaParaModelo((frotaRes.results ?? []) as never);
+  const chaves = ((chavesRes.results ?? []) as unknown as Array<{ chave: string }>).map(
+    (r) => r.chave
+  );
+  const gtins = [...new Set(chaves.filter((k) => k.startsWith('g:')).map((k) => k.slice(2)))];
+  // Mesma regra do motor: 2+ chaves AUTOMÁTICAS = alguém fundiu à mão.
+  const identidadeConfirmada = chaves.filter((k) => !k.startsWith('g:')).length > 1;
+
+  interface LinhaCompra {
+    nota_id: string;
+    codigo: string | null;
+    descricao_base: string | null;
+    descricao: string;
+    unidade: string | null;
+    quantidade_e4: number | null;
+    valor_unitario_e6: number | null;
+    unidade_trib: string | null;
+    quantidade_trib_e4: number | null;
+    valor_unitario_trib_e6: number | null;
+    valor_total: number | null;
+    gtin: string | null;
+    criada_em: string;
+    emitente_cnpj: string | null;
+    numero: string | null;
+    emitente_nome: string | null;
+    data_emissao: string | null;
+    placa: string | null;
+    placas: string | null;
+  }
+  const linhas = (comprasRes.results ?? []) as unknown as LinhaCompra[];
+
+  interface Compra {
+    nota_id: string;
+    numero: string | null;
+    fornecedor: string | null;
+    cnpj: string | null;
+    data: string;
+    preco: number;
+    quantidade: number;
+    unidade: string | null;
+    gtin: string | null;
+    placas: string[];
+  }
+  const compras: Compra[] = [];
+  let semPreco = 0;
+  for (const l of linhas) {
+    const e = precoEQuantidadeEfetivos(l);
+    if (e.preco == null || !(e.preco > 0)) {
+      semPreco += 1;
+      continue;
+    }
+    let placas: string[] = [];
+    if (l.placas) {
+      try {
+        const arr = JSON.parse(l.placas);
+        if (Array.isArray(arr)) placas = arr.filter((x): x is string => typeof x === 'string');
+      } catch {
+        placas = l.placa ? [l.placa] : [];
+      }
+    } else if (l.placa) placas = [l.placa];
+    compras.push({
+      nota_id: l.nota_id,
+      numero: l.numero,
+      fornecedor: l.emitente_nome,
+      cnpj: l.emitente_cnpj,
+      data: dataDaCompra(l.data_emissao, l.criada_em),
+      preco: Math.round(e.preco),
+      quantidade: e.quantidade,
+      unidade: unidadeCanonica((e.unidade ?? l.unidade) || null),
+      gtin: l.gtin,
+      placas,
+    });
+  }
+  compras.sort((a, b) => a.data.localeCompare(b.data));
+
+  // Unidade DOMINANTE: as estatísticas só valem dentro de uma unidade — o
+  // resto é contado e declarado (nunca descartado em silêncio).
+  const porUnidade = new Map<string, number>();
+  for (const cp of compras) porUnidade.set(cp.unidade ?? '?', (porUnidade.get(cp.unidade ?? '?') ?? 0) + 1);
+  const unidadeDominante =
+    [...porUnidade.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+  const naUnidade = compras.filter((cp) => (cp.unidade ?? '?') === unidadeDominante);
+  const foraDaUnidade = compras.length - naUnidade.length;
+
+  const mediana = (v: number[]) => {
+    if (v.length === 0) return 0;
+    const o = [...v].sort((a, b) => a - b);
+    const m = Math.floor(o.length / 2);
+    return o.length % 2 === 1 ? o[m] : Math.round((o[m - 1] + o[m]) / 2);
+  };
+  const precos = naUnidade.map((cp) => cp.preco);
+  const resumo = {
+    compras: compras.length,
+    unidade: unidadeDominante,
+    fora_da_unidade: foraDaUnidade,
+    sem_preco: semPreco,
+    mediana: mediana(precos),
+    minimo: precos.length ? Math.min(...precos) : 0,
+    maximo: precos.length ? Math.max(...precos) : 0,
+    ultima: naUnidade.length ? naUnidade[naUnidade.length - 1] : null,
+  };
+
+  // Série mensal da MEDIANA de preço (unidade dominante) — o "gráfico de ação".
+  const porMes = new Map<string, number[]>();
+  for (const cp of naUnidade) {
+    const mes = cp.data.slice(0, 7);
+    (porMes.get(mes) ?? porMes.set(mes, []).get(mes)!).push(cp.preco);
+  }
+  const serie = [...porMes.entries()]
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([mes, v]) => ({ mes, total: mediana(v), notas: v.length }));
+
+  // Por fornecedor (RAIZ do CNPJ — matriz+filial é a mesma negociação).
+  const porForn = new Map<string, { nome: string | null; precos: number[]; ultima: Compra }>();
+  for (const cp of naUnidade) {
+    const raiz = raizCnpj(cp.cnpj ?? '') || (cp.cnpj ?? '?');
+    const atual = porForn.get(raiz);
+    if (atual) {
+      atual.precos.push(cp.preco);
+      if (cp.data >= atual.ultima.data) atual.ultima = cp;
+      if (!atual.nome && cp.fornecedor) atual.nome = cp.fornecedor;
+    } else {
+      porForn.set(raiz, { nome: cp.fornecedor, precos: [cp.preco], ultima: cp });
+    }
+  }
+  const fornecedores = [...porForn.entries()]
+    .map(([raiz, f]) => ({
+      raiz,
+      nome: f.nome,
+      compras: f.precos.length,
+      mediana: mediana(f.precos),
+      ultima_data: f.ultima.data,
+      ultimo_preco: f.ultima.preco,
+    }))
+    .sort((a, b) => a.mediana - b.mediana);
+  const melhor = fornecedores[0]?.mediana ?? 0;
+  const fornecedoresComPct = fornecedores.map((f) => ({
+    ...f,
+    pct_vs_melhor: melhor > 0 ? Math.round(((f.mediana - melhor) / melhor) * 100) : 0,
+  }));
+
+  // Aplicação conhecida: em quais modelos (via frota) e placas o item já entrou.
+  const porModelo = new Map<string, number>();
+  const placasVistas = new Set<string>();
+  for (const cp of compras) {
+    for (const p of cp.placas) {
+      const chavePlaca = p.trim().toUpperCase();
+      placasVistas.add(chavePlaca);
+      const modelo = frota.get(chavePlaca)?.modelo;
+      if (modelo) porModelo.set(modelo, (porModelo.get(modelo) ?? 0) + 1);
+    }
+  }
+  const modelos = [...porModelo.entries()]
+    .map(([modelo, n]) => ({ modelo, compras: n }))
+    .sort((a, b) => b.compras - a.compras);
+
+  // Apelidos: como cada fornecedor escreve o nome (auditável — dá pra VER o
+  // que foi fundido e desfazer na tela Itens).
+  const apelidos = new Map<string, { fornecedor: string | null; codigo: string | null; n: number }>();
+  for (const l of linhas) {
+    const texto = (l.descricao_base ?? l.descricao) || '';
+    const chaveA = `${l.emitente_cnpj ?? ''}|${l.codigo ?? ''}|${texto}`;
+    const atual = apelidos.get(chaveA);
+    if (atual) atual.n += 1;
+    else apelidos.set(chaveA, { fornecedor: l.emitente_nome, codigo: l.codigo, n: 1 });
+  }
+  const listaApelidos = [...apelidos.entries()]
+    .map(([k, v]) => ({ descricao: k.split('|').slice(2).join('|'), ...v }))
+    .sort((a, b) => b.n - a.n);
+
+  return c.json({
+    ok: true,
+    canonico,
+    identidade: { gtins, chaves: chaves.length, confirmada: identidadeConfirmada },
+    resumo,
+    serie,
+    compras: [...compras].reverse(), // mais recente primeiro na tabela
+    fornecedores: fornecedoresComPct,
+    modelos,
+    placas: [...placasVistas],
+    apelidos: listaApelidos,
+  });
+});
+
+// GET /api/custo/mapa?dias=365|tudo — o MAPA DO BRASIL (Fase 2 do plano):
+// gasto por UF (choropleth) + fornecedores localizados (bolha por município,
+// via cMun auditado pela SEFAZ × tabela municipios). O front projeta lat/lng
+// no MESMO espaço dos paths (asset estático — nenhum serviço de mapa).
+custoRouter.get('/mapa', async (c) => {
+  const diasParam = c.req.query('dias');
+  const dias = diasParam === 'tudo' ? null : Math.min(Math.max(Number(diasParam) || 365, 1), 3650);
+  const [notasRes, fornRes, decididasRes] = await c.env.DB.batch<Record<string, unknown>>([
+    c.env.DB.prepare(
+      `SELECT uf_emitente AS uf, emitente_cnpj AS cnpj, valor, data_emissao, criada_em
+         FROM notas
+        WHERE descartada = 0 AND status != 'recusada' AND uf_emitente IS NOT NULL`
+    ),
+    c.env.DB.prepare(
+      `SELECT f.id, f.cnpj, f.nome, f.apelido, f.municipio, m.uf, m.latitude, m.longitude
+         FROM fornecedores f JOIN municipios m ON m.codigo_ibge = f.cmun`
+    ),
+    // Notas DECIDIDAS (o insumo do score de confiabilidade, por raiz de CNPJ).
+    c.env.DB.prepare(
+      `SELECT emitente_cnpj AS cnpj, status, valor, numero, ressalva, criada_em
+         FROM notas
+        WHERE descartada = 0 AND emitente_cnpj IS NOT NULL AND status IN ('autorizada','recusada')`
+    ),
+  ]);
+  // Histórico de itens (mesma fonte das lentes) — a base do PREÇO RELATIVO
+  // aos vizinhos da mesma UF (Fase 3: ranking regional).
+  const itensHist = await carregarItensHistorico(c.env.DB);
+
+  const corte = dias == null ? null : Date.now() - dias * 24 * 60 * 60 * 1000;
+  const porUf = new Map<string, { total: number; notas: number; cnpjs: Set<string> }>();
+  const porCnpj = new Map<string, { total: number; notas: number }>();
+  for (const n of (notasRes.results ?? []) as unknown as Array<{
+    uf: string; cnpj: string | null; valor: number | null;
+    data_emissao: string | null; criada_em: string;
+  }>) {
+    if (corte != null) {
+      const t = Date.parse(dataDaCompra(n.data_emissao, n.criada_em));
+      if (!Number.isNaN(t) && t < corte) continue;
+    }
+    const uf = porUf.get(n.uf) ?? { total: 0, notas: 0, cnpjs: new Set<string>() };
+    uf.total += n.valor ?? 0;
+    uf.notas += 1;
+    if (n.cnpj) uf.cnpjs.add(n.cnpj);
+    porUf.set(n.uf, uf);
+    if (n.cnpj) {
+      const f = porCnpj.get(n.cnpj) ?? { total: 0, notas: 0 };
+      f.total += n.valor ?? 0;
+      f.notas += 1;
+      porCnpj.set(n.cnpj, f);
+    }
+  }
+
+  // ---- Ranking regional (Fase 3) ----
+  // 1. Mediana regional por (UF, item): só onde 2+ raízes vendem o item.
+  const mediana = (v: number[]) => {
+    const o = [...v].sort((a, b) => a - b);
+    const m = Math.floor(o.length / 2);
+    return o.length % 2 === 1 ? o[m] : (o[m - 1] + o[m]) / 2;
+  };
+  const porUfItem = new Map<string, { precos: number[]; raizes: Set<string> }>();
+  for (const it of itensHist) {
+    if (!it.uf || !it.cnpj) continue;
+    const chave = `${it.uf}|${it.canonico_id ?? `${it.ncm}|${it.descricao}`}`;
+    const g = porUfItem.get(chave) ?? { precos: [], raizes: new Set<string>() };
+    g.precos.push(it.preco);
+    g.raizes.add(raizCnpj(it.cnpj));
+    porUfItem.set(chave, g);
+  }
+  // 2. Ratios preço/mediana-regional por raiz.
+  const ratiosPorRaiz = new Map<string, number[]>();
+  for (const it of itensHist) {
+    if (!it.uf || !it.cnpj) continue;
+    const chave = `${it.uf}|${it.canonico_id ?? `${it.ncm}|${it.descricao}`}`;
+    const g = porUfItem.get(chave);
+    if (!g || g.raizes.size < 2) continue; // sem vizinho, sem comparação
+    const med = mediana(g.precos);
+    if (!(med > 0)) continue;
+    const raiz = raizCnpj(it.cnpj);
+    (ratiosPorRaiz.get(raiz) ?? ratiosPorRaiz.set(raiz, []).get(raiz)!).push(it.preco / med);
+  }
+  // 3. Score de confiabilidade + volume 12m por raiz.
+  const decididasPorRaiz = new Map<string, NotaDecidida[]>();
+  for (const n of (decididasRes.results ?? []) as unknown as Array<{
+    cnpj: string; status: string; valor: number | null; numero: string | null;
+    ressalva: string | null; criada_em: string;
+  }>) {
+    const raiz = raizCnpj(n.cnpj);
+    (decididasPorRaiz.get(raiz) ?? decididasPorRaiz.set(raiz, []).get(raiz)!).push(n);
+  }
+  const corte12m = Date.now() - 365 * 24 * 60 * 60 * 1000;
+  const notas12mPorRaiz = new Map<string, number>();
+  for (const n of (notasRes.results ?? []) as unknown as Array<{ cnpj: string | null; criada_em: string }>) {
+    if (!n.cnpj) continue;
+    const t = Date.parse(n.criada_em);
+    if (Number.isNaN(t) || t < corte12m) continue;
+    const raiz = raizCnpj(n.cnpj);
+    notas12mPorRaiz.set(raiz, (notas12mPorRaiz.get(raiz) ?? 0) + 1);
+  }
+  const scorePorRaiz = new Map<string, number | null>();
+  for (const [raiz, lista] of decididasPorRaiz) {
+    scorePorRaiz.set(raiz, calcularScoreFornecedor(lista)?.score ?? null);
+  }
+  const scoresValidos = [...scorePorRaiz.values()].filter((s): s is number => s != null);
+  const prior = scoresValidos.length
+    ? Math.round(scoresValidos.reduce((a, b) => a + b, 0) / scoresValidos.length)
+    : 75;
+
+  const pontos = ((fornRes.results ?? []) as unknown as Array<{
+    id: string; cnpj: string; nome: string | null; apelido: string | null;
+    municipio: string | null; uf: string; latitude: number; longitude: number;
+  }>)
+    .map((f) => {
+      const raiz = raizCnpj(f.cnpj);
+      const r = rankingRegional(
+        {
+          precos_relativos: ratiosPorRaiz.get(raiz) ?? [],
+          score: scorePorRaiz.get(raiz) ?? null,
+          decididas: decididasPorRaiz.get(raiz)?.length ?? 0,
+          notas_12m: notas12mPorRaiz.get(raiz) ?? 0,
+        },
+        prior
+      );
+      return {
+        fornecedor_id: f.id,
+        nome: f.apelido || f.nome || f.cnpj,
+        municipio: f.municipio,
+        uf: f.uf,
+        lat: f.latitude,
+        lng: f.longitude,
+        total: porCnpj.get(f.cnpj)?.total ?? 0,
+        notas: porCnpj.get(f.cnpj)?.notas ?? 0,
+        ranking: r.nota,
+        ranking_poucos_dados: r.poucos_dados,
+        preco_score: r.preco_score,
+        confiabilidade: r.confiabilidade,
+      };
+    })
+    .filter((p) => p.notas > 0)
+    .sort((a, b) => b.total - a.total);
+
+  return c.json({
+    ok: true,
+    dias: dias ?? 'tudo',
+    ufs: [...porUf.entries()]
+      .map(([uf, v]) => ({ uf, total: v.total, notas: v.notas, fornecedores: v.cnpjs.size }))
+      .sort((a, b) => b.total - a.total),
+    pontos,
+    sem_localizacao: [...porCnpj.keys()].filter(
+      (cnpj) => !((fornRes.results ?? []) as unknown as Array<{ cnpj: string }>).some((f) => f.cnpj === cnpj)
+    ).length,
+  });
+});
+
+// ---------------------------------------------------------------------------
+// CATEGORIZAR O GASTO (26/07/2026) — descoberta: 449 das 460 notas estavam SEM
+// categoria, o que cegava três lentes (consolidação regional, gasto por
+// categoria, melhor por categoria). A peça retroativa já existia por
+// fornecedor (`POST /api/fornecedores/:id/aplicar-categoria`); o que faltava
+// era ERGONOMIA: fazer em massa, priorizado por quanto cada fornecedor pesa.
+// ---------------------------------------------------------------------------
+
+// GET /api/custo/categorizar — fornecedores ordenados pelo gasto AINDA SEM
+// categoria (o que mais rende classificar primeiro).
+custoRouter.get('/categorizar', async (c) => {
+  const [fornRes, categoriasRes, totaisRes] = await c.env.DB.batch<Record<string, unknown>>([
+    c.env.DB.prepare(
+      `SELECT f.id, f.cnpj, f.nome, f.apelido, f.categoria_padrao,
+              COUNT(n.id) AS notas,
+              SUM(CASE WHEN n.categoria IS NULL THEN 1 ELSE 0 END) AS notas_sem_categoria,
+              SUM(COALESCE(n.valor,0)) AS total,
+              SUM(CASE WHEN n.categoria IS NULL THEN COALESCE(n.valor,0) ELSE 0 END) AS total_sem_categoria
+         FROM fornecedores f
+         JOIN notas n ON n.emitente_cnpj = f.cnpj
+        WHERE n.descartada = 0 AND n.status != 'recusada'
+        GROUP BY f.id
+       HAVING notas > 0
+        ORDER BY total_sem_categoria DESC, total DESC`
+    ),
+    c.env.DB.prepare('SELECT nome FROM categorias ORDER BY nome'),
+    c.env.DB.prepare(
+      `SELECT COUNT(*) AS notas, SUM(COALESCE(valor,0)) AS total,
+              SUM(CASE WHEN categoria IS NULL THEN 1 ELSE 0 END) AS sem_categoria,
+              SUM(CASE WHEN categoria IS NULL THEN COALESCE(valor,0) ELSE 0 END) AS total_sem_categoria
+         FROM notas WHERE descartada = 0 AND status != 'recusada'`
+    ),
+  ]);
+
+  const t = (totaisRes.results?.[0] ?? {}) as Record<string, number>;
+  return c.json({
+    ok: true,
+    fornecedores: fornRes.results ?? [],
+    categorias: ((categoriasRes.results ?? []) as unknown as Array<{ nome: string }>).map((x) => x.nome),
+    resumo: {
+      notas: Number(t.notas ?? 0),
+      total: Number(t.total ?? 0),
+      sem_categoria: Number(t.sem_categoria ?? 0),
+      total_sem_categoria: Number(t.total_sem_categoria ?? 0),
+      pct_categorizado:
+        Number(t.total ?? 0) > 0
+          ? Math.round((1 - Number(t.total_sem_categoria ?? 0) / Number(t.total ?? 0)) * 100)
+          : 100,
+    },
+  });
+});
+
+// POST /api/custo/categorizar-lote — {itens:[{fornecedor_id, categoria}]}:
+// define a categoria PADRÃO de cada fornecedor E retroage nas notas dele que
+// estão SEM categoria (nunca sobrescreve escolha já feita). Auditado.
+custoRouter.post('/categorizar-lote', async (c) => {
+  const corpo = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  const lista = Array.isArray(corpo.itens) ? corpo.itens : [];
+  if (lista.length === 0) return c.json({ ok: false, erro: 'Nada pra classificar.' }, 400);
+  if (lista.length > 200) return c.json({ ok: false, erro: 'Máximo de 200 fornecedores por vez.' }, 400);
+
+  const { results: categoriasOk } = await c.env.DB.prepare('SELECT nome FROM categorias').all<{ nome: string }>();
+  const validas = new Map((categoriasOk ?? []).map((x) => [x.nome.toLowerCase(), x.nome]));
+
+  const agora = new Date().toISOString();
+  let fornecedores = 0;
+  let notasAtualizadas = 0;
+  const erros: string[] = [];
+
+  for (const bruto of lista) {
+    const item = bruto as { fornecedor_id?: unknown; categoria?: unknown };
+    const id = typeof item.fornecedor_id === 'string' ? item.fornecedor_id : '';
+    const catBruta = typeof item.categoria === 'string' ? item.categoria.trim() : '';
+    if (!id || !catBruta) continue;
+    // Case-insensitive VIA JS: o NOCASE do SQLite não iguala Ç/ç acentuado.
+    const categoria = validas.get(catBruta.toLowerCase());
+    if (!categoria) {
+      erros.push(`categoria desconhecida: ${catBruta}`);
+      continue;
+    }
+    const forn = await c.env.DB.prepare('SELECT id, cnpj, nome FROM fornecedores WHERE id = ?')
+      .bind(id)
+      .first<{ id: string; cnpj: string; nome: string | null }>();
+    if (!forn) {
+      erros.push(`fornecedor não encontrado: ${id}`);
+      continue;
+    }
+    const r = await c.env.DB.batch([
+      c.env.DB.prepare('UPDATE fornecedores SET categoria_padrao = ?, atualizado_em = ? WHERE id = ?').bind(
+        categoria,
+        agora,
+        id
+      ),
+      c.env.DB.prepare(
+        `UPDATE notas SET categoria = ?, atualizada_em = ?
+          WHERE emitente_cnpj = ? AND categoria IS NULL AND descartada = 0`
+      ).bind(categoria, agora, normalizarCnpj(forn.cnpj) ?? forn.cnpj),
+    ]);
+    fornecedores += 1;
+    notasAtualizadas += Number(r[1]?.meta?.changes ?? 0);
+  }
+
+  await auditar(c, 'categorias_em_lote', { fornecedores, notas_atualizadas: notasAtualizadas, por: quem(c) });
+  return c.json({ ok: true, fornecedores, notas_atualizadas: notasAtualizadas, erros: erros.slice(0, 10) });
+});
+
+// GET /api/custo/consolidacao-regiao — HHI + cauda 80/20 por categoria×UF
+// (Fase 5): onde o gasto está pulverizado e o que dá pra absorver no líder.
+custoRouter.get('/consolidacao-regiao', async (c) => {
+  const diasParam = c.req.query('dias');
+  const dias = diasParam === 'tudo' ? null : Math.min(Math.max(Number(diasParam) || 365, 1), 3650);
+  const { results } = await c.env.DB.prepare(
+    `SELECT uf_emitente AS uf, categoria, emitente_cnpj AS cnpj, emitente_nome AS fornecedor,
+            valor, data_emissao, criada_em
+       FROM notas
+      WHERE descartada = 0 AND status != 'recusada' AND uf_emitente IS NOT NULL
+        AND emitente_cnpj IS NOT NULL`
+  ).all<{
+    uf: string; categoria: string | null; cnpj: string; fornecedor: string | null;
+    valor: number | null; data_emissao: string | null; criada_em: string;
+  }>();
+
+  const corte = dias == null ? null : Date.now() - dias * 24 * 60 * 60 * 1000;
+  const linhas = (results ?? [])
+    .filter((n) => {
+      if (corte == null) return true;
+      const t = Date.parse(dataDaCompra(n.data_emissao, n.criada_em));
+      return Number.isNaN(t) || t >= corte;
+    })
+    .map((n) => ({
+      uf: n.uf,
+      categoria: n.categoria,
+      cnpj: n.cnpj,
+      fornecedor: n.fornecedor,
+      valor: n.valor ?? 0,
+    }));
+
+  // Itens só pro cruzamento cauda × líder (prova de absorção).
+  const itens = await carregarItensHistorico(c.env.DB);
+  const grupos = consolidacaoRegional(linhas, itens);
+  const busca = (c.req.query('busca') ?? '').trim();
+  const filtrados = grupos.filter((g) => casaBusca(busca, g.uf, g.categoria, g.lider));
+  const { pagina, paginacao } = paginarLista(filtrados, c.req.query('pagina'), c.req.query('por_pagina'));
+
+  return c.json({
+    ok: true,
+    grupos: pagina,
+    paginacao,
+    total: grupos.length,
+    pulverizados: grupos.filter((g) => g.situacao === 'pulverizado').length,
+    concentrados: grupos.filter((g) => g.situacao === 'concentrado').length,
+    cauda_total: grupos.reduce((s, g) => s + g.cauda_total, 0),
+  });
+});
+
+// GET /api/custo/oportunidades-regiao — "podia ter comprado mais barato na
+// MESMA cidade/estado" (Fase 4 do plano do mapa). Reusa o histórico de itens
+// (já com município) e o motor puro `oportunidadesRegionais`.
+custoRouter.get('/oportunidades-regiao', async (c) => {
+  const filtros = lerFiltrosCusto(c);
+  const itens = await itensFiltrados(c, filtros);
+  const achados = oportunidadesRegionais(itens);
+  const busca = (c.req.query('busca') ?? '').trim();
+  const filtrados = achados.filter((o) =>
+    casaBusca(busca, o.descricao, o.fornecedor, o.fornecedor_vizinho, o.regiao)
+  );
+  const { pagina, paginacao } = paginarLista(filtrados, c.req.query('pagina'), c.req.query('por_pagina'));
+
+  const porUf = new Map<string, number>();
+  for (const o of achados) {
+    const uf = o.nivel === 'estado' ? o.regiao : (o.regiao.split('·').pop() ?? '').trim();
+    if (uf) porUf.set(uf, (porUf.get(uf) ?? 0) + o.economia);
+  }
+
+  return c.json({
+    ok: true,
+    oportunidades: pagina,
+    paginacao,
+    total: achados.length,
+    economia_total: achados.reduce((s, o) => s + o.economia, 0),
+    na_cidade: achados.filter((o) => o.nivel === 'cidade').length,
+    /** Pro mapa pintar a camada "oportunidade" por estado. */
+    por_uf: [...porUf.entries()].map(([uf, economia]) => ({ uf, economia })).sort((a, b) => b.economia - a.economia),
+  });
+});
+
+// GET /api/custo/fora-das-contas — a lente da HONESTIDADE (reforma Fase 1):
+// tudo que o motor de custo NÃO conseguiu comparar, com o porquê. Sem isto os
+// números da área parecem completos sem ser — truncamento silencioso é a
+// principal fonte de "comparação errada". Regra: o sistema mostra a própria
+// cegueira em vez de esconder.
+custoRouter.get('/fora-das-contas', async (c) => {
+  const [semItensRes, semIdentRes, semPrecoRes, multiRes, frotaRes, falhasRes, backfillRes] =
+    await c.env.DB.batch<Record<string, unknown>>([
+      // 1. Nota ativa SEM nenhum item: CT-e/NFS-e/PDF (não têm itemização) ou
+      //    NF-e cuja gravação falhou. Entram no gasto por veículo, mas não no
+      //    custo por item — por isso os totais das lentes diferem.
+      c.env.DB.prepare(
+        `SELECT n.tipo, COUNT(*) AS notas, SUM(COALESCE(n.valor,0)) AS total
+           FROM notas n
+          WHERE n.descartada = 0 AND n.status != 'recusada'
+            AND NOT EXISTS (SELECT 1 FROM nota_itens i WHERE i.nota_id = n.id)
+          GROUP BY n.tipo`
+      ),
+      // 2. Item sem identidade de produto (sem canônico E sem NCM): não entra
+      //    em nenhuma comparação de preço.
+      c.env.DB.prepare(
+        `SELECT COUNT(*) AS itens, SUM(COALESCE(i.valor_total,0)) AS total
+           FROM nota_itens i JOIN notas n ON n.id = i.nota_id
+          WHERE n.descartada = 0 AND n.status != 'recusada'
+            AND i.item_canonico_id IS NULL AND (i.ncm IS NULL OR i.ncm = '')`
+      ),
+      // 3. Item sem preço unitário calculável (sem total+quantidade e sem
+      //    unitário) — derivarItens descarta, nunca compara preço inventado.
+      c.env.DB.prepare(
+        `SELECT COUNT(*) AS itens, SUM(COALESCE(i.valor_total,0)) AS total
+           FROM nota_itens i JOIN notas n ON n.id = i.nota_id
+          WHERE n.descartada = 0 AND n.status != 'recusada'
+            AND NOT (i.valor_total IS NOT NULL AND i.quantidade_e4 > 0)
+            AND NOT (i.valor_unitario_e6 > 0)`
+      ),
+      // 4. Matéria-prima do "modelo indefinido": nota com 2+ placas (a mistura
+      //    de modelos é resolvida em memória com a frota, mesma regra do motor).
+      c.env.DB.prepare(
+        `SELECT n.placas, COUNT(i.id) AS itens, SUM(COALESCE(i.valor_total,0)) AS total
+           FROM notas n JOIN nota_itens i ON i.nota_id = n.id
+          WHERE n.descartada = 0 AND n.status != 'recusada'
+            AND n.placas IS NOT NULL AND json_valid(n.placas)
+            AND json_array_length(n.placas) > 1
+          GROUP BY n.id`
+      ),
+      c.env.DB.prepare(SQL_FROTA_MODELO),
+      // 5. Falhas de gravação em aberto (monitor 0056).
+      c.env.DB.prepare(
+        `SELECT COUNT(*) AS n FROM avisos WHERE tipo = 'itens_nao_gravados' AND status = 'aberto'`
+      ),
+      // 6. NF-e em XML ainda sem itens ricos — o "Reconstruir histórico" resolve.
+      c.env.DB.prepare(
+        `SELECT COUNT(*) AS n FROM notas n
+          WHERE n.descartada = 0 AND n.tipo = 'nfe'
+            AND COALESCE(n.snapshot_r2_key, n.arquivo_r2_key) LIKE '%.xml'
+            AND NOT EXISTS (
+              SELECT 1 FROM nota_itens i WHERE i.nota_id = n.id AND i.descricao_base IS NOT NULL
+            )`
+      ),
+    ]);
+
+  const frota = frotaParaModelo(
+    (frotaRes.results ?? []) as unknown as Array<{
+      placa: string;
+      marca_modelo: string | null;
+      ano_modelo: number | null;
+    }>
+  );
+
+  // Nota multi-placa cujos veículos NÃO são do mesmo modelo (ou têm placa fora
+  // da frota): os itens dela ficam sem modelo na lente por modelo — de
+  // propósito (chutar seria mentir), mas o usuário precisa VER o volume disso.
+  const modeloIndefinido = { notas: 0, itens: 0, total: 0 };
+  for (const r of (multiRes.results ?? []) as unknown as Array<{
+    placas: string;
+    itens: number;
+    total: number | null;
+  }>) {
+    let lista: string[] = [];
+    try {
+      const arr = JSON.parse(r.placas);
+      if (Array.isArray(arr)) lista = arr.filter((x): x is string => typeof x === 'string');
+    } catch {
+      continue;
+    }
+    const infos = lista.map((p) => frota.get(p.trim().toUpperCase()));
+    const mesmoModelo =
+      infos.every((i) => i && i.modelo) && new Set(infos.map((i) => i!.modelo)).size === 1;
+    if (!mesmoModelo) {
+      modeloIndefinido.notas += 1;
+      modeloIndefinido.itens += Number(r.itens) || 0;
+      modeloIndefinido.total += Number(r.total) || 0;
+    }
+  }
+
+  return c.json({
+    notas_sem_itens: ((semItensRes.results ?? []) as unknown as Array<{
+      tipo: string;
+      notas: number;
+      total: number | null;
+    }>).map((r) => ({ tipo: r.tipo, notas: r.notas, total: r.total ?? 0 })),
+    itens_sem_identidade: (semIdentRes.results?.[0] ?? { itens: 0, total: 0 }) as {
+      itens: number;
+      total: number | null;
+    },
+    itens_sem_preco: (semPrecoRes.results?.[0] ?? { itens: 0, total: 0 }) as {
+      itens: number;
+      total: number | null;
+    },
+    modelo_indefinido: modeloIndefinido,
+    falhas_gravacao_abertas: Number((falhasRes.results?.[0] as { n?: number } | undefined)?.n ?? 0),
+    nfe_xml_pendentes_backfill: Number(
+      (backfillRes.results?.[0] as { n?: number } | undefined)?.n ?? 0
+    ),
+  });
+});
+
 custoRouter.get('/sugestoes-juncao', async (c) => {
   const { results } = await c.env.DB.prepare(
     `SELECT c.id, c.nome, c.ncm, c.unidade_canonica AS unidade

@@ -27,6 +27,7 @@ const Custo = lazy(() => import('./pages/Custo'))
 const Veiculos = lazy(() => import('./pages/Veiculos'))
 const VeiculoDetalhe = lazy(() => import('./pages/VeiculoDetalhe'))
 const ItensCanonicos = lazy(() => import('./pages/ItensCanonicos'))
+const ItemCusto = lazy(() => import('./pages/ItemCusto'))
 const Configuracoes = lazy(() => import('./pages/Configuracoes'))
 const Avisos = lazy(() => import('./pages/Avisos'))
 const Lixeira = lazy(() => import('./pages/Lixeira'))
@@ -77,6 +78,7 @@ export default function App() {
               <Route path="/veiculos" element={<Veiculos />} />
               <Route path="/veiculos/:id" element={<VeiculoDetalhe />} />
               <Route path="/itens-canonicos" element={<ItensCanonicos />} />
+              <Route path="/custo/item/:id" element={<ItemCusto />} />
               <Route path="/notas/:id" element={<DetalheNota />} />
               <Route path="/avisos" element={<Avisos />} />
               <Route path="/lixeira" element={<Lixeira />} />

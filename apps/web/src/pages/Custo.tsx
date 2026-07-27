@@ -49,6 +49,10 @@ import {
   useConsolidacaoCusto,
   useRoiCusto,
   useBenfordCusto,
+  useForaDasContas,
+  useMapaCusto,
+  useOportunidadesRegiao,
+  useConsolidacaoRegiao,
   useAcionarAchado,
   usePainelCusto,
   useCustoVeiculos,
@@ -66,6 +70,8 @@ import {
 } from '../hooks/queries'
 import { GraficoLinhaMeses, GraficoBarrasHorizontais } from '../components/GraficosCusto'
 import ModalProdutoCusto from '../components/ModalProdutoCusto'
+import MapaBrasil from '../components/MapaBrasil'
+import CategorizarGasto from '../components/CategorizarGasto'
 import CategoriasPeca from '../components/CategoriasPeca'
 import SecaoRecolhivel from '../components/SecaoRecolhivel'
 import ItensCanonicos from './ItensCanonicos'
@@ -656,6 +662,7 @@ type Aba =
   | 'cpi'
   | 'cubo'
   | 'consolidacao'
+  | 'fora'
   | 'roi'
   | 'benford'
   | 'economizar'
@@ -663,6 +670,10 @@ type Aba =
   | 'melhorou'
   | 'fornecedores'
   | 'melhor'
+  | 'mapa'
+  | 'regiao'
+  | 'consolidar-regiao'
+  | 'categorizar'
   | 'veiculo'
   | 'modelo'
   | 'trocas'
@@ -706,6 +717,8 @@ const GRUPOS: {
       { valor: 'cpi', label: 'Inflação da minha cesta', Icone: TrendUp },
       { valor: 'cubo', label: 'Cubo de gastos', Icone: ChartBar },
       { valor: 'consolidacao', label: 'Consolidar fornecedores', Icone: Storefront },
+      { valor: 'categorizar', label: 'Categorizar o gasto', Icone: Tag },
+      { valor: 'fora', label: 'Fora das contas', Icone: Eye },
     ],
   },
   {
@@ -727,6 +740,9 @@ const GRUPOS: {
     lentes: [
       { valor: 'fornecedores', label: 'Ranking e comparador', Icone: Storefront },
       { valor: 'melhor', label: 'Melhor por categoria', Icone: Medal },
+      { valor: 'mapa', label: 'Mapa do Brasil', Icone: Eye },
+      { valor: 'regiao', label: 'Dava pra comprar mais perto', Icone: PiggyBank },
+      { valor: 'consolidar-regiao', label: 'Juntar compras por região', Icone: Storefront },
     ],
   },
   {
@@ -1550,6 +1566,10 @@ export default function Custo() {
   const { data: consolidacao, isFetching: buscandoConsol } = useConsolidacaoCusto(aba === 'consolidacao', { dias: periodo })
   const { data: roi, isFetching: buscandoRoi } = useRoiCusto(12, aba === 'roi')
   const { data: benford, isFetching: buscandoBenford } = useBenfordCusto(aba === 'benford')
+  const { data: fora } = useForaDasContas(aba === 'fora')
+  const { data: mapa } = useMapaCusto(periodo ?? 'tudo', aba === 'mapa')
+  const { data: regiao, isFetching: buscandoRegiao } = useOportunidadesRegiao(aba === 'regiao', controles)
+  const { data: consolRegiao } = useConsolidacaoRegiao(aba === 'consolidar-regiao', controles)
   const acionar = useAcionarAchado()
 
   const estado = data?.estado
@@ -1578,7 +1598,10 @@ export default function Custo() {
     aba === 'modelo' ||
     aba === 'trocas' ||
     aba === 'fornecedores' ||
-    aba === 'melhor'
+    aba === 'melhor' ||
+    aba === 'mapa' ||
+    aba === 'regiao' ||
+    aba === 'consolidar-regiao'
   const mostraFiltroForn =
     aba === 'geral' || aba === 'fornecedores' || ehLenteDePreco(aba) || ehLentePlacar(aba)
   const mostraFiltroCategoria =
@@ -1587,7 +1610,7 @@ export default function Custo() {
   // onde existe estado (item, fornecedor, categoria) — na frota, quem manda é o
   // período, não faz sentido dizer que um caminhão é "neutro".
   const temBusca =
-    ehLenteDePreco(aba) || ehLentePlacar(aba) || aba === 'fornecedores' || aba === 'melhor' || aba === 'trocas'
+    ehLenteDePreco(aba) || ehLentePlacar(aba) || aba === 'fornecedores' || aba === 'melhor' || aba === 'trocas' || aba === 'regiao' || aba === 'consolidar-regiao'
   const temModo = ehLenteDePreco(aba) || aba === 'fornecedores' || aba === 'melhor'
   const temFiltroAtivo =
     !!fornecedorFiltro ||
@@ -1878,6 +1901,29 @@ export default function Custo() {
                       <p className="mt-0.5 text-xs text-[var(--texto-2)]">
                         {o.compras} nota{o.compras === 1 ? '' : 's'} · {o.unidades} un
                       </p>
+                      {/* PPV etiquetado: a CAUSA provável (diagnóstico completo no title) */}
+                      {o.causa && (
+                        <span
+                          title={o.causa_frase}
+                          className={`mt-1 inline-block rounded-full px-2 py-0.5 text-xs font-medium ${
+                            o.causa === 'mercado'
+                              ? 'bg-blue-50 text-blue-700'
+                              : o.causa === 'volume'
+                                ? 'bg-purple-50 text-purple-700'
+                                : o.causa === 'fornecedor'
+                                  ? 'bg-amber-50 text-amber-700'
+                                  : 'bg-[var(--fundo-sutil-2)] text-[var(--texto-2)]'
+                          }`}
+                        >
+                          {o.causa === 'mercado'
+                            ? '📈 mercado subiu'
+                            : o.causa === 'volume'
+                              ? '📦 volume baixo'
+                              : o.causa === 'fornecedor'
+                                ? '🏪 tem mais barato'
+                                : '❓ negociar'}
+                        </span>
+                      )}
                     </td>
                     <td className="px-4 py-3 text-[var(--texto-medio)]">{o.fornecedor ?? '—'}</td>
                     <td className="dinheiro px-4 py-3 text-[var(--texto-medio)]">
@@ -2045,6 +2091,319 @@ export default function Custo() {
             <div className="card p-6 text-center text-sm text-[var(--texto-2)]">
               Você ainda não marcou nenhuma ação. Abra "Compra fora do padrão" (no Placar) ou "Onde
               economizar" e clique em <strong>"Agi nisso"</strong> quando for atrás de um preço.
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ------- CATEGORIZAR O GASTO (26/07) ------- */}
+      {aba === 'categorizar' && <CategorizarGasto />}
+
+      {/* ------- JUNTAR COMPRAS POR REGIÃO (Fase 5 do mapa) ------- */}
+      {aba === 'consolidar-regiao' && (
+        <div className="space-y-3">
+          <div className="rounded-3xl border border-blue-100 bg-blue-50 p-4 text-sm text-blue-800">
+            Onde o teu gasto está <strong>espalhado entre muitos fornecedores</strong> na mesma região
+            (poder de negociação diluído) e onde está <strong>concentrado num só</strong> (bom preço,
+            mas dependência). A "cauda" são os fornecedores fora dos 80% do gasto — e quando eles
+            vendem itens que o líder da região TAMBÉM vende, o sistema mostra: é isso que dá pra juntar.
+          </div>
+
+          {consolRegiao && consolRegiao.total > 0 && (
+            <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
+              <div className="card p-4">
+                <p className="text-xs uppercase tracking-wide text-[var(--texto-2)]">Regiões pulverizadas</p>
+                <p className="mt-1 text-2xl font-bold tabular-nums text-amber-700">{consolRegiao.pulverizados}</p>
+              </div>
+              <div className="card p-4">
+                <p className="text-xs uppercase tracking-wide text-[var(--texto-2)]">Dependência alta</p>
+                <p className="mt-1 text-2xl font-bold tabular-nums text-blue-700">{consolRegiao.concentrados}</p>
+              </div>
+              <div className="card p-4">
+                <p className="text-xs uppercase tracking-wide text-[var(--texto-2)]">Gasto na cauda</p>
+                <p className="mt-1 text-2xl font-bold tabular-nums">{reais(consolRegiao.cauda_total)}</p>
+              </div>
+            </div>
+          )}
+
+          {!consolRegiao ? (
+            <div className="space-y-3">
+              {Array.from({ length: 3 }).map((_, i) => (
+                <div key={i} className="skeleton h-28 rounded-3xl" />
+              ))}
+            </div>
+          ) : consolRegiao.grupos.length > 0 ? (
+            <>
+              {consolRegiao.grupos.map((g) => (
+                <div key={`${g.uf}-${g.categoria}`} className="card p-5">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="font-medium text-[var(--texto)]">
+                        {g.uf} · {g.categoria.charAt(0).toUpperCase() + g.categoria.slice(1)}
+                      </p>
+                      <p className="mt-0.5 text-xs text-[var(--texto-2)]">
+                        <span
+                          className={`mr-1 rounded-full px-2 py-0.5 font-semibold ${
+                            g.situacao === 'pulverizado'
+                              ? 'bg-amber-100 text-amber-700'
+                              : g.situacao === 'concentrado'
+                                ? 'bg-blue-100 text-blue-700'
+                                : 'bg-[var(--fundo-sutil-2)] text-[var(--texto-2)]'
+                          }`}
+                        >
+                          {g.situacao === 'pulverizado'
+                            ? '🧩 pulverizado'
+                            : g.situacao === 'concentrado'
+                              ? '⚠️ dependência'
+                              : '⚖️ equilibrado'}
+                        </span>
+                        {g.fornecedores} fornecedores · líder {g.lider_pct}% · concentração {g.hhi}
+                      </p>
+                    </div>
+                    <p className="shrink-0 text-lg font-bold tabular-nums">{reais(g.total)}</p>
+                  </div>
+
+                  <p className="mt-2 text-sm text-[var(--texto-medio)]">{g.frase}</p>
+
+                  {g.cauda.length > 0 && (
+                    <div className="mt-3 rounded-2xl bg-[var(--fundo-sutil)] p-3">
+                      <p className="text-xs uppercase tracking-wide text-[var(--texto-2)]">
+                        Cauda ({g.cauda.length}) · {reais(g.cauda_total)}
+                      </p>
+                      <p className="mt-1 text-sm">
+                        {g.cauda.map((x) => x.fornecedor ?? x.cnpj).join(' · ')}
+                      </p>
+                      {g.itens_absorviveis.length > 0 && (
+                        <p className="mt-2 text-xs text-emerald-800">
+                          ✅ {g.itens_absorviveis.length} item(ns) que a cauda vende e{' '}
+                          <strong>{g.lider ?? 'o líder'}</strong> também vende:{' '}
+                          {g.itens_absorviveis.slice(0, 4).map((i) => i.descricao).join(', ')}
+                          {g.itens_absorviveis.length > 4 ? '…' : ''}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ))}
+              <Paginador
+                pagina={consolRegiao.paginacao.pagina}
+                totalPaginas={consolRegiao.paginacao.total_paginas}
+                total={consolRegiao.paginacao.total}
+                onMudar={setPagina}
+                rotulo={{ singular: 'região', plural: 'regiões' }}
+                porPagina={porPaginaCusto}
+                onPorPagina={setPorPaginaCusto}
+                opcoesPorPagina={OPCOES_POR_PAGINA_CUSTO}
+              />
+            </>
+          ) : (
+            <div className="card p-6 text-center text-sm text-[var(--texto-2)]">
+              Nenhuma região com 2+ fornecedores na mesma categoria neste recorte.
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ------- DAVA PRA COMPRAR MAIS PERTO (Fase 4 do mapa) ------- */}
+      {aba === 'regiao' && (
+        <div className="space-y-3">
+          <div className="rounded-3xl border border-blue-100 bg-blue-50 p-4 text-sm text-blue-800">
+            Aqui o sistema procura, item por item, um fornecedor <strong>da mesma cidade</strong> (ou,
+            sem vizinho na cidade, <strong>do mesmo estado</strong>) que vende a MESMA peça mais
+            barato. Só compara peça com identidade confirmada, na mesma unidade, e só usa vizinho com
+            3+ compras. Frete e urgência não estão na nota — <strong>o sistema mostra, você decide</strong>.
+          </div>
+
+          {regiao && regiao.total > 0 && (
+            <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
+              <div className="card p-4">
+                <p className="text-xs uppercase tracking-wide text-[var(--texto-2)]">Dava pra economizar</p>
+                <p className="mt-1 text-2xl font-bold tabular-nums text-red-700">{reais(regiao.economia_total)}</p>
+              </div>
+              <div className="card p-4">
+                <p className="text-xs uppercase tracking-wide text-[var(--texto-2)]">Casos</p>
+                <p className="mt-1 text-2xl font-bold tabular-nums">{regiao.total}</p>
+              </div>
+              <div className="card p-4">
+                <p className="text-xs uppercase tracking-wide text-[var(--texto-2)]">Na mesma cidade</p>
+                <p className="mt-1 text-2xl font-bold tabular-nums text-amber-700">{regiao.na_cidade}</p>
+              </div>
+            </div>
+          )}
+
+          {!regiao ? (
+            <div className="space-y-3">
+              {Array.from({ length: 3 }).map((_, i) => (
+                <div key={i} className="skeleton h-28 rounded-3xl" />
+              ))}
+            </div>
+          ) : regiao.oportunidades.length > 0 ? (
+            <>
+              {regiao.oportunidades.map((o, i) => (
+                <div key={`${o.canonico_id}-${o.cnpj}-${i}`} className="card p-5">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="font-medium text-[var(--texto)]">{o.descricao}</p>
+                      <p className="mt-0.5 text-xs text-[var(--texto-2)]">
+                        <span
+                          className={`mr-1 rounded-full px-2 py-0.5 font-semibold ${
+                            o.nivel === 'cidade' ? 'bg-amber-100 text-amber-700' : 'bg-blue-100 text-blue-700'
+                          }`}
+                        >
+                          {o.nivel === 'cidade' ? '📍 mesma cidade' : '🗺️ mesmo estado'}
+                        </span>
+                        {o.regiao} · {o.unidades} {o.unidade ?? 'un'}
+                      </p>
+                    </div>
+                    <p className="shrink-0 text-lg font-bold tabular-nums text-red-700">{reais(o.economia)}</p>
+                  </div>
+
+                  <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                    <div className="rounded-2xl bg-[var(--fundo-sutil)] p-3">
+                      <p className="text-xs uppercase tracking-wide text-[var(--texto-2)]">Você comprou de</p>
+                      <p className="mt-0.5 text-sm font-medium">{o.fornecedor ?? '—'}</p>
+                      <p className="text-sm tabular-nums">{reaisUn(o.preco_pago, o.unidade)}</p>
+                    </div>
+                    <div className="rounded-2xl bg-emerald-50 p-3">
+                      <p className="text-xs uppercase tracking-wide text-emerald-800">Tinha, na região</p>
+                      <p className="mt-0.5 text-sm font-medium text-emerald-900">{o.fornecedor_vizinho ?? '—'}</p>
+                      <p className="text-sm tabular-nums text-emerald-900">
+                        {reaisUn(o.preco_vizinho, o.unidade)}{' '}
+                        <span className="text-xs">({o.economia_pct}% menos · {o.compras_vizinho} compras)</span>
+                      </p>
+                      {o.municipio_vizinho && (
+                        <p className="text-xs text-emerald-800">{o.municipio_vizinho}</p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="mt-3 flex flex-wrap gap-3 text-xs">
+                    <Link to={`/custo/item/${o.canonico_id}`} className="text-[var(--marca)] underline">
+                      📈 ver a ficha do item
+                    </Link>
+                    {o.notas.slice(0, 3).map((n) => (
+                      <Link key={n} to={`/notas/${n}`} className="text-[var(--marca)] underline">
+                        abrir nota
+                      </Link>
+                    ))}
+                  </div>
+                </div>
+              ))}
+              <Paginador
+                pagina={regiao.paginacao.pagina}
+                totalPaginas={regiao.paginacao.total_paginas}
+                total={regiao.paginacao.total}
+                onMudar={setPagina}
+                rotulo={{ singular: 'oportunidade', plural: 'oportunidades' }}
+                porPagina={porPaginaCusto}
+                onPorPagina={setPorPaginaCusto}
+                opcoesPorPagina={OPCOES_POR_PAGINA_CUSTO}
+              />
+            </>
+          ) : (
+            <div className="card p-6 text-center text-sm text-[var(--texto-2)]">
+              {buscandoRegiao
+                ? 'Procurando…'
+                : 'Nenhum caso no recorte: onde há vizinho comparável na mesma cidade/estado, você já está comprando do mais barato. 👏'}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ---------------- MAPA DO BRASIL (Fase 2) ---------------- */}
+      {aba === 'mapa' && (
+        <div className="space-y-4">
+          <p className="text-sm text-[var(--texto-2)]">
+            De onde vem o teu gasto: cada estado colorido pelo total do período e cada
+            <strong> fornecedor localizado</strong> vira uma bolha no município dele (a localização
+            vem do endereço do emitente na NF-e, validado pela SEFAZ). Clique num estado pra ver os
+            fornecedores da região.
+          </p>
+          {!mapa ? (
+            <div className="card p-6"><div className="skeleton h-96 w-full" /></div>
+          ) : (
+            <MapaBrasil dados={mapa} />
+          )}
+        </div>
+      )}
+
+      {/* ---------------- FORA DAS CONTAS (honestidade) ---------------- */}
+      {aba === 'fora' && (
+        <div className="space-y-4">
+          <p className="text-sm text-[var(--texto-2)]">
+            Tudo que o motor de custo <strong>não conseguiu comparar</strong> — e por quê. Número
+            zerado aqui é o melhor cenário: significa que as outras lentes estão contando tudo.
+          </p>
+          {!fora && <div className="card p-6"><div className="skeleton h-5 w-48" /></div>}
+          {fora && (
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="card p-5">
+                <p className="text-sm font-semibold">📄 Notas sem itemização</p>
+                <p className="mt-1 text-xs text-[var(--texto-2)]">
+                  CT-e, NFS-e e PDF não trazem item a item — entram no gasto por veículo, mas não
+                  no custo por item. Por isso os totais das lentes podem diferir.
+                </p>
+                {fora.notas_sem_itens.length === 0 ? (
+                  <p className="mt-3 text-sm text-emerald-700">Nenhuma — tudo itemizado. ✅</p>
+                ) : (
+                  <ul className="mt-3 space-y-1 text-sm">
+                    {fora.notas_sem_itens.map((r) => (
+                      <li key={r.tipo} className="flex justify-between">
+                        <span>{r.tipo === 'nfe' ? 'NF-e' : r.tipo === 'cte' ? 'CT-e' : 'NFS-e'}</span>
+                        <span className="tabular-nums">{r.notas} nota{r.notas === 1 ? '' : 's'} · {reais(r.total)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+              <div className="card p-5">
+                <p className="text-sm font-semibold">🧾 NF-e (XML) aguardando reprocesso</p>
+                <p className="mt-1 text-xs text-[var(--texto-2)]">
+                  Notas de XML anteriores às melhorias — o botão “Reconstruir histórico” (aba
+                  Itens) re-lê os arquivos e completa código de barras, unidade e preço granular.
+                </p>
+                <p className={`mt-3 text-2xl font-bold tabular-nums ${fora.nfe_xml_pendentes_backfill > 0 ? 'text-amber-600' : 'text-emerald-700'}`}>
+                  {fora.nfe_xml_pendentes_backfill}
+                </p>
+              </div>
+              <div className="card p-5">
+                <p className="text-sm font-semibold">⚠️ Falhas de gravação em aberto</p>
+                <p className="mt-1 text-xs text-[var(--texto-2)]">
+                  Nota cadastrada cujos itens NÃO entraram no histórico (aviso no sino). Resolver =
+                  “Reconstruir histórico”.
+                </p>
+                <p className={`mt-3 text-2xl font-bold tabular-nums ${fora.falhas_gravacao_abertas > 0 ? 'text-red-600' : 'text-emerald-700'}`}>
+                  {fora.falhas_gravacao_abertas}
+                </p>
+              </div>
+              <div className="card p-5">
+                <p className="text-sm font-semibold">🏷️ Itens sem identidade de produto</p>
+                <p className="mt-1 text-xs text-[var(--texto-2)]">
+                  Sem NCM e sem item canônico — ficam fora de toda comparação de preço.
+                </p>
+                <p className="mt-3 text-sm tabular-nums">
+                  {fora.itens_sem_identidade.itens} {fora.itens_sem_identidade.itens === 1 ? 'item' : 'itens'} · {reais(fora.itens_sem_identidade.total ?? 0)}
+                </p>
+              </div>
+              <div className="card p-5">
+                <p className="text-sm font-semibold">💰 Itens sem preço calculável</p>
+                <p className="mt-1 text-xs text-[var(--texto-2)]">
+                  Sem quantidade nem valor unitário legíveis — nunca comparamos preço inventado.
+                </p>
+                <p className="mt-3 text-sm tabular-nums">
+                  {fora.itens_sem_preco.itens} {fora.itens_sem_preco.itens === 1 ? 'item' : 'itens'} · {reais(fora.itens_sem_preco.total ?? 0)}
+                </p>
+              </div>
+              <div className="card p-5">
+                <p className="text-sm font-semibold">🚚 Nota com placas de modelos diferentes</p>
+                <p className="mt-1 text-xs text-[var(--texto-2)]">
+                  Cavalo + carreta na mesma nota: não dá pra saber qual veículo recebeu a peça, então
+                  ela fica SEM modelo na lente por modelo (chutar seria mentir).
+                </p>
+                <p className="mt-3 text-sm tabular-nums">
+                  {fora.modelo_indefinido.notas} nota{fora.modelo_indefinido.notas === 1 ? '' : 's'} · {fora.modelo_indefinido.itens} it. · {reais(fora.modelo_indefinido.total)}
+                </p>
+              </div>
             </div>
           )}
         </div>
@@ -2925,6 +3284,31 @@ export default function Custo() {
             serviço refeito, placa errada na nota ou nota duplicada — o sistema só aponta. O intervalo
             de cada tipo de peça você ajusta em <strong>Por modelo → Categorias de peça</strong>.
           </div>
+
+          {/* Garantia automática (0057): destaque ANTES das trocas — é dinheiro
+              que ainda dá pra NÃO gastar. */}
+          {trocas && trocas.garantias.length > 0 && (
+            <div className="rounded-3xl border border-emerald-200 bg-emerald-50 p-4">
+              <p className="text-sm font-semibold text-emerald-900">
+                🛡 {trocas.garantias.length} recompra(s) DENTRO da garantia — {reais(trocas.valor_em_garantia)} que
+                dá pra recuperar acionando a garantia
+              </p>
+              <div className="mt-3 space-y-2">
+                {trocas.garantias.map((g, i) => (
+                  <div key={`${g.placa}-${g.produto}-${i}`} className="rounded-2xl bg-white/70 p-3 text-sm">
+                    <p className="font-medium">{g.descricao} · placa {g.placa}</p>
+                    <p className="mt-1 text-emerald-900">{g.frase}</p>
+                    <p className="mt-1 text-xs text-[var(--texto-2)]">
+                      Compra anterior: {g.anterior.numero ? `NF ${g.anterior.numero}` : '—'} ·{' '}
+                      {g.anterior.data.slice(0, 10).split('-').reverse().join('/')} · {reais(g.anterior.valor)}
+                      {' — '}Recompra: {g.atual.numero ? `NF ${g.atual.numero}` : '—'} · {reais(g.atual.valor)}
+                      {!g.categoria_confirmada && ' · categoria sugerida — confirme'}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {carregandoTrocas || !trocas ? (
             <div className="space-y-3">

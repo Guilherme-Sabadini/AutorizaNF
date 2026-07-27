@@ -1761,6 +1761,455 @@ aceita localhost:3000, localhost:5173 e *.autorizanf.pages.dev).
     reativar, inexistente 404, sem sessão 401; smoke em produção (rota nova
     401 sem sessão). **Teste manual pela UI fica pro Guilherme** (clicar
     copiar e abrir o link no celular).
+- [x] **Reforma do Custo — Fase 1 "verdade nos dados"** *(25/07/2026 — NO AR;
+  migration **0055** aplicada e registrada no remoto ANTES do deploy; só API,
+  web intocado)*. O cardápio completo da reforma (pesquisa VMRS/Decisiv/SAP +
+  ideias) está em `IDEIAS_CUSTO_2026-07-25.md` na raiz. Nesta fase:
+  - **GTIN (cEAN) capturado e VALIDADO** (`normalizarGtin` em
+    `parser-fiscal.ts`: 8/12/13/14 dígitos + dígito verificador mod-10
+    conferido; "SEM GTIN"/inválido → null). Campo novo em `ItemNota` e coluna
+    `nota_itens.gtin` (+ índice parcial).
+  - **Trio TRIBUTÁVEL capturado** (`uTrib`/`qTrib`/`vUnTrib` →
+    `unidade_trib`/`quantidade_trib_e4`/`valor_unitario_trib_e6`): a SEFAZ
+    garante qCom×vUnCom = qTrib×vUnTrib, então o preço na unidade mais
+    granular e o fator de embalagem (1 CX = 12 UN) vêm auditados de graça.
+  - **Comparação usa o tributável quando existe**: helper único
+    `precoEQuantidadeEfetivos` (`custo-consulta.ts`) decide a preferência pra
+    TODO o motor — histórico das lentes (`derivarItens`), aviso de preço na
+    entrada (`avaliarCustoDaNota`) e preços acordados (`avaliarAcordadosDaNota`).
+    "R$ 240 a caixa de 12" vira R$ 20/UN comparável. Nota antiga (colunas
+    nulas) cai no comercial, como antes.
+  - **Escada de identidade com GTIN** (`canonico.ts`): chave `g:<gtin>` na
+    item_canonico_chave é o degrau 1 (acima de CNPJ+código e da chave
+    ncm|nome|unidade); item resolvido por QUALQUER degrau ganha o carimbo g:
+    pro futuro. Provado no e2e: 2 fornecedores com nome E NCM diferentes,
+    mesmo GTIN → mesmo canônico. A contagem "2+ chaves = merge manual"
+    (identidade_confirmada) EXCLUI chaves g: (`WHERE chave NOT LIKE 'g:%'`) —
+    senão o selo mentiria.
+  - **Unidade CJ/CONJ/CJTO → JG** no `unidadeCanonica` (conjunto = jogo; CJ
+    ficava fora do mapa e virava balde isolado). KIT segue separado.
+  - **INSERT de nota_itens centralizado** em `lib/nota-itens.ts`
+    (`stmtInserirNotaItem`) — os 3 pontos que gravavam o SQL à mão (POST
+    /notas, importação DFe, Reconstruir histórico) agora usam o helper e não
+    divergem mais.
+  - **Validado:** 17/17 suítes (novos testes em testa-parser [GTIN/DV/trio,
+    invariante da SEFAZ], testa-canonico [escada, carimbo g:, CJ=JG] e
+    testa-custo [precoEQuantidadeEfetivos, CJ→JG]); tsc limpo; e2e local
+    (wrangler dev + curl: cadastro de XML com cEAN/uTrib → colunas gravadas,
+    chave g: registrada, prova de 2 fornecedores→1 canônico); deploy.ps1 -Api,
+    health/db 200 (9 gestores).
+  - **Pendências desta fase:** (1) notas XML ANTIGAS ficam sem gtin/trib até
+    rodar o botão **"Reconstruir histórico"** (o re-parse do snapshot agora
+    grava as colunas novas — 1 clique do Guilherme no admin resolve o
+    backfill); (2) dinheiro inteiro no motor (o preço ainda vira float na
+    derivação) fica pra frente.
+- [x] **Reforma do Custo — Fase 1b: modelo honesto + monitor + lente "fora
+  das contas"** *(25/07/2026 — NO AR; migration **0056** aplicada e registrada
+  no remoto ANTES do deploy; API + web)*:
+  - **Multi-placa no histórico por modelo CONSERTADO:** antes, nota com 2+
+    placas ganhava o modelo da PRIMEIRA placa (o JOIN usa n.placa) —
+    atribuição chutada. Agora `derivarItens` recebe o mapa da frota
+    (`frotaParaModelo`/`SQL_FROTA_MODELO` em `custo-consulta.ts`, mesmo batch)
+    e resolve honesto: todas as placas do MESMO modelo → modelo vale (ano só
+    se igual em todas); modelos diferentes (cavalo+carreta) ou placa fora da
+    frota → modelo/ano null (não chuta). Chamador sem frota mantém o
+    comportamento antigo. Painel `custo-painel` também passa a frota.
+  - **Monitor de gravação (0056):** falha ao gravar `nota_itens` (cadastro E
+    importação DFe) agora gera aviso **`itens_nao_gravados`** no sino
+    (severidade atenção, dedupe por nota; migration 0056 recria `avisos` com
+    o CHECK estendido — ⚠️ baseada na **0053**, que já tinha
+    robo_mudo/ingestao_atrasada/resumo_descartes/recorrente_sem_nota; a 0050
+    NÃO era a versão mais recente do CHECK). Tipo novo no `TipoAviso`
+    (API+web), no liga/desliga de Configurações e nos rótulos de Avisos.
+  - **Lente "Fora das contas"** (grupo Panorama da tela Custo, rota
+    `GET /api/custo/fora-das-contas`): mostra o que o motor NÃO conseguiu
+    comparar e por quê — notas sem itemização por tipo (CT-e/NFS-e/PDF, com
+    total R$), NF-e XML aguardando reprocesso (backfill), falhas de gravação
+    abertas, itens sem identidade (sem NCM+sem canônico), itens sem preço
+    calculável e notas com placas de modelos diferentes (resolvidas com a
+    MESMA regra do motor). Princípio: truncamento silencioso lê como
+    cobertura total — o sistema agora mostra a própria cegueira.
+  - **Validado:** 17/17 suítes (10 casos novos de multi-placa em testa-custo),
+    tsc limpo (API+web), e2e local (0056 aplicada, rota fora-das-contas com
+    dados reais — 17 NFS-e sem itens/R$ 5.933, 3 XML pendentes —, INSERT com o
+    tipo novo passa no CHECK) e **no navegador** (preview local com sessão
+    injetada: lente renderiza os 6 cards, console limpo; `.env.local`
+    temporário APAGADO e conferido antes do build). Deploy completo
+    (deploy.ps1: API + Pages). **Teste manual pela UI fica pro Guilherme.**
+- [x] **Reforma do Custo — Fase 3 (fatia 1): PÁGINA DO ITEM** *(26/07/2026 —
+  NO AR; SEM migration; API + web)*: cada item canônico ganhou ficha própria em
+  **`/custo/item/:id`** (`pages/ItemCusto.tsx`, rota lazy no App) — o "cada
+  item com histórico de valor" pedido pelo Guilherme:
+  - **Rota `GET /api/custo/item/:id`** (`routes/custo.ts`): UM batch (compras
+    da nota_itens + chaves do canônico + frota) derivado em memória —
+    identidade (gtins, nº de chaves, confirmada = 2+ chaves NÃO-g:), resumo
+    (mediana/mín/máx/última na **unidade dominante**, com `fora_da_unidade` e
+    `sem_preco` DECLARADOS, nunca descartados calados), série mensal da
+    mediana de preço, ranking por fornecedor (raiz de CNPJ, % vs melhor),
+    aplicação conhecida (placas→modelos via frota), todas as compras (preço
+    efetivo tributável, link pra nota) e os APELIDOS (descrições cruas por
+    fornecedor — auditável, dá pra ver o que foi fundido).
+  - **Tela:** cabeçalho com selos (NCM, unidade, categoria, **GTIN validado**,
+    identidade confirmada), placar de preço, gráfico mês a mês (reusa
+    `GraficoLinhaMeses`), tabela por fornecedor ("melhor 🏆" / +X%), chips de
+    modelos onde a peça foi aplicada, tabela de compras e a lista de apelidos.
+    Acesso: botão **📈** em cada linha da tela Itens (`ItensCanonicos.tsx`).
+  - **Validado:** tsc limpo (API+web), 17/17 suítes (via deploy.ps1); **no
+    navegador** (preview local + API local): a ficha do item de teste com 2
+    fornecedores/mesmo GTIN mostrou selo GTIN, 2 CX→**24 UN** convertidas pelo
+    trio tributável, ranking com os 2 fornecedores e os 2 apelidos diferentes
+    da mesma peça; console limpo; `.env.local` temporário APAGADO e conferido.
+    Deploy API+Pages, health/db 200, rota nova 401 sem sessão. **Teste manual
+    pela UI fica pro Guilherme** (Custo → Itens → 📈 em qualquer item).
+- [x] **Reforma do Custo — GARANTIA AUTOMÁTICA** *(26/07/2026 — NO AR;
+  migration **0057** aplicada e registrada no remoto ANTES do deploy; API +
+  web)*. Inspirada no warranty recovery do Trimble TMT: recompra da MESMA
+  peça pro MESMO caminhão DENTRO do prazo de garantia = "NÃO PAGUE — acione a
+  garantia da compra anterior".
+  - **Migration 0057** (aditiva): `categorias_peca.garantia_dias` (null = sem
+    controle). Campo "🛡 Garantia (dias)" no form de categorias
+    (`CategoriasPeca.tsx`) + selo verde no cartão; CRUD valida 1–3650.
+  - **Motor `recomprasEmGarantia`** (`lib/custo.ts`, puro, 9 testes): mesma
+    mecânica da troca precipitada (pares consecutivos por placa+produto,
+    mínimo 2 dias contra nota dupla da mesma manutenção, janela), mas contra
+    `garantia_dias` — devolve `restavam_dias`, `valor_em_jogo` e frase com a
+    NF anterior pra acionar. `carregarComprasDePeca` agora inclui compras de
+    categoria com garantia mesmo NÃO-essencial (`intervalo_dias: 0` → fica
+    fora da troca precipitada, entra só na garantia).
+  - **Onde aparece:** lente **Trocas** ganha faixa VERDE em destaque no topo
+    ("🛡 N recompra(s) DENTRO da garantia — R$ X que dá pra recuperar", com as
+    duas NFs de cada caso); rota `/api/custo/trocas` devolve `garantias` +
+    `valor_em_garantia`. No **cron diário**, `gerarAvisosTrocaPrecipitada`
+    agora gera os avisos de garantia PRIMEIRO (título "🛡 EM GARANTIA: …",
+    mesma chave de dedupe do par de notas → o caso em garantia sai com o tom
+    forte e a troca comum não duplica por cima; reusa o tipo
+    `troca_precipitada`, sem mexer no CHECK de avisos).
+  - **Validado:** 342 verificações no testa-custo (9 novas: dentro/fora do
+    prazo, sem garantia, mesmo dia, intervalo 0 fora da troca, ordenação por
+    valor), tsc limpo (API+web), e2e local (0057 aplicada, PUT gravando
+    garantia_dias=90, /trocas devolvendo o bloco novo), deploy.ps1 completo,
+    health/db 200. **Teste manual pela UI fica pro Guilherme**: Custo →
+    Frota → Por modelo → Categorias de peça → editar uma categoria e definir
+    a garantia (ex.: turbina 90 dias) — recompra dentro do prazo aparece na
+    lente Trocas e no sino no dia seguinte (cron 03:00).
+- [x] **Reforma do Custo — MODELO CANÔNICO de veículo** *(26/07/2026 — NO AR;
+  migration **0058** aplicada e registrada no remoto ANTES do deploy; API +
+  web)*: "FH 460", "FH460 4X2" e "VOLVO FH-460 6X2T" agora podem virar UM
+  grupo de verdade na comparação por modelo.
+  - **Migration 0058** (aditiva): `veiculos.modelo_canonico` (TEXT, null =
+    deriva de marca_modelo como sempre). SEM tabela nova/FK de propósito — o
+    canônico é uma string SEMPRE gravada normalizada (os filtros que aplicam
+    `normalizarModelo` por cima continuam batendo).
+  - **`modeloEfetivo(modelo_canonico, marca_modelo)`** (`lib/custo.ts`) é o
+    ÚNICO decisor, aplicado em TODOS os agrupamentos: `custoPorModelo`
+    (lente por modelo), `frotaParaModelo`/`modeloDaLinha` (histórico de itens,
+    multi-placa, página do item, fora-das-contas) e SQL_FROTA_MODELO/
+    SQL_ITENS_HISTORICO (coluna nova nos SELECTs).
+  - **Rotas** (`routes/veiculos.ts`, sessão): `GET /api/veiculos/modelos`
+    (grupos EFETIVOS com contagem, tipos, grafias originais e selo
+    "unificado") e `POST /api/veiculos/modelos/unificar` {de[], para} —
+    normaliza o nome, resolve o modelo efetivo de cada veículo em memória e
+    grava `modelo_canonico` em batch (auditado `modelos_unificados`). 1
+    selecionado = renomear o grupo.
+  - **Tela:** card recolhível **"🔗 Unificar modelos"** no topo de
+    **Veículos** — lista os grupos (com as grafias dentro de cada um),
+    checkboxes, nome do modelo unificado e confirmação.
+  - **Validado:** tsc limpo (API+web), 17/17 suítes (via deploy.ps1); **e2e
+    completo no navegador** (3 veículos semeados com grafias diferentes do
+    FH 460 → seleção dos 3 grupos → unificar → virou "VOLVO FH 460 ·
+    unificado · 3 veíc." e o banco mostrou modelo_canonico gravado nos 3;
+    console limpo; seeds removidos; `.env.local` APAGADO e conferido).
+    Migration 0058 remota + deploy API+Pages, health/db 200, rota nova 401
+    sem sessão. **No uso real: Veículos → "🔗 Unificar modelos" — os 418 da
+    frota devem render bons grupos pra unificar.**
+- [x] **Reforma do Custo — aviso "PEÇA FORA DA APLICAÇÃO conhecida"**
+  *(26/07/2026 — NO AR; migration **0059** aplicada e registrada no remoto
+  ANTES do deploy)*: o histórico É o catálogo de aplicação — item que sempre
+  foi comprado pro mesmo modelo e aparece pra outro vira aviso no sino (pega
+  placa errada na nota, peça errada comprada, ou frota nova legítima).
+  - **Motor puro `aplicacoesDivergentes`** (`lib/custo.ts`, 9 testes):
+    conservador — só item com CANÔNICO e compra com modelo resolvido;
+    aplicação "estabelecida" = 3+ compras anteriores concentradas em ≤2
+    modelos (item comprado pra 3+ modelos é universal, nunca acusa); só
+    novidade (janela 30 dias); dedupe por item+modelo novo.
+  - **Aviso `aplicacao_divergente`** (migration 0059 recria `avisos` — ⚠️
+    baseada na 0056, a versão mais recente do CHECK): gerado no **cron
+    diário** (`gerarAvisosAplicacaoDivergente` em avisos.ts, chamado no
+    scheduled do index.ts), severidade atenção, liga/desliga em Configurações
+    (default ON), rótulos no sino/tela de Avisos.
+  - **Validado:** 351 verificações no testa-custo (9 novas: acusa modelo
+    novo, mesmo modelo/histórico curto/universal/antiga/sem dados não acusam,
+    dedupe), tsc limpo (API+web), 0059 aplicada local+remoto com INSERT de
+    prova no CHECK, deploy.ps1 completo, health/db 200. O aviso passa a
+    aparecer conforme o histórico por modelo engrossar (depende de placa nas
+    notas + frota cadastrada — e fica mais esperto depois de unificar os
+    modelos na tela Veículos).
+- [x] **Reforma do Custo — PPV ETIQUETADO (causa da variação)** *(26/07/2026 —
+  NO AR; SEM migration; API + web)*: cada ofensor do PPV agora sai com o
+  DIAGNÓSTICO da variação (padrão SAP/Oracle: alerta sem causa treina o
+  usuário a ignorar alerta). Em `calcularPpv` (`lib/custo.ts`), por grupo:
+  metade antiga × recente por data (mediana recente ≥ +10% pra todos =
+  **'mercado'**, com o % na frase), metade de compras pequenas × grandes por
+  quantidade (comprar mais sai ≥10% mais barato E o ofensor compra abaixo da
+  mediana = **'volume'**), mediana por raiz de CNPJ (existe raiz ≥5% mais
+  barata = **'fornecedor'**), senão **'sem_causa'** (= negocie). Ordem de
+  resolução: mercado → volume → fornecedor. `OfensorPpv` ganhou
+  `causa`/`causa_frase`; a lente PPV mostra o chip colorido (📈 mercado subiu /
+  📦 volume baixo / 🏪 tem mais barato / ❓ negociar) com a frase no tooltip.
+  Validado: 356 verificações (5 novas — os 4 diagnósticos + frase; o cenário
+  'mercado' precisa de ofensor ASSIMÉTRICO: quem só comprou depois da alta),
+  tsc limpo, deploy API+Pages, health/db 200.
+- [x] **Reforma do Custo — DINHEIRO INTEIRO na derivação de preço**
+  *(26/07/2026 — NO AR; SEM migration; só API)*: `precoUnitarioCentavos`
+  (`lib/custo.ts`) agora ARREDONDA pra centavo inteiro na fonte — a divisão
+  produzia float que escorria pra todo o motor (medianas, comparações,
+  telas), contra a regra "dinheiro sempre inteiro". Erro máximo: meio centavo
+  por unidade, irrelevante diante das tolerâncias de 5%+ das lentes. Fecha o
+  furo 6 da análise da Fase 0. 1 assert ajustado (o diesel a 610,34c passou a
+  esperar 610 inteiro), 17/17 suítes, tsc limpo, deploy só da API, health 200.
+  - **Restam do cardápio** (IDEIAS_CUSTO_2026-07-25.md, melhor com mais
+    volume de notas): fila de casamento com embeddings (Workers AI) e
+    abrangência universal/por_modelo por peça com estatística.
+- [x] **BACKFILL de produção do custo (o "Reconstruir histórico", executado
+  por fora)** *(26/07/2026 — pedido do Guilherme "reconstrua e garanta que
+  está tudo certo")*: as 216 NF-e de XML de produção foram REGRAVADAS na
+  nota_itens com as colunas novas (gtin validado + trio tributável) e os
+  canônicos reatribuídos pela escada com GTIN. **Por que por fora:** a rota
+  `POST /reprocessar-itens` exige sessão admin (só o Guilherme tem a senha) e
+  o critério dela (`descricao_base IS NULL`) NÃO repega nota já migrada — que
+  nunca ganharia gtin/trib pelo botão. **Como:** pipeline offline com wrangler
+  — backup completo (nota_itens/chaves/canônicos no scratchpad) → dump das
+  notas-alvo + mapas de identidade → download dos 216 snapshots do R2 →
+  `scripts/gera-backfill-custo.ts` (roda o MESMO parser e o MESMO
+  `planejarCanonicos` do sistema; todo texto HEX-encodado
+  `CAST(unhex() AS TEXT)` porque o --command corrompe acento; blocos ~7KB com
+  DELETE+INSERTs de cada nota indivisíveis) → 123 blocos aplicados via
+  `node node_modules\wrangler\bin\wrangler.js` DIRETO (⚠️ o shim do npx
+  estoura "linha de comando muito longa" em ~7KB; o node direto aguenta 32KB).
+  - **Resultado verificado:** 123/123 blocos ok; itens 974 (805 regravados +
+    169 de notas fora do alvo/novas do robô — conta fechada ANTES de aplicar);
+    **gtin 7 → 281**, **trio tributável 7 → 871**; 0 itens sem canônico;
+    **0 canônicos novos** (identidades e merges manuais preservados); 250
+    chaves `g:`; 0 notas-alvo sem itens; 0 duplicatas (nota_id,indice);
+    acento intacto no banco ("ÓLEO DIESEL B S10"). Ainda não há GTIN
+    repetido ENTRE fornecedores — os carimbos ficam prontos pro primeiro
+    cruzamento. Banco local limpo do resíduo de teste.
+  - O script `gera-backfill-custo.ts` fica em scripts/ como ferramenta de
+    manutenção (re-rodável; só regrava nota cujo parse RENDE itens).
+- [~] **Mapa do Brasil + inteligência regional de fornecedores — EM
+  ANDAMENTO** (plano completo em `PLANO_MAPA_FORNECEDORES_2026-07-26.md`, 6
+  fases; decisão do Guilherme 26/07: **"mesma região" = mesma CIDADE, senão
+  mesmo ESTADO** — sem raio de km; demais decisões por default).
+  - [x] **Fase 1 — fundação geográfica** *(26/07/2026 — NO AR; migration
+    **0060** aplicada e registrada no remoto ANTES do deploy; só API)*:
+    - Parser captura `enderEmit` da NF-e/CT-e: **`emitente_cmun`** (código
+      IBGE 7 dígitos, VALIDADO pela SEFAZ — rejeições 272/273),
+      `emitente_municipio` (xMun) e `emitente_cep` (8 dígitos normalizado).
+      Persistidos no POST /notas e na importação DFe. PDF/NFS-e ficam null
+      (fallback CEP/IA é evolução).
+    - **Tabela `municipios`** (0060): 5.571 municípios do IBGE com lat/lng
+      (CSV MIT kelvins/municipios-brasileiros; UF derivada dos 2 primeiros
+      dígitos do código). Seed carregado POR FORA em blocos hex (5.570
+      INSERTs não passam pelo migrar.ps1) — `scripts/gera-seed-geo.ts`.
+    - **`fornecedores.cmun/municipio`**: derivados da nota MAIS RECENTE do
+      CNPJ (`memorizarFornecedor` ganhou o 5º parâmetro; a mais nova vence —
+      fornecedor que muda de endereço atualiza sozinho).
+    - **Backfill**: os 216 snapshots já baixados renderam geo pra TODAS as
+      216 notas XML + 135 fornecedores localizados. 145/145 blocos ok.
+    - **Verificado em produção:** 5.571 municípios, 216 notas com cmun, 135
+      fornecedores com cmun, acento intacto ("Chapecó"), JOIN
+      fornecedores×municipios funcionando ("Cuiabá"). 134 testes do parser.
+    - ⚠️ O migrar.ps1 deu o crash intermitente de novo ("banco TEM dados mas
+      não tem _migrations") — é MENTIRA do crash; conferir `SELECT COUNT(*)
+      FROM _migrations` e reexecutar, como documentado.
+  - [x] **Fase 2 — O MAPA** *(26/07/2026 — NO AR; SEM migration; API + web)*:
+    lente **"Mapa do Brasil"** no grupo Fornecedores da tela Custo.
+    - **Asset `apps/web/src/lib/mapa-brasil.ts`** (~270KB, chunk lazy): os 27
+      estados como paths SVG, GERADOS do GeoJSON público
+      (giuliano-macedo/geodata-br-states) pelo conversor `conv-mapa.mjs`
+      (scratchpad — decimação de pontos + projeção equiretangular linear;
+      exporta `projetarMapa(lat,lng)` pra plotar pontos NO MESMO espaço).
+      Zero lib de mapa, zero serviço externo.
+    - **Rota `GET /api/custo/mapa?dias=`**: gasto/notas/fornecedores por UF
+      (choropleth) + `pontos` (fornecedores com cmun × municipios → lat/lng,
+      gasto e notas por CNPJ) + `sem_localizacao` DECLARADO (NFS-e sem cMun).
+    - **`components/MapaBrasil.tsx`**: choropleth (cor ∝ √gasto — senão SP
+      esmaga tudo), bolhas âmbar (área ∝ gasto, tooltip nome/município/
+      gasto), clique no estado → painel lateral com os fornecedores da UF
+      (link pro detalhe); sem seleção → Top estados.
+    - **Validado no navegador** (API+web locais): 27 paths desenhados, lente
+      com dados reais (SP/SC/MT...), bolha de teste em Chapecó caiu na
+      posição matematicamente certa (x428/y652), tooltip ok, console limpo;
+      `.env.local` APAGADO e conferido. Deploy API+Pages, health 200, rota
+      401 sem sessão.
+  - [x] **Fase 3 — ranking regional bayesiano** *(26/07/2026 — NO AR; SEM
+    migration)*: motor puro **`rankingRegional`** (`lib/custo.ts`, 7 testes) —
+    nota 0–100 = 50% preço relativo aos VIZINHOS da mesma UF (ratios
+    preço/mediana regional do item, só itens com 2+ raízes na UF, mínimo 3
+    ratios) + 35% confiabilidade (score existente com MÉDIA BAYESIANA, prior =
+    média da região, C=3 — 1 nota boa não desbanca 30) + 15% volume 12m (log).
+    Sem preço comparável → pesos 70/30 e selo `poucos_dados` ("* nota
+    conservadora"). A rota `/api/custo/mapa` computa por RAIZ de CNPJ
+    (carregarItensHistorico + notas decididas + calcularScoreFornecedor) e os
+    `pontos` ganham ranking/preco_score/confiabilidade; o painel da UF no
+    MapaBrasil ordena pelo ranking com chip colorido e 🏆 no primeiro.
+    Validado: 363 verificações, tsc limpo, deploy API+Pages, health 200.
+    **Teste visual pela UI fica pro Guilherme** (Custo → Fornecedores → Mapa →
+    clicar num estado).
+  - [x] **Fase 4 — "DAVA PRA COMPRAR MAIS PERTO"** *(26/07/2026 — NO AR; SEM
+    migration; API + web)* — o coração do pedido do Guilherme:
+    - `SQL_ITENS_HISTORICO`/`ItemHistorico` ganharam `cmun`/`municipio` (0060),
+      então TODA lente passa a saber a cidade do fornecedor.
+    - **Motor puro `oportunidadesRegionais`** (`lib/custo.ts`, 13 testes):
+      agrupa (canônico|unidade|nível|região) → mediana por RAIZ de CNPJ; o mais
+      barato da região é a referência e cada raiz ≥5% acima vira oportunidade
+      com `economia = (mediana_caro − mediana_barato) × unidades`.
+      **CIDADE primeiro** (nível forte, via cmun); só cai pro ESTADO quando não
+      há vizinho na cidade — e o mesmo par (item, fornecedor) NUNCA sai
+      duplicado nos dois níveis. Salvaguardas: só item com canônico, unidade
+      idêntica, vizinho com 3+ compras, `filtrarArtefatosDeEscala`,
+      matriz×filial não competem (raiz), nível sempre DECLARADO.
+    - **Rota `GET /api/custo/oportunidades-regiao`** (filtros/busca/paginação
+      padrão) devolve economia_total, na_cidade e `por_uf` (pra camada futura
+      do mapa).
+    - **Lente "Dava pra comprar mais perto"** (grupo Fornecedores): placar
+      (economia / casos / na mesma cidade) + card por caso com chip 📍 cidade
+      ou 🗺️ estado, comparação lado a lado (você comprou de × tinha na região,
+      com % e nº de compras), link pra ficha do item e pras notas. Aviso no
+      topo de que frete/urgência não estão na nota — o sistema mostra, o dono
+      decide.
+    - **Validado:** 376 verificações (13 novas: cidade, estado, outra UF não
+      conta, vizinho curto, 3% não acusa, unidade diferente, sem canônico,
+      matriz×filial, sem duplicar níveis), 17/17 suítes, tsc limpo; **e2e
+      local** (cenário semeado: 2 fornecedores em Chapecó, R$100 vs R$80/UN →
+      rota devolveu R$ 400,00 de economia, nível cidade, frase completa) e
+      **no navegador** (placar + card renderizados, console limpo); seeds
+      removidos, `.env.local` APAGADO e conferido; deploy API+Pages, health
+      200, rota nova 401 sem sessão.
+  - [x] **Fase 5 — CONSOLIDAÇÃO REGIONAL (HHI + cauda 80/20)** *(26/07/2026 —
+    NO AR; SEM migration; API + web)*: as duas ferramentas dos ERPs grandes
+    (Ariba/Coupa/BCG) aplicadas por **categoria × UF**:
+    - **Motor puro `consolidacaoRegional`** (`lib/custo.ts`, 10 testes): HHI
+      (soma dos quadrados das participações, por RAIZ de CNPJ) classifica
+      **pulverizado** (<0,25 com 3+ fornecedores = poder de negociação
+      diluído), **concentrado** (≥0,6 = bom preço mas dependência) ou
+      equilibrado; a **cauda** são os fornecedores fora dos 80% do gasto
+      acumulado; e o **cruzamento com o item canônico** mostra o que a cauda
+      vende que o LÍDER da região também vende (a prova de que dá pra
+      absorver). Grupo com 1 fornecedor não sai; matriz+filial contam como um.
+    - **Rota `GET /api/custo/consolidacao-regiao`** (período/busca/paginação):
+      grupos + pulverizados + concentrados + cauda_total.
+    - **Lente "Juntar compras por região"** (grupo Fornecedores): placar
+      (regiões pulverizadas / dependência alta / gasto na cauda) + card por
+      região com chip 🧩/⚠️/⚖️, HHI, líder %, a lista da cauda e os itens
+      absorvíveis destacados em verde.
+    - Validado: 386 verificações (10 novas), tsc limpo, deploy API+Pages,
+      health 200.
+  - [~] **Fase 6 (ANP) ARQUIVADA** *(26/07/2026 — decisão baseada em dado)*: o
+    Guilherme observou "praticamente nem tem diesel" e a medição confirmou —
+    combustível é **R$ 242 mil de R$ 5,30 milhões (4,6%)** do gasto aprovado
+    (47 itens). O benchmark ANP (cron + CSV externo + tabela nova) renderia
+    pouco; fica arquivado pra se o combustível entrar no fluxo. De passagem:
+    as 60 notas DESCARTADAS somam R$ 22 milhões e as maiores são da **JBS SA**
+    (~R$ 900 mil cada) — são notas de CARGA transportada, não despesa; o
+    filtro de posto/descarte está trabalhando certo.
+- [x] **CATEGORIZAR O GASTO — o furo que a medição revelou** *(26/07/2026 —
+  NO AR; SEM migration; API + web)*: ao medir o diesel, descobri que **449 das
+  460 notas estavam SEM categoria (98,8% do gasto)**, o que cegava TRÊS lentes
+  que já existiam (gasto por categoria, melhor fornecedor por categoria e a
+  consolidação regional da Fase 5, que agrupa por categoria×UF). A peça
+  retroativa já existia por fornecedor (`POST /api/fornecedores/:id/aplicar-categoria`);
+  o que faltava era ERGONOMIA pra fazer em massa.
+  - **`GET /api/custo/categorizar`**: fornecedores ordenados pelo **gasto ainda
+    sem categoria** (o que mais rende classificar primeiro), com categoria
+    padrão atual, nº de notas e quanto está sem categoria + resumo com
+    `pct_categorizado`.
+  - **`POST /api/custo/categorizar-lote`** {itens:[{fornecedor_id, categoria}]}:
+    define `categoria_padrao` E retroage nas notas daquele CNPJ que estão SEM
+    categoria (nunca sobrescreve escolha feita; teto de 200 por vez; categoria
+    validada contra a tabela `categorias` com `toLowerCase()` em JS — o NOCASE
+    do SQLite não iguala Ç/ç acentuado; auditado `categorias_em_lote`).
+  - **Lente "Categorizar o gasto"** (`components/CategorizarGasto.tsx`, grupo
+    Panorama): placar (% classificado / notas sem categoria / R$ sem
+    categoria), filtro "só quem tem nota sem categoria", select por linha
+    (SelectBonito, pré-preenchido com o padrão atual) e um botão único
+    "Salvar N e aplicar nas notas antigas". Invalida `custo`, `fornecedores` e
+    `notas` no sucesso.
+  - **Validado:** tsc limpo (API+web); **no navegador** (API local com dados):
+    placar 23% e lista ordenada pelo maior gasto sem categoria; **e2e da
+    mutação**: classifiquei 2 fornecedores → 2 notas retroagidas e o gasto
+    classificado saltou de **23% → 78%** (prova da tese: poucos fornecedores
+    concentram o gasto); categoria inexistente rejeitada com mensagem clara;
+    console limpo, `.env.local` APAGADO e conferido; deploy API+Pages,
+    health 200, rota nova 401 sem sessão.
+  - **Produção tem 9 categorias** (aluguel, combustível, energia, estoque,
+    gnre, manutenção, outros, recapagem, seguro) — o "rbac-op"/"pedágio" que
+    aparecem no banco LOCAL são resíduo de teste, não estão no remoto.
+  - **Ação do Guilherme:** Custo → Panorama → "Categorizar o gasto" e
+    classificar de cima pra baixo (os primeiros ~10 já viram a maior parte do
+    gasto).
+- [x] **AUDITORIA das relações de aprovador + correções** *(26/07/2026 — NO AR;
+  SEM migration; só API. Pedido do Guilherme: "verifique se todas as relações
+  de aprovador estão dando certo, nada bugando, tudo conectado")*. Auditoria
+  por workflow: 8 lotes de consultas READ-ONLY no D1 remoto (520 notas, 9
+  gestores, 191 fornecedores, 324 tokens) + revisão dos 5 caminhos de
+  transição. **Achado CRÍTICO real, provado com dado de produção:**
+  - 🔴 **Nota DESCARTADA (lixeira) aparecia na fila da página permanente
+    `/p/:token` e podia ser AUTORIZADA.** Os dois caminhos de envio do admin
+    (`enviar-whatsapp`, `enviar-lote`) já barravam descartada, mas a fila do
+    `/p/` é montada direto por `gestor_id` e não filtrava. Em produção: **34
+    notas / R$ 2.263.878,95** em filas ao vivo — incluindo 2 notas da **JBS SA
+    de R$ 826 mil e R$ 729 mil** (carga transportada, arquivada de propósito)
+    na aba de um aprovador COM PIN. Um toque em "Autorizar" e viravam
+    `autorizada` na fila a pagar — e como a lista do admin esconde descartadas,
+    a autorização apareceria do nada. **Corrigido em 5 pontos:** fila do `/p/`
+    (`AND n.descartada = 0`), `/responder`, `/anexo` e `/arquivo` do aprovador
+    (guarda `descartada === 1`), fila e `carregarNotaEstoque` do estoque, e
+    `adicionar-ao-link` (que aceitava descartada sem recuperar → agora erro
+    "recupere-a antes").
+  - 🟠 **Desativar aprovador não cortava o link já enviado**: `resolverToken`
+    (publico.ts) não olhava `gestores.ativo`, e o gestor desligado seguia
+    abrindo a fila por até 7 dias. Corrigido lendo `g.ativo AS gestor_ativo` e
+    tratando inativo como token **invalidado** em `situacaoDoToken` — cuja
+    assinatura passou a receber a LINHA (obriga os 8 pontos de entrada a
+    passarem pela checagem). ⚠️ Deliberadamente NÃO filtrei `ativo = 1` no
+    LEFT JOIN: o `pin_hash` viria nulo e o inativo entraria **sem PIN**.
+  - 🟠 **`null !== null` passava a checagem de dono** (nota do token e nota
+    respondida ambas sem gestor → `false`, e `pin_hash` nulo liberava sem PIN).
+    Hoje inalcançável (0 casos), mas corrigido nos 6 pontos de publico.ts com
+    `!linha.gestor_id ||`.
+  - 🟠 **1 fornecedor com rota de estoque E destinatário** (LW REIS RECAPAGEM):
+    o `PUT` já zerava o destinatário ao ligar a rota, então era dado legado —
+    limpo em produção (`destinatario_id = NULL`, 1 linha).
+  - **✅ O que a auditoria confirmou íntegro** (com números): **0 referências
+    órfãs** em todas as pontas (gestor_id de 520 notas, destinatario_id de 191
+    fornecedores, regras, lotes) · 0 notas sem quem aprove (os 64 `gestor_id
+    NULL` são todos rota de estoque) · **27/27 UFs cobertas, zero duplicada,
+    zero órfã** · delegação com código correto (valida gestor≠suplente, datas
+    reais, suplente ativo, uma hop, fuso BR) · **transição atômica em TODOS os
+    9 caminhos** de decisão · token invalidado em todo ponto que decide ou
+    troca destino · nenhuma nota em duas filas ao mesmo tempo · PIN com
+    bloqueio compartilhado entre os dois canais e passe HMAC de 2h pros
+    documentos.
+  - **Menores aceitos (documentados, sem ação):** 168 tokens `ativo` em notas
+    já autorizadas (por design — o token dá acesso à FILA, não à nota; risco
+    de leitura, não de decisão) · 1 nota `enviada_gestor` sem token ativo
+    (PLA SERVICOS NF 8621 — recuperável pela página `/p/` do Rover) · 1 nota
+    recusada sem `respondida_em` (resíduo, afeta só o SLA daquela linha) ·
+    `/p/` não bloqueia gestor de manutenção (a regra "manutenção usa magic
+    link" só existe no copiar-link e no modo aviso).
+  - **Validado:** 17/17 suítes, tsc limpo; **e2e local** com o caso real
+    simulado (nota viva + nota descartada de R$ 826 mil na mesma fila): a fila
+    devolveu **só a viva**, e `POST /responder` na descartada deu **404**;
+    deploy só da API, health/DB 200, produção segue com as 34 notas escondidas
+    das filas (elas continuam na lixeira, recuperáveis — nada foi apagado).
+  - ⚠️ **Lição de encoding (custou uma restauração):** editar arquivo com
+    `Get-Content -Raw` + `WriteAllText` no PowerShell 5.1 **double-encoda os
+    acentos** (o Get-Content lê UTF-8 como ANSI). Corrompi o `publico.ts`
+    assim; restaurei byte-a-byte com
+    `node -e "...execSync('git show HEAD:arquivo',{encoding:'buffer'})..."` e
+    refiz tudo com a ferramenta de edição. **Nunca reescrever arquivo-fonte
+    por PowerShell** — usar Edit/Write.
 - [ ] **Depois:** repositório GitHub + CI/CD (ainda não criado — só git
   local).
 

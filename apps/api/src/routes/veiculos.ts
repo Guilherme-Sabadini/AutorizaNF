@@ -9,6 +9,8 @@ import { lerPaginacao, respostaPaginacao, paginacaoTudoNumaPagina } from '../lib
 import {
   fichaVeiculo,
   limparNomeProduto,
+  modeloEfetivo,
+  normalizarModelo,
   type NotaFichaVeiculo,
   type ItemVeiculo,
 } from '../lib/custo';
@@ -190,6 +192,94 @@ veiculosRouter.get('/', async (c) => {
       ? respostaPaginacao(pag.pagina, pag.porPagina, total)
       : paginacaoTudoNumaPagina(total),
   });
+});
+
+// ---------------------------------------------------------------------------
+// MODELO CANÔNICO (0058) — unificar grafias do mesmo modelo. O marca_modelo é
+// texto livre da planilha; a lente por modelo agrupava por normalização
+// automática, e "FH 460" vs "FH460 4X2" fatiava o mesmo caminhão. Aqui o
+// admin junta as grafias num nome só (gravado em veiculos.modelo_canonico,
+// SEMPRE normalizado — os filtros que normalizam por cima continuam batendo).
+// ---------------------------------------------------------------------------
+
+// GET /api/veiculos/modelos — os modelos EFETIVOS da frota, com contagem e as
+// grafias originais de cada grupo (matéria-prima da tela de unificação).
+veiculosRouter.get('/modelos', async (c) => {
+  const { results } = await c.env.DB.prepare(
+    'SELECT marca_modelo, modelo_canonico, tipo, ativo FROM veiculos'
+  ).all<{ marca_modelo: string | null; modelo_canonico: string | null; tipo: string | null; ativo: number }>();
+
+  const grupos = new Map<
+    string,
+    { veiculos: number; grafias: Map<string, number>; tipos: Set<string>; unificado: boolean }
+  >();
+  for (const v of results ?? []) {
+    const modelo = modeloEfetivo(v.modelo_canonico, v.marca_modelo);
+    if (!modelo) continue;
+    const g =
+      grupos.get(modelo) ??
+      grupos.set(modelo, { veiculos: 0, grafias: new Map(), tipos: new Set(), unificado: false }).get(modelo)!;
+    g.veiculos += 1;
+    const grafia = (v.marca_modelo ?? '').trim();
+    if (grafia) g.grafias.set(grafia, (g.grafias.get(grafia) ?? 0) + 1);
+    if (v.tipo) g.tipos.add(v.tipo);
+    if ((v.modelo_canonico ?? '').trim()) g.unificado = true;
+  }
+
+  const modelos = [...grupos.entries()]
+    .map(([modelo, g]) => ({
+      modelo,
+      veiculos: g.veiculos,
+      tipos: [...g.tipos].sort(),
+      unificado: g.unificado,
+      grafias: [...g.grafias.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .map(([grafia, n]) => ({ grafia, n })),
+    }))
+    .sort((a, b) => b.veiculos - a.veiculos || a.modelo.localeCompare(b.modelo));
+  return c.json({ ok: true, modelos });
+});
+
+// POST /api/veiculos/modelos/unificar — {de: string[] (modelos efetivos), para: string}.
+// Grava `para` (normalizado) como modelo_canonico de TODO veículo cujo modelo
+// efetivo hoje está em `de`. Reversível por natureza (é só unificar de novo /
+// renomear); auditado.
+veiculosRouter.post('/modelos/unificar', async (c) => {
+  const corpo = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  const de = Array.isArray(corpo.de)
+    ? corpo.de.filter((x): x is string => typeof x === 'string' && x.trim() !== '')
+    : [];
+  const para = normalizarModelo(typeof corpo.para === 'string' ? corpo.para : '');
+  if (de.length === 0) return c.json({ ok: false, erro: 'Escolha ao menos um modelo pra unificar.' }, 400);
+  if (!para || para.length > 80) {
+    return c.json({ ok: false, erro: 'Dê um nome válido pro modelo unificado (até 80 letras).' }, 400);
+  }
+
+  const alvos = new Set(de.map((m) => normalizarModelo(m)));
+  const { results } = await c.env.DB.prepare(
+    'SELECT id, marca_modelo, modelo_canonico FROM veiculos'
+  ).all<{ id: string; marca_modelo: string | null; modelo_canonico: string | null }>();
+
+  const agora = new Date().toISOString();
+  const stmts: D1PreparedStatement[] = [];
+  for (const v of results ?? []) {
+    if (!alvos.has(modeloEfetivo(v.modelo_canonico, v.marca_modelo))) continue;
+    stmts.push(
+      c.env.DB.prepare('UPDATE veiculos SET modelo_canonico = ?, atualizado_em = ? WHERE id = ?').bind(
+        para,
+        agora,
+        v.id
+      )
+    );
+  }
+  if (stmts.length === 0) {
+    return c.json({ ok: false, erro: 'Nenhum veículo casa com os modelos escolhidos.' }, 400);
+  }
+  for (let i = 0; i < stmts.length; i += 50) {
+    await c.env.DB.batch(stmts.slice(i, i + 50));
+  }
+  await auditar(c, 'modelos_unificados', { de, para, veiculos: stmts.length });
+  return c.json({ ok: true, para, veiculos: stmts.length });
 });
 
 // GET /api/veiculos/:id/ficha?dias=90|365|tudo — a "ficha" do veículo: gasto no

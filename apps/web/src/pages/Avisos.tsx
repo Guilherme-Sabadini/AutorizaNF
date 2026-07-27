@@ -47,6 +47,8 @@ const TIPO_INFO: Record<TipoAviso, { label: string; Icone: typeof FileText }> = 
   ingestao_atrasada: { label: 'Filial sem baixar', Icone: Alarm },
   resumo_descartes: { label: 'Resumo do filtro de posto', Icone: FileText },
   recorrente_sem_nota: { label: 'Recorrente sem nota no mês', Icone: Buildings },
+  itens_nao_gravados: { label: 'Itens fora do custo', Icone: FileText },
+  aplicacao_divergente: { label: 'Peça fora da aplicação', Icone: Timer },
 }
 
 // Comparação lado a lado, destacando em âmbar as linhas em que A ≠ B

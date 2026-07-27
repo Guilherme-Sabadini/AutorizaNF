@@ -9,7 +9,7 @@ import {
   avaliarPrecosAcordados,
   classificarPeca,
   limparNomeProduto,
-  normalizarModelo,
+  modeloEfetivo,
   precoUnitarioCentavos,
   raizCnpj,
   unidadeCanonica,
@@ -33,16 +33,29 @@ interface LinhaItem {
   unidade: string | null;
   quantidade_e4: number | null;
   valor_unitario_e6: number | null;
+  // Trio TRIBUTÁVEL (0055): a unidade mais granular do XML. Quando existe,
+  // vence o comercial na comparação — "R$ 240 a CX de 12" vira "R$ 20 a UN".
+  unidade_trib: string | null;
+  quantidade_trib_e4: number | null;
+  valor_unitario_trib_e6: number | null;
   valor_total: number | null;
   criada_em: string;
   data_emissao: string | null;
   emitente_nome: string | null;
   // Enriquecimento (Fatia 2): origem, veículo/modelo e categoria confirmada.
   uf_emitente: string | null;
+  /** Município do emitente (0060) — a base do "mesma cidade" das oportunidades. */
+  emitente_cmun: string | null;
+  emitente_municipio: string | null;
   placa: string | null;
+  /** JSON array de placas da nota (0021) — pra resolver o modelo quando a nota
+   * tem 2+ placas (o JOIN por n.placa só enxerga a primeira). */
+  placas: string | null;
   status: string | null;
   categoria_peca: string | null;
   marca_modelo: string | null;
+  /** Nome canônico do modelo (0058) — null = derivar de marca_modelo. */
+  modelo_canonico: string | null;
   ano_modelo: number | null;
   /** Quantas chaves automáticas apontam pro mesmo canônico: 2+ = alguém fundiu. */
   chaves_do_canonico: number | null;
@@ -60,18 +73,21 @@ interface LinhaItem {
 export const SQL_ITENS_HISTORICO = `
   SELECT i.nota_id, i.item_canonico_id, i.emitente_cnpj, i.ncm, i.codigo,
          i.descricao, i.descricao_base, i.unidade, i.quantidade_e4,
-         i.valor_unitario_e6, i.valor_total, i.criada_em,
+         i.valor_unitario_e6, i.unidade_trib, i.quantidade_trib_e4,
+         i.valor_unitario_trib_e6, i.valor_total, i.criada_em,
          n.data_emissao, n.emitente_nome,
-         n.uf_emitente, n.placa, n.status,
+         n.uf_emitente, n.emitente_cmun, n.emitente_municipio, n.placa, n.placas, n.status,
          c.categoria_peca,
-         v.marca_modelo, v.ano_modelo,
+         v.marca_modelo, v.modelo_canonico, v.ano_modelo,
          k.chaves AS chaves_do_canonico
     FROM nota_itens i
     JOIN notas n ON n.id = i.nota_id
     LEFT JOIN itens_canonicos c ON c.id = i.item_canonico_id
     LEFT JOIN veiculos v ON v.placa = n.placa
     LEFT JOIN (SELECT item_canonico_id, COUNT(*) AS chaves
-                 FROM item_canonico_chave GROUP BY item_canonico_id) k
+                 FROM item_canonico_chave
+                WHERE chave NOT LIKE 'g:%'  -- chave GTIN (0055) não é fusão manual
+                GROUP BY item_canonico_id) k
            ON k.item_canonico_id = i.item_canonico_id
    WHERE n.descartada = 0 AND n.status != 'recusada'`;
 
@@ -98,15 +114,106 @@ export function dataDaCompra(dataEmissao: string | null, criadaEm: string): stri
 }
 
 /**
+ * Preço unitário/quantidade EFETIVOS de uma linha de item: usa o trio
+ * TRIBUTÁVEL quando o XML trouxe (0055) — é a unidade mais granular, e a
+ * SEFAZ garante que os dois lados batem (qCom×vUnCom = qTrib×vUnTrib), então
+ * "R$ 240 a caixa de 12" e "R$ 22 a unidade" viram R$ 20 vs R$ 22,
+ * comparáveis. Linha antiga (colunas nulas) cai no comercial, como antes.
+ * É O ÚNICO lugar que decide essa preferência — histórico das lentes e
+ * avaliadores de entrada usam a mesma base.
+ */
+export function precoEQuantidadeEfetivos(l: {
+  quantidade_e4: number | null;
+  valor_unitario_e6: number | null;
+  valor_total: number | null;
+  unidade_trib?: string | null;
+  quantidade_trib_e4?: number | null;
+  valor_unitario_trib_e6?: number | null;
+}): { preco: number | null; quantidade: number; unidade: string | null } {
+  const temTrib =
+    l.unidade_trib != null && l.quantidade_trib_e4 != null && l.quantidade_trib_e4 > 0;
+  const qE4 = temTrib ? (l.quantidade_trib_e4 ?? null) : l.quantidade_e4;
+  const preco = temTrib
+    ? precoUnitarioCentavos(l.valor_total, l.quantidade_trib_e4 ?? null, l.valor_unitario_trib_e6 ?? null)
+    : precoUnitarioCentavos(l.valor_total, l.quantidade_e4, l.valor_unitario_e6);
+  return {
+    preco,
+    quantidade: qE4 != null && qE4 > 0 ? qE4 / 10000 : 0,
+    unidade: temTrib ? (l.unidade_trib ?? null) : null,
+  };
+}
+
+/** Frota resumida pra resolver modelo/ano: placa canônica → modelo NORMALIZADO. */
+export type FrotaModelo = Map<string, { modelo: string | null; ano: number | null }>;
+
+/** Monta o mapa da frota a partir das linhas cruas de `veiculos`. */
+export function frotaParaModelo(
+  rows: Array<{
+    placa: string;
+    marca_modelo: string | null;
+    modelo_canonico?: string | null;
+    ano_modelo: number | null;
+  }>,
+): FrotaModelo {
+  const mapa: FrotaModelo = new Map();
+  for (const r of rows) {
+    mapa.set((r.placa ?? '').trim().toUpperCase(), {
+      modelo: modeloEfetivo(r.modelo_canonico, r.marca_modelo) || null,
+      ano: r.ano_modelo ?? null,
+    });
+  }
+  return mapa;
+}
+
+/**
+ * Resolve modelo/ano de uma linha respeitando MULTI-PLACA (conserto da reforma
+ * Fase 1). Antes, nota com 2+ placas ganhava o modelo da PRIMEIRA placa (o JOIN
+ * usa n.placa) — atribuição chutada. Regra honesta:
+ *  - 1 placa: o que o JOIN trouxe (comportamento de sempre);
+ *  - 2+ placas, TODAS do mesmo modelo (ex.: duas carretas iguais): o modelo
+ *    vale — e o ano só vale se for o mesmo em todas;
+ *  - 2+ placas de modelos diferentes (cavalo + carreta): modelo/ano = null —
+ *    não dá pra saber qual veículo recebeu a peça, e chutar seria mentir.
+ * Sem o mapa da frota (chamador antigo), mantém o comportamento do JOIN.
+ */
+function modeloDaLinha(
+  l: Pick<LinhaItem, 'placas' | 'marca_modelo' | 'modelo_canonico' | 'ano_modelo'>,
+  frota?: FrotaModelo,
+): { modelo: string | null; ano: number | null } {
+  const doJoin = {
+    modelo: modeloEfetivo(l.modelo_canonico, l.marca_modelo) || null,
+    ano: l.ano_modelo ?? null,
+  };
+  if (!frota || !l.placas) return doJoin;
+  let lista: string[] = [];
+  try {
+    const arr = JSON.parse(l.placas);
+    if (Array.isArray(arr)) lista = arr.filter((x): x is string => typeof x === 'string');
+  } catch {
+    return doJoin; // JSON quebrado: segue o JOIN, como sempre
+  }
+  if (lista.length <= 1) return doJoin;
+  const infos = lista.map((p) => frota.get(p.trim().toUpperCase()));
+  if (infos.some((i) => !i || !i.modelo)) return { modelo: null, ano: null };
+  const modelos = new Set(infos.map((i) => i!.modelo));
+  if (modelos.size !== 1) return { modelo: null, ano: null };
+  const anos = new Set(infos.map((i) => i!.ano));
+  return { modelo: infos[0]!.modelo, ano: anos.size === 1 ? (infos[0]!.ano ?? null) : null };
+}
+
+/**
  * Deriva as linhas cruas em `ItemHistorico` (preço unitário efetivo, nome
  * limpo, unidade canônica). Descarta o que não dá pra precificar — nunca
- * comparar em cima de preço inventado.
+ * comparar em cima de preço inventado. Com o mapa da frota, resolve o modelo
+ * de nota multi-placa com honestidade (ver `modeloDaLinha`).
  */
-export function derivarItens(linhas: LinhaItem[]): ItemHistorico[] {
+export function derivarItens(linhas: LinhaItem[], frota?: FrotaModelo): ItemHistorico[] {
   const itens: ItemHistorico[] = [];
   for (const l of linhas) {
-    const preco = precoUnitarioCentavos(l.valor_total, l.quantidade_e4, l.valor_unitario_e6);
+    const efetivo = precoEQuantidadeEfetivos(l);
+    const preco = efetivo.preco;
     if (preco == null || !(preco > 0)) continue;
+    const mv = modeloDaLinha(l, frota);
     itens.push({
       cnpj: l.emitente_cnpj,
       fornecedor: l.emitente_nome,
@@ -115,15 +222,17 @@ export function derivarItens(linhas: LinhaItem[]): ItemHistorico[] {
       ncm: l.ncm,
       codigo: l.codigo,
       descricao: limparNomeProduto(l.descricao_base ?? l.descricao),
-      unidade: unidadeCanonica(l.unidade),
-      quantidade: l.quantidade_e4 != null && l.quantidade_e4 > 0 ? l.quantidade_e4 / 10000 : 0,
+      unidade: unidadeCanonica(efetivo.unidade ?? l.unidade),
+      quantidade: efetivo.quantidade,
       preco,
       data: dataDaCompra(l.data_emissao, l.criada_em),
       uf: l.uf_emitente,
+      cmun: l.emitente_cmun,
+      municipio: l.emitente_municipio,
       placa: l.placa,
       status: l.status,
-      modelo: normalizarModelo(l.marca_modelo) || null,
-      ano: l.ano_modelo,
+      modelo: mv.modelo,
+      ano: mv.ano,
       categoria_confirmada: l.categoria_peca,
       // Duas chaves automáticas no mesmo canônico só acontece por MERGE manual.
       identidade_confirmada: (l.chaves_do_canonico ?? 0) > 1,
@@ -132,10 +241,23 @@ export function derivarItens(linhas: LinhaItem[]): ItemHistorico[] {
   return itens;
 }
 
-/** Carrega TODO o histórico de itens já derivado (uma viagem ao banco). */
+/** SELECT da frota resumida (par do SQL_ITENS_HISTORICO — mesmo batch). */
+export const SQL_FROTA_MODELO = 'SELECT placa, marca_modelo, modelo_canonico, ano_modelo FROM veiculos';
+
+/** Carrega TODO o histórico de itens já derivado (um batch ao banco: itens + frota). */
 export async function carregarItensHistorico(db: D1Database): Promise<ItemHistorico[]> {
-  const { results } = await db.prepare(SQL_ITENS_HISTORICO).all<LinhaItem>();
-  return derivarItens(results ?? []);
+  const [itensRes, frotaRes] = await db.batch<Record<string, unknown>>([
+    db.prepare(SQL_ITENS_HISTORICO),
+    db.prepare(SQL_FROTA_MODELO),
+  ]);
+  const frota = frotaParaModelo(
+    (frotaRes.results ?? []) as unknown as Array<{
+      placa: string;
+      marca_modelo: string | null;
+      ano_modelo: number | null;
+    }>,
+  );
+  return derivarItens((itensRes.results ?? []) as unknown as LinhaItem[], frota);
 }
 
 /** Uma categoria de peça como está no banco (tabela editável, migration 0047). */
@@ -146,6 +268,8 @@ export interface CategoriaPeca {
   compativel_entre_anos: number;
   essencial: number;
   intervalo_dias: number | null;
+  /** Prazo de garantia em dias (0057). null = sem controle de garantia. */
+  garantia_dias?: number | null;
   observacao: string | null;
 }
 
@@ -176,7 +300,7 @@ export async function carregarComprasDePeca(db: D1Database): Promise<CompraDePec
           AND n.placa IS NOT NULL AND n.placa != ''`
     ),
     db.prepare(
-      'SELECT id, categoria, palavras_chave, compativel_entre_anos, essencial, intervalo_dias, observacao FROM categorias_peca'
+      'SELECT id, categoria, palavras_chave, compativel_entre_anos, essencial, intervalo_dias, garantia_dias, observacao FROM categorias_peca'
     ),
   ]);
 
@@ -218,15 +342,19 @@ export async function carregarComprasDePeca(db: D1Database): Promise<CompraDePec
     if (!categoria) continue;
 
     const cfg = porNome.get(categoria);
-    // Regra 2: só peça marcada como essencial e com intervalo esperado.
-    if (!cfg || cfg.essencial !== 1 || !cfg.intervalo_dias || cfg.intervalo_dias <= 0) continue;
+    // Regra 2: peça essencial com intervalo (troca precipitada) OU categoria
+    // com prazo de GARANTIA (0057) — cada motor filtra o que lhe interessa.
+    const temIntervalo = !!cfg && cfg.essencial === 1 && !!cfg.intervalo_dias && cfg.intervalo_dias > 0;
+    const temGarantia = !!cfg && (cfg.garantia_dias ?? 0) > 0;
+    if (!cfg || (!temIntervalo && !temGarantia)) continue;
 
     compras.push({
       placa,
       produto: l.item_canonico_id ? `c:${l.item_canonico_id}` : `n:${l.ncm ?? ''}|${nome}`,
       descricao: nome,
       categoria: cfg.categoria,
-      intervalo_dias: cfg.intervalo_dias,
+      intervalo_dias: temIntervalo ? cfg.intervalo_dias! : 0,
+      garantia_dias: temGarantia ? cfg.garantia_dias : null,
       categoria_confirmada: confirmada,
       nota_id: l.nota_id,
       numero: l.numero,
@@ -259,7 +387,8 @@ export async function avaliarCustoDaNota(
 
   const { results: itens } = await db
     .prepare(
-      `SELECT codigo, descricao, unidade, quantidade_e4, valor_unitario_e6, valor_total
+      `SELECT codigo, descricao, unidade, quantidade_e4, valor_unitario_e6,
+              unidade_trib, quantidade_trib_e4, valor_unitario_trib_e6, valor_total
          FROM nota_itens WHERE nota_id = ? ORDER BY indice`
     )
     .bind(notaId)
@@ -269,6 +398,9 @@ export async function avaliarCustoDaNota(
       unidade: string | null;
       quantidade_e4: number | null;
       valor_unitario_e6: number | null;
+      unidade_trib: string | null;
+      quantidade_trib_e4: number | null;
+      valor_unitario_trib_e6: number | null;
       valor_total: number | null;
     }>();
 
@@ -280,7 +412,8 @@ export async function avaliarCustoDaNota(
     const marcadores = codigos.map(() => '?').join(',');
     const { results: hist } = await db
       .prepare(
-        `SELECT i.codigo, i.criada_em, i.quantidade_e4, i.valor_unitario_e6, i.valor_total
+        `SELECT i.codigo, i.criada_em, i.quantidade_e4, i.valor_unitario_e6,
+                i.unidade_trib, i.quantidade_trib_e4, i.valor_unitario_trib_e6, i.valor_total
            FROM nota_itens i
            JOIN notas n ON n.id = i.nota_id
           WHERE i.emitente_cnpj = ? AND i.nota_id != ? AND i.criada_em < ?
@@ -293,17 +426,18 @@ export async function avaliarCustoDaNota(
         criada_em: string;
         quantidade_e4: number | null;
         valor_unitario_e6: number | null;
+        unidade_trib: string | null;
+        quantidade_trib_e4: number | null;
+        valor_unitario_trib_e6: number | null;
         valor_total: number | null;
       }>();
     for (const h of hist) {
-      const preco = precoUnitarioCentavos(h.valor_total, h.quantidade_e4, h.valor_unitario_e6);
-      if (preco == null) continue;
+      // Mesma base do histórico das lentes: tributável quando existir (0055) —
+      // se o fornecedor alternar embalagem (CX↔UN), o preço continua comparável.
+      const e = precoEQuantidadeEfetivos(h);
+      if (e.preco == null) continue;
       const lista = historicoPorCodigo.get(h.codigo) ?? [];
-      lista.push({
-        data: h.criada_em,
-        preco,
-        quantidade: h.quantidade_e4 != null && h.quantidade_e4 > 0 ? h.quantidade_e4 / 10000 : 0,
-      });
+      lista.push({ data: h.criada_em, preco: e.preco, quantidade: e.quantidade });
       historicoPorCodigo.set(h.codigo, lista);
     }
   }
@@ -311,13 +445,13 @@ export async function avaliarCustoDaNota(
   const achados: AchadoCusto[] = [];
   for (const item of itens) {
     if (!item.codigo) continue;
-    const precoAtual = precoUnitarioCentavos(item.valor_total, item.quantidade_e4, item.valor_unitario_e6);
-    if (precoAtual == null) continue;
+    const e = precoEQuantidadeEfetivos(item);
+    if (e.preco == null) continue;
     const achado = avaliarItemNaEntrada({
       descricao: item.descricao,
-      unidade: item.unidade,
-      preco_atual: precoAtual,
-      quantidade_atual: item.quantidade_e4 != null && item.quantidade_e4 > 0 ? item.quantidade_e4 / 10000 : 0,
+      unidade: e.unidade ?? item.unidade,
+      preco_atual: e.preco,
+      quantidade_atual: e.quantidade,
       historico: historicoPorCodigo.get(item.codigo) ?? [],
     });
     if (achado) achados.push(achado);
@@ -346,7 +480,8 @@ export async function avaliarAcordadosDaNota(
   const raiz = raizCnpj(nota.emitente_cnpj);
   const [itensRes, acordosRes] = await db.batch<Record<string, unknown>>([
     db.prepare(
-      `SELECT descricao, ncm, unidade, quantidade_e4, valor_unitario_e6, valor_total
+      `SELECT descricao, ncm, unidade, quantidade_e4, valor_unitario_e6,
+              unidade_trib, quantidade_trib_e4, valor_unitario_trib_e6, valor_total
          FROM nota_itens WHERE nota_id = ? ORDER BY indice`
     ).bind(notaId),
     db.prepare(
@@ -364,17 +499,20 @@ export async function avaliarAcordadosDaNota(
     unidade: string | null;
     quantidade_e4: number | null;
     valor_unitario_e6: number | null;
+    unidade_trib: string | null;
+    quantidade_trib_e4: number | null;
+    valor_unitario_trib_e6: number | null;
     valor_total: number | null;
   }>)
     .map((i) => {
-      const preco = precoUnitarioCentavos(i.valor_total, i.quantidade_e4, i.valor_unitario_e6);
-      if (preco == null) return null;
+      const e = precoEQuantidadeEfetivos(i);
+      if (e.preco == null) return null;
       return {
         descricao: i.descricao,
         ncm: i.ncm,
-        unidade: i.unidade,
-        preco_atual: preco,
-        quantidade_atual: i.quantidade_e4 != null && i.quantidade_e4 > 0 ? i.quantidade_e4 / 10000 : 0,
+        unidade: e.unidade ?? i.unidade,
+        preco_atual: e.preco,
+        quantidade_atual: e.quantidade,
       };
     })
     .filter((x): x is NonNullable<typeof x> => x != null);

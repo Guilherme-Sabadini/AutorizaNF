@@ -18,6 +18,7 @@ import { proximoVencimento } from '../lib/recorrencia';
 import { extrairPlacaDeTextos, escolherPlacaComFrota, normalizarPlaca, normalizarPlacas, calcularPlacaAusente } from '../lib/placa';
 import { carregarFrota, placaForaDaFrota } from '../lib/frota';
 import { atribuirCanonicosDeNotas } from '../lib/canonico';
+import { stmtInserirNotaItem } from '../lib/nota-itens.ts';
 import { gerarResumoNota } from '../lib/ia-resumo';
 import { gerarResumoOs } from '../lib/ia-os';
 import { montarDanfeNFe } from '../lib/danfe-dados';
@@ -39,8 +40,10 @@ import {
 } from '../lib/custo';
 import {
   SQL_ITENS_HISTORICO,
+  SQL_FROTA_MODELO,
   dataDaCompra,
   derivarItens,
+  frotaParaModelo,
   avaliarCustoDaNota,
 } from '../lib/custo-consulta';
 import { calcularSla, type EntradaDecidida, type EntradaPendente } from '../lib/sla';
@@ -655,7 +658,10 @@ export async function memorizarFornecedor(
   db: D1Database,
   cnpj: string | null,
   nome: string | null,
-  destinatarioId: string | null
+  destinatarioId: string | null,
+  // Mapa de fornecedores (Fase 1): localização derivada da nota — a MAIS
+  // RECENTE vence (fornecedor que muda de endereço atualiza sozinho).
+  localizacao?: { cmun: string | null; municipio: string | null }
 ): Promise<void> {
   const limpo = normalizarCnpj(cnpj);
   if (!limpo) return;
@@ -668,14 +674,25 @@ export async function memorizarFornecedor(
   // fornecedor (aba Padrões) ou a coluna Destinatário na lista.
   await db
     .prepare(
-      `INSERT INTO fornecedores (id, cnpj, nome, destinatario_id, criado_em, atualizado_em)
-       VALUES (?, ?, ?, ?, ?, ?)
+      `INSERT INTO fornecedores (id, cnpj, nome, destinatario_id, cmun, municipio, criado_em, atualizado_em)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(cnpj) DO UPDATE SET
          nome = COALESCE(fornecedores.nome, excluded.nome),
          destinatario_id = COALESCE(fornecedores.destinatario_id, excluded.destinatario_id),
+         cmun = COALESCE(excluded.cmun, fornecedores.cmun),
+         municipio = COALESCE(excluded.municipio, fornecedores.municipio),
          atualizado_em = excluded.atualizado_em`
     )
-    .bind(crypto.randomUUID(), limpo, nome, destinatarioId, agora, agora)
+    .bind(
+      crypto.randomUUID(),
+      limpo,
+      nome,
+      destinatarioId,
+      localizacao?.cmun ?? null,
+      localizacao?.municipio ?? null,
+      agora,
+      agora
+    )
     .run();
 }
 
@@ -1590,6 +1607,11 @@ notasRouter.post('/', async (c) => {
   let emitenteNome: string;
   let emitenteCnpj: string | null = null;
   let ufEmitente: string | null = null;
+  // Mapa de fornecedores (Fase 1): localização do emitente vinda do XML
+  // (cMun validado pela SEFAZ). NFS-e fica null por ora.
+  let emitenteCmun: string | null = null;
+  let emitenteMunicipio: string | null = null;
+  let emitenteCep: string | null = null;
   let valor: number;
   // Valor BRUTO (só NFS-e com retenção): fica != null quando é MAIOR que o
   // líquido (`valor`). NULL = sem retenção / NF-e/CT-e. O gestor nunca vê isto.
@@ -1679,6 +1701,10 @@ notasRouter.post('/', async (c) => {
     emitenteNome = emitenteNomeResolvido;
     emitenteCnpj = dados.emitente_cnpj;
     ufEmitente = dados.uf_emitente;
+    // PDF/IA (DadosDocumentoAmplo) não traz endereço — só o XML estruturado.
+    emitenteCmun = 'emitente_cmun' in dados ? (dados.emitente_cmun ?? null) : null;
+    emitenteMunicipio = 'emitente_municipio' in dados ? (dados.emitente_municipio ?? null) : null;
+    emitenteCep = 'emitente_cep' in dados ? (dados.emitente_cep ?? null) : null;
     valor = dados.valor;
     naturezaOperacao = dados.natureza_operacao;
     dataEmissao = dados.data_emissao;
@@ -1890,11 +1916,12 @@ notasRouter.post('/', async (c) => {
     await c.env.DB.prepare(
       `INSERT INTO notas (
          id, tipo, chave_acesso, numero, serie, emitente_nome, emitente_cnpj, uf_emitente,
+         emitente_cmun, emitente_municipio, emitente_cep,
          valor, valor_bruto, natureza_operacao, data_emissao, arquivo_r2_key, boleto_r2_key,
          boleto_vencimento, boleto_valor, gestor_id, recorrente, recorrencia, categoria,
          snapshot_hash, snapshot_r2_key, snapshot_criado_em, placa, placas, placa_origem, placa_ausente,
          estoque, rota_estoque, itens_json, resumo_ia, status, criada_em, atualizada_em
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'recebida', ?, ?)`
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'recebida', ?, ?)`
     )
       .bind(
         id,
@@ -1905,6 +1932,9 @@ notasRouter.post('/', async (c) => {
         emitenteNome,
         emitenteCnpj,
         ufEmitente,
+        emitenteCmun,
+        emitenteMunicipio,
+        emitenteCep,
         valor,
         valorBrutoNota,
         naturezaOperacao,
@@ -1977,27 +2007,7 @@ notasRouter.post('/', async (c) => {
   if (tipo === 'nfe' && itens.length > 0) {
     try {
       const inserirItens = itens.map((it, idx) =>
-        c.env.DB.prepare(
-          `INSERT INTO nota_itens
-             (id, nota_id, emitente_cnpj, indice, codigo, ncm, descricao,
-              descricao_base, unidade, quantidade_e4, valor_unitario_e6,
-              valor_total, criada_em)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        ).bind(
-          crypto.randomUUID(),
-          id,
-          emitenteCnpj,
-          idx,
-          it.codigo ?? null,
-          it.ncm ?? null,
-          it.descricao,
-          it.descricao_base ?? null,
-          it.unidade ?? null,
-          it.quantidade_e4 ?? null,
-          it.valor_unitario_e6 ?? null,
-          it.valor ?? null,
-          agora
-        )
+        stmtInserirNotaItem(c.env.DB, { notaId: id, emitenteCnpj, criadaEm: agora }, it, idx)
       );
       await c.env.DB.batch(inserirItens);
       // Etapa 7: atribui o item CANÔNICO (a mesma peça entre fornecedores) aos
@@ -2005,6 +2015,18 @@ notasRouter.post('/', async (c) => {
       await atribuirCanonicosDeNotas(c.env.DB, [id]);
     } catch (erro) {
       console.error('nota_itens: falha ao gravar itens (nota já criada):', erro);
+      // Monitor de gravação (0056): sem isto a nota ficava SEM itens em
+      // silêncio e o custo por item furava até alguém desconfiar. criarAviso
+      // nunca lança (try/catch interno) — a nota já existe, nada trava.
+      await criarAviso(c.env.DB, {
+        tipo: 'itens_nao_gravados',
+        severidade: 'atencao',
+        titulo: 'Itens da nota não entraram no histórico de custo',
+        descricao:
+          'A nota foi cadastrada normalmente, mas os itens não foram gravados no controle de custo. Rode "Reconstruir histórico" (área Custo → Itens) pra completar.',
+        chave: `itens_nao_gravados:${id}`,
+        payload: { nota_id: id },
+      });
     }
 
     // Custo 2.0 (Fatia 2): defesa na entrada — aviso no sino quando um item veio
@@ -2096,7 +2118,10 @@ notasRouter.post('/', async (c) => {
   // "Aprende pelo CNPJ": memoriza o destinatário escolhido pra este fornecedor,
   // pra sugerir sozinho nas próximas notas dele. Não bloqueia o cadastro se falhar.
   try {
-    await memorizarFornecedor(c.env.DB, emitenteCnpj, emitenteNome, gestorId);
+    await memorizarFornecedor(c.env.DB, emitenteCnpj, emitenteNome, gestorId, {
+      cmun: emitenteCmun,
+      municipio: emitenteMunicipio,
+    });
   } catch (erro) {
     console.error('Falha ao memorizar fornecedor (ignorada):', erro);
   }
@@ -3517,26 +3542,11 @@ notasRouter.post('/reprocessar-itens', async (c) => {
       await c.env.DB.batch([
         c.env.DB.prepare('DELETE FROM nota_itens WHERE nota_id = ?').bind(nota.id),
         ...r.dados.itens.map((it, idx) =>
-          c.env.DB.prepare(
-            `INSERT INTO nota_itens
-               (id, nota_id, emitente_cnpj, indice, codigo, ncm, descricao,
-                descricao_base, unidade, quantidade_e4, valor_unitario_e6,
-                valor_total, criada_em)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-          ).bind(
-            crypto.randomUUID(),
-            nota.id,
-            nota.emitente_cnpj,
-            idx,
-            it.codigo ?? null,
-            it.ncm ?? null,
-            it.descricao,
-            it.descricao_base ?? null,
-            it.unidade ?? null,
-            it.quantidade_e4 ?? null,
-            it.valor_unitario_e6 ?? null,
-            it.valor ?? null,
-            nota.criada_em
+          stmtInserirNotaItem(
+            c.env.DB,
+            { notaId: nota.id, emitenteCnpj: nota.emitente_cnpj, criadaEm: nota.criada_em },
+            it,
+            idx
           )
         ),
       ]);
@@ -3578,7 +3588,7 @@ notasRouter.post('/reprocessar-itens', async (c) => {
 // (mesmo NCM em 2+ fornecedores, com as travas anti-mentira), (3) O QUE MUDOU
 // DE PREÇO (subiu — pico×degrau) e (4) PLACAR. Registrada ANTES de /:id.
 notasRouter.get('/custo-painel', async (c) => {
-  const [estadoRes, itensRes] = await c.env.DB.batch<Record<string, number>>([
+  const [estadoRes, itensRes, frotaRes] = await c.env.DB.batch<Record<string, number>>([
     c.env.DB.prepare(
       // Todos os contadores ignoram nota DESCARTADA — o painel tem que bater
       // com o que as lentes mostram (e reprocessar nota descartada é à toa).
@@ -3599,12 +3609,14 @@ notasRouter.get('/custo-painel', async (c) => {
               )) AS pendentes_backfill`
     ),
     c.env.DB.prepare(SQL_ITENS_HISTORICO),
+    c.env.DB.prepare(SQL_FROTA_MODELO),
   ]);
 
   const estado = (estadoRes.results?.[0] ?? {}) as Record<string, number>;
   // Deriva cada linha uma vez (preço unitário, nome limpo, unidade canônica) —
   // o mesmo derivador que o módulo de relatórios usa (lib/custo-consulta.ts).
-  const itens = derivarItens((itensRes.results ?? []) as never);
+  const frota = frotaParaModelo((frotaRes.results ?? []) as never);
+  const itens = derivarItens((itensRes.results ?? []) as never, frota);
 
   const economias = compararProdutosEntreFornecedores(itens);
   const mudancas = mudancasDePreco(itens);
@@ -4258,6 +4270,8 @@ type NotaParaLink = {
   gestor_tipo: string | null;
   status: string;
   rota_estoque: number;
+  /** 1 = está na lixeira. Nota descartada não pode entrar em fila de decisão. */
+  descartada: number;
   placa: string | null;
   emitente_cnpj: string | null;
 };
@@ -4270,7 +4284,7 @@ type ResultadoLink =
 async function lerNotaParaLink(db: D1Database, id: string): Promise<NotaParaLink | null> {
   return db
     .prepare(
-      `SELECT n.id, n.gestor_id, n.status, n.rota_estoque, n.placa, n.emitente_cnpj,
+      `SELECT n.id, n.gestor_id, n.status, n.rota_estoque, n.descartada, n.placa, n.emitente_cnpj,
               g.tipo AS gestor_tipo
        FROM notas n
        LEFT JOIN gestores g ON g.id = n.gestor_id
@@ -4309,6 +4323,16 @@ async function colocarNotaNoLink(
 ): Promise<ResultadoLink> {
   if (nota.status !== 'recebida' && nota.status !== 'enviada_gestor') {
     return { ok: false, nota_id: nota.id, erro: 'Esta nota já foi decidida — não dá pra adicionar ao link.' };
+  }
+  // Descartada NÃO entra na página do aprovador (26/07/2026): antes ela era
+  // aceita aqui sem ser recuperada, e o aprovador podia autorizar nota
+  // arquivada. Mesmo espírito do enviar-whatsapp ("recupere-a antes").
+  if (nota.descartada === 1) {
+    return {
+      ok: false,
+      nota_id: nota.id,
+      erro: 'Esta nota está na lixeira — recupere-a antes de mandar pro aprovador.',
+    };
   }
 
   const trocou = alvo.id !== nota.gestor_id || nota.rota_estoque === 1;
