@@ -36,10 +36,9 @@ const FLANNERY = 0.5716
 const FOLGA = 0.18
 /** A mancha é borrão: pintar em meia resolução é 4× mais barato e igual. */
 const ESCALA_CALOR = 0.5
-/** Zoom em que a mancha começa/termina de sumir. */
-const Z_CALOR_A = 6.2
-const Z_CALOR_B = 8.6
-/** Zoom em que as bolhas começam/terminam de aparecer. */
+/** Zoom em que as bolhas começam/terminam de aparecer.
+ *  (A mancha de calor NÃO tem par disso: pedido do Guilherme em 28/07 — ela
+ *  fica visível em TODO zoom, e as bolhas entram POR CIMA dela.) */
 const Z_BOLHA_A = 5
 const Z_BOLHA_B = 6.9
 
@@ -256,7 +255,6 @@ class Pintor {
       t.style.pointerEvents = 'none'
       this.caixa.appendChild(t)
     }
-    this.telaCalor.style.transition = 'opacity 240ms cubic-bezier(.22,1,.36,1)'
     mapa.getPanes().overlayPane.appendChild(this.caixa)
     // willReadFrequently: a mancha é lida pixel a pixel pra virar cor; sem isso
     // o navegador guarda a tela na placa de vídeo e cada leitura vira um
@@ -277,7 +275,6 @@ class Pintor {
     // Repintar a cada quadro do arrasto era o que faria o mapa travar.
     mapa.on('moveend zoomend resize', this.reposicionar, this)
     mapa.on('zoomanim', this.aoAnimarZoom, this)
-    mapa.on('zoom', this.aoZoom, this)
     mapa.on('mousemove', this.aoMover, this)
     mapa.on('mouseout', this.aoSair, this)
     mapa.on('click', this.aoClicar, this)
@@ -293,7 +290,6 @@ class Pintor {
     if (this.raf) cancelAnimationFrame(this.raf)
     this.mapa.off('moveend zoomend resize', this.reposicionar, this)
     this.mapa.off('zoomanim', this.aoAnimarZoom, this)
-    this.mapa.off('zoom', this.aoZoom, this)
     this.mapa.off('mousemove', this.aoMover, this)
     this.mapa.off('mouseout', this.aoSair, this)
     this.mapa.off('click', this.aoClicar, this)
@@ -387,15 +383,6 @@ class Pintor {
       .add(centroAtual)
       .subtract((this.mapa as MapaInterno)._getNewPixelOrigin(ev.center, ev.zoom))
     L.DomUtil.setTransform(this.caixa, desloc, escala)
-    this.aplicarOpacidade(ev.zoom)
-  }
-
-  private aoZoom() {
-    this.aplicarOpacidade(this.mapa.getZoom())
-  }
-
-  private aplicarOpacidade(z: number) {
-    this.telaCalor.style.opacity = String(1 - suave((z - Z_CALOR_A) / (Z_CALOR_B - Z_CALOR_A)))
   }
 
   private forcaBolhas(z = this.zoom) {
@@ -522,16 +509,17 @@ class Pintor {
     const w = this.telaCalor.width
     const h = this.telaCalor.height
     ctx.clearRect(0, 0, w, h)
-    this.aplicarOpacidade(this.zoom)
-    // Zoom alto: a mancha já está invisível — não gasta pixel à toa.
-    if (this.zoom > Z_CALOR_B || this.cidades.length === 0 || this.maior <= 0) return
+    if (this.cidades.length === 0 || this.maior <= 0) return
 
     // O raio acompanha o zoom (a mancha é geográfica, não um borrão de tela
     // fixo) e acompanha a tela (mapa largo pede mancha maior pra não virar
     // pontilhado).
     const escalaTela = Math.max(0.85, Math.min(1.5, this.largura / 900))
+    // Teto de 92px: sem ele, aproximado a mancha vira NEVOEIRO cobrindo a tela
+    // inteira (a cauda fria do degradê se espalha). Com teto ela fica um
+    // brilho em volta da cidade — que é o que se quer de perto.
     const raio =
-      Math.max(28, Math.min(130, 38 * escalaTela * Math.pow(1.45, this.zoom - 4))) * ESCALA_CALOR
+      Math.max(28, Math.min(92, 38 * escalaTela * Math.pow(1.45, this.zoom - 4))) * ESCALA_CALOR
     this.prepararPincel(raio)
     for (const c of this.cidades) {
       const p = this.ponto(c).multiplyBy(ESCALA_CALOR)

@@ -3166,11 +3166,19 @@ aceita localhost:3000, localhost:5173 e *.autorizanf.pages.dev).
     largura de celular (418px) e as medições de tempo acima. **Banca APAGADA**
     depois. `tsc` limpo e `deploy.ps1 -Web -Validar` OK (bundle sem localhost;
     o mapa é chunk lazy de 54 KB gz — só baixa quem abre a lente).
-  - ⚠️ **PENDENTE: publicar o site.** O `wrangler pages deploy` foi bloqueado
-    pela trava de permissão da sessão. Rodar na raiz:
-    `cd apps\web` e
-    `npx wrangler pages deploy dist --project-name=autorizanf --branch=main --commit-dirty=true`
-    (o `dist` já está buildado e conferido). A API não mudou.
+  - **A mancha NÃO some mais ao aproximar** *(ajuste do Guilherme logo depois
+    da 1ª publicação)*: a versão inicial dissolvia a mancha entre o zoom 6,2 e
+    o 8,6 (só bolha de perto). Agora ela vale em TODO zoom, com as bolhas por
+    cima. Junto veio um **teto de 92px no raio** do borrão: sem ele, aproximado
+    a cauda fria do degradê se espalha e a mancha vira NEVOEIRO cobrindo a tela
+    (vi acontecer); com teto ela fica um brilho em volta de cada cidade. Sumiu
+    o `aplicarOpacidade`/listener de `zoom` e o atalho que pulava a pintura em
+    zoom alto.
+  - **NO AR (28/07/2026):** deploy do site em duas rodadas (a 2ª com o ajuste
+    da mancha), sempre com `--branch=main` porque estamos na branch
+    `reforma-custo-mapa`. Conferido comparando o `index-*.js` do `dist` com o
+    que o `autorizanf.pages.dev` serve — bateu (`index-BCQV64W2.js`). A API
+    não mudou.
 - [ ] **Depois:** repositório GitHub + CI/CD (ainda não criado — só git
   local).
 
