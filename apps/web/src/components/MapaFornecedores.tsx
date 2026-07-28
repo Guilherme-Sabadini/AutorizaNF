@@ -36,14 +36,13 @@ const FLANNERY = 0.5716
 const FOLGA = 0.18
 /** A mancha é borrão: pintar em meia resolução é 4× mais barato e igual. */
 const ESCALA_CALOR = 0.5
-/** NADA SOME COM O ZOOM (pedido do Guilherme, 28/07): mancha de calor e
- *  bolhas ficam visíveis em TODO zoom, de longe e de perto. O que muda com a
- *  distância é só o PESO da bolha — de país inteiro na tela ela fica mais
- *  discreta pra não virar um amontoado de círculos em cima da mancha; de perto
- *  ganha o tamanho cheio. Some, nunca. */
-const PESO_BOLHA_LONGE = 0.72
-const Z_PESO_A = 4
-const Z_PESO_B = 7
+/** A REGRA (Guilherme, 28/07, depois de duas tentativas minhas erradas):
+ *  • a MANCHA DE CALOR nunca some — vale em todo zoom, de longe e de perto;
+ *  • as BOLHAS aparecem só quando o zoom chega PERTO DA CIDADE.
+ *  Tentei antes deixar as bolhas sempre visíveis: com o país na tela vira um
+ *  amontoado de pontos em cima da mancha. Voltou a ser por zoom. */
+const Z_BOLHA_A = 8
+const Z_BOLHA_B = 10
 
 const semMovimento = () =>
   typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -171,8 +170,16 @@ function camadaBase(escuro: boolean): L.TileLayer {
   return L.tileLayer(tilesCarto(escuro), {
     subdomains: 'abcd',
     maxZoom: 19,
-    keepBuffer: 3,
-    updateWhenZooming: false,
+    // Segura mais quadradinhos vizinhos: arrastar não abre buraco branco.
+    keepBuffer: 4,
+    // ⚠️ NÃO ligar `updateWhenZooming: false` aqui. Parece economia (não
+    // carregar durante a animação), mas quebra o mapa: no Leaflet, o nível dos
+    // quadradinhos só é atualizado se `updateWhenZooming` for verdadeiro
+    // (GridLayer._setView, "tileZoomChanged"). Desligado, o zoom deixa o nível
+    // ANTIGO congelado e o mapa passa a carregar quadradinhos do nível errado
+    // pro enquadramento novo — eles cobrem só um pedaço e o resto fica BRANCO,
+    // voltando ao normal só quando algum salto maior força o recálculo. Foi
+    // exatamente o "mapa fica branco e volta depois" que o Guilherme viu.
     updateWhenIdle: false,
     attribution: '© OpenStreetMap · © CARTO',
   })
@@ -385,7 +392,13 @@ class Pintor {
   private aoAnimarZoom(ev: L.ZoomAnimEvent) {
     const escala = this.mapa.getZoomScale(ev.zoom, this.zoom)
     const meia = this.mapa.getSize().multiplyBy(0.5 + FOLGA)
-    const centroAtual = this.mapa.project(this.centro, this.zoom)
+    // ⚠️ O centro tem que ser projetado no zoom NOVO (ev.zoom), não no atual.
+    // Com o zoom antigo aqui, a conta do deslocamento sai errada por um fator:
+    // a pintura ESCORREGA para o lado durante toda a animação e só se acerta
+    // no fim, com um tranco. Era ESSE o "buga quando dou/tiro zoom" — e não o
+    // que eu tinha suposto antes. (É a mesma linha do renderizador de canvas
+    // do Leaflet, que eu tinha copiado errado.)
+    const centroAtual = this.mapa.project(this.centro, ev.zoom)
     const desloc = meia
       .multiplyBy(-escala)
       .add(centroAtual)
@@ -393,10 +406,9 @@ class Pintor {
     L.DomUtil.setTransform(this.caixa, desloc, escala)
   }
 
-  /** Peso da bolha pela distância: 0,62 do tamanho com o país na tela, cheio
-   *  a partir do zoom 7. Nunca chega a zero — bolha não some. */
-  private pesoBolhas(z = this.zoom) {
-    return PESO_BOLHA_LONGE + (1 - PESO_BOLHA_LONGE) * suave((z - Z_PESO_A) / (Z_PESO_B - Z_PESO_A))
+  /** Quanto a bolha já "nasceu": 0 longe, 1 perto da cidade (zoom 10). */
+  private forcaBolhas(z = this.zoom) {
+    return suave((z - Z_BOLHA_A) / (Z_BOLHA_B - Z_BOLHA_A))
   }
 
   private ponto(c: Cidade): L.Point {
@@ -570,7 +582,7 @@ class Pintor {
     ctx.clearRect(0, 0, w / this.dpr, h / this.dpr)
 
     const cor = coresTema(this.escuro)
-    const peso = this.pesoBolhas()
+    const forca = this.forcaBolhas()
     let animando = false
 
     // 1ª passada: bolhas (da maior pra menor, pra pequena nunca sumir embaixo).
@@ -592,12 +604,15 @@ class Pintor {
       }
 
       const p = this.ponto(c)
-      // Toda cidade é desenhada, SEMPRE. O zoom mexe no tamanho (peso), nunca
-      // na existência; hover e selecionada ganham o tamanho cheio na hora.
-      const rBase = this.raioBolha(c) * Math.max(peso, est.hover, this.sel === c.id ? 1 : 0)
-      const r = rBase * (0.6 + 0.4 * mola(est.entrada)) * (1 + 0.1 * est.hover)
+      // A bolha aparece com o zoom (perto da cidade). Passar o mouse ou estar
+      // selecionada traz ela na hora, em qualquer distância — senão não dava
+      // pra apontar uma cidade de longe.
+      const visivel = Math.max(forca, est.hover, this.sel === c.id ? 1 : 0)
+      if (visivel <= 0.01) continue
+      const r =
+        this.raioBolha(c) * (0.6 + 0.4 * mola(est.entrada)) * (1 + 0.1 * est.hover) * (0.55 + 0.45 * visivel)
       if (p.x + r + 90 < 0 || p.y + r + 40 < 0 || p.x - r > this.largura + 90 || p.y - r > this.altura + 40) continue
-      visiveis.push({ c, p, r, a: mola(est.entrada) })
+      visiveis.push({ c, p, r, a: visivel * mola(est.entrada) })
     }
 
     for (const { c, p, r, a } of visiveis) {
@@ -767,7 +782,8 @@ export default function MapaFornecedores({ dados }: { dados: MapaCusto }) {
     (c: Cidade, zoomAlvo?: number) => {
       const mapa = refMapa.current
       if (!mapa) return
-      const z = Math.max(zoomAlvo ?? mapa.getZoom(), 8.5)
+      // 11 = "perto da cidade": é o zoom em que as bolhas já estão inteiras.
+      const z = Math.max(zoomAlvo ?? mapa.getZoom(), 11)
       if (semMovimento()) mapa.setView([c.lat, c.lng], z)
       else mapa.flyTo([c.lat, c.lng], z, { duration: 0.85, easeLinearity: 0.22 })
     },
@@ -813,7 +829,11 @@ export default function MapaFornecedores({ dados }: { dados: MapaCusto }) {
         zoomSnap: 0,
         zoomDelta: 0.6,
         wheelPxPerZoomLevel: 70,
-        wheelDebounceTime: 12,
+        // 12ms era "responsivo" na teoria e PICOTADO na prática: cada
+        // dentinho da rodinha virava uma animação de zoom própria, e a
+        // seguinte cortava a anterior no meio (o Leaflet dá _stop()). Com 40
+        // (o padrão da biblioteca) os dentinhos se somam num movimento só.
+        wheelDebounceTime: 40,
         inertia: true,
         inertiaDeceleration: 2600,
         easeLinearity: 0.22,
@@ -919,7 +939,7 @@ export default function MapaFornecedores({ dados }: { dados: MapaCusto }) {
   const semDado = dados.pontos.length === 0
   // A legenda troca quando as BOLHAS passam a mandar na tela (não quando a
   // mancha some por completo — aí o texto já estaria mentindo há tempo).
-  const mostrandoCalor = zoom < 6.4
+  const mostrandoCalor = zoom < 9
 
   return (
     <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_360px]">

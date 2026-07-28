@@ -3216,6 +3216,40 @@ aceita localhost:3000, localhost:5173 e *.autorizanf.pages.dev).
     PROVADO por medida: `tsc`/build limpos, a transição de 0,25s igual à dos
     tiles, e que na visão do Brasil as duas telas têm tinta (mancha 37.769
     pixels, bolhas 3.546 — as 67 cidades desenhadas).
+  - **RODADA 4 — o "mapa fica branco no zoom" era MEU, e a bolha voltou a ser
+    só de perto** *(28/07, depois do Guilherme dizer "tá errado")*. Duas
+    correções minhas e uma reversão:
+    1. 🔴 **A CAUSA DO BRANCO: `updateWhenZooming: false`** na camada de
+       tiles — "economia" que eu tinha ligado. Lendo o fonte do Leaflet
+       instalado (`GridLayer._setView`, linha 11662):
+       `var tileZoomChanged = this.options.updateWhenZooming && (tileZoom !== this._tileZoom)`
+       e o bloco que grava `this._tileZoom` só roda com `!noUpdate ||
+       tileZoomChanged`. Durante a animação de zoom o Leaflet chama `_setView`
+       com `noUpdate=true`; com a opção desligada, `tileZoomChanged` é sempre
+       falso e **o nível dos tiles fica congelado no antigo**. Aí o `_update`
+       seguinte carrega tiles do nível ERRADO pro enquadramento novo — cobrem
+       só um pedaço e o resto fica BRANCO. Só se recupera quando o salto passa
+       de 1 nível (a guarda da linha 11778, `Math.abs(zoom - this._tileZoom) >
+       1`, chama `_setView`) — daí o "fica branco e volta depois". Opção
+       REMOVIDA (volta ao padrão `true`); `keepBuffer` 3 → 4.
+    2. 🔴 **A pintura escorregava no zoom:** eu tinha copiado a conta do
+       `_updateTransform` do renderizador de canvas do Leaflet com UM erro —
+       `map.project(this._center, zoom)` usa o zoom NOVO, e eu passava o
+       ATUAL. O deslocamento saía errado por um fator: a mancha/bolhas
+       deslizavam durante a animação e davam um tranco no fim. Corrigido.
+    3. **Bolha voltou a ser só de perto** (o Guilherme foi explícito: "as
+       bolhas devem aparecer só quando o zoom estiver próximo da cidade").
+       Some entre o zoom 8 e o 10 — hover e selecionada continuam trazendo a
+       bolha na hora, em qualquer distância, senão não dá pra apontar cidade de
+       longe. Clique na lista voa pro zoom 11 (onde a bolha já está inteira). A
+       MANCHA continua em todo zoom, como ele pediu.
+    4. **`wheelDebounceTime` 12 → 40** (o padrão): 12ms era "responsivo" na
+       teoria e picotado na prática — cada dentinho da rodinha virava uma
+       animação própria e a seguinte cortava a anterior (`map._stop()`).
+    - Publicado (`index-Rp3uxyyu.js` conferido no ar). ⚠️ **Nada desta rodada
+      foi visto por mim** — a extensão do Chrome estava desligada nas
+      configurações do Guilherme. O conserto do branco vem de LEITURA DO FONTE
+      da biblioteca, não de tentativa e erro; falta a confirmação dele na tela.
 - [ ] **Depois:** repositório GitHub + CI/CD (ainda não criado — só git
   local).
 
