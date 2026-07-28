@@ -36,11 +36,14 @@ const FLANNERY = 0.5716
 const FOLGA = 0.18
 /** A mancha é borrão: pintar em meia resolução é 4× mais barato e igual. */
 const ESCALA_CALOR = 0.5
-/** Zoom em que as bolhas começam/terminam de aparecer.
- *  (A mancha de calor NÃO tem par disso: pedido do Guilherme em 28/07 — ela
- *  fica visível em TODO zoom, e as bolhas entram POR CIMA dela.) */
-const Z_BOLHA_A = 5
-const Z_BOLHA_B = 6.9
+/** NADA SOME COM O ZOOM (pedido do Guilherme, 28/07): mancha de calor e
+ *  bolhas ficam visíveis em TODO zoom, de longe e de perto. O que muda com a
+ *  distância é só o PESO da bolha — de país inteiro na tela ela fica mais
+ *  discreta pra não virar um amontoado de círculos em cima da mancha; de perto
+ *  ganha o tamanho cheio. Some, nunca. */
+const PESO_BOLHA_LONGE = 0.72
+const Z_PESO_A = 4
+const Z_PESO_B = 7
 
 const semMovimento = () =>
   typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -243,7 +246,12 @@ class Pintor {
 
     // As duas telas moram no "overlayPane": arrastar o mapa move o painel
     // inteiro de uma vez (a placa de vídeo faz), sem redesenhar nada.
-    this.caixa = L.DomUtil.create('div', 'mapa-pintura') as HTMLDivElement
+    // 'leaflet-zoom-animated' é o que faz a nossa pintura ser ANIMADA junto com
+    // os quadradinhos do mapa (é a mesma classe que o renderizador de canvas do
+    // Leaflet usa). Sem ela, a transformação que aplicamos no zoom vale na hora
+    // e as bolhas SALTAM pro lugar final enquanto a base ainda está a caminho —
+    // desencontro que o olho lê como "travado".
+    this.caixa = L.DomUtil.create('div', 'mapa-pintura leaflet-zoom-animated') as HTMLDivElement
     this.caixa.style.position = 'absolute'
     this.caixa.style.pointerEvents = 'none'
     this.telaCalor = document.createElement('canvas')
@@ -385,17 +393,22 @@ class Pintor {
     L.DomUtil.setTransform(this.caixa, desloc, escala)
   }
 
-  private forcaBolhas(z = this.zoom) {
-    return suave((z - Z_BOLHA_A) / (Z_BOLHA_B - Z_BOLHA_A))
+  /** Peso da bolha pela distância: 0,62 do tamanho com o país na tela, cheio
+   *  a partir do zoom 7. Nunca chega a zero — bolha não some. */
+  private pesoBolhas(z = this.zoom) {
+    return PESO_BOLHA_LONGE + (1 - PESO_BOLHA_LONGE) * suave((z - Z_PESO_A) / (Z_PESO_B - Z_PESO_A))
   }
 
   private ponto(c: Cidade): L.Point {
     return this.mapa.latLngToLayerPoint([c.lat, c.lng]).subtract(this.cantoLayer)
   }
 
+  /** Área ∝ R$ (com a correção de Flannery). O piso de 7px existe pra que a
+   *  cidade de gasto miúdo continue um ponto CLICÁVEL e visível de longe —
+   *  nada de bolha que some por ser pequena. */
   private raioBolha(c: Cidade): number {
     const prop = this.maior > 0 ? c.total / this.maior : 0
-    return 6 + 26 * Math.pow(prop, FLANNERY)
+    return 7 + 25 * Math.pow(prop, FLANNERY)
   }
 
   /* ─────────── interação ─────────── */
@@ -557,7 +570,7 @@ class Pintor {
     ctx.clearRect(0, 0, w / this.dpr, h / this.dpr)
 
     const cor = coresTema(this.escuro)
-    const forca = this.forcaBolhas()
+    const peso = this.pesoBolhas()
     let animando = false
 
     // 1ª passada: bolhas (da maior pra menor, pra pequena nunca sumir embaixo).
@@ -579,14 +592,12 @@ class Pintor {
       }
 
       const p = this.ponto(c)
-      const rBase = this.raioBolha(c)
-      const selecionada = this.sel === c.id
-      const visivel = Math.max(forca, est.hover, selecionada ? 1 : 0)
-      if (visivel <= 0.01) continue
+      // Toda cidade é desenhada, SEMPRE. O zoom mexe no tamanho (peso), nunca
+      // na existência; hover e selecionada ganham o tamanho cheio na hora.
+      const rBase = this.raioBolha(c) * Math.max(peso, est.hover, this.sel === c.id ? 1 : 0)
       const r = rBase * (0.6 + 0.4 * mola(est.entrada)) * (1 + 0.1 * est.hover)
       if (p.x + r + 90 < 0 || p.y + r + 40 < 0 || p.x - r > this.largura + 90 || p.y - r > this.altura + 40) continue
-      const alfa = visivel * mola(est.entrada)
-      visiveis.push({ c, p, r, a: alfa })
+      visiveis.push({ c, p, r, a: mola(est.entrada) })
     }
 
     for (const { c, p, r, a } of visiveis) {
@@ -594,15 +605,22 @@ class Pintor {
       const est = this.anim.get(c.id)!
       ctx.globalAlpha = a
 
+      // O acabamento acompanha o TAMANHO: halo de 2,6px numa bolinha de 4px
+      // vira um monte de anéis (foi o que sujou o amontoado do oeste de SC no
+      // 1º teste com 67 cidades). Bolha pequena = ponto limpo; bolha grande =
+      // o acabamento cheio.
+      const fino = Math.max(0.6, Math.min(1, r / 14))
+      const halo = Math.max(1, Math.min(2.6, r * 0.16))
+
       // 1) sombra de contato: é o que descola a bolha do mapa e mata o
       //    aspecto de adesivo chapado (a "bola feia" da versão anterior)
       ctx.save()
       ctx.shadowColor = cor.sombra
-      ctx.shadowBlur = 10 + 8 * est.hover
-      ctx.shadowOffsetY = 2 + est.hover
+      ctx.shadowBlur = (10 + 8 * est.hover) * fino
+      ctx.shadowOffsetY = (2 + est.hover) * fino
       ctx.fillStyle = cor.halo
       ctx.beginPath()
-      ctx.arc(p.x, p.y, r + 1.6, 0, Math.PI * 2)
+      ctx.arc(p.x, p.y, r + halo * 0.6, 0, Math.PI * 2)
       ctx.fill()
       ctx.restore()
 
@@ -634,7 +652,7 @@ class Pintor {
 
       // 4) anel nítido por cima
       ctx.strokeStyle = cor.bolha
-      ctx.lineWidth = selecionada ? 2.4 : 1.5 + 0.7 * est.hover
+      ctx.lineWidth = selecionada ? 2.4 : (1.5 + 0.7 * est.hover) * fino
       ctx.beginPath()
       ctx.arc(p.x, p.y, r, 0, Math.PI * 2)
       ctx.stroke()
@@ -657,8 +675,9 @@ class Pintor {
     }
 
     // 2ª passada: nomes, com colocação gulosa (maior primeiro) e sem colisão.
-    const forcaNome = Math.max(forca, this.sel ? 1 : 0)
-    if (forcaNome > 0.25) {
+    // O nome é o ÚNICO que se rende à falta de espaço: com o país inteiro na
+    // tela não cabem 60 rótulos sem virar borrão. A bolha continua lá.
+    {
       const ocupado: { x1: number; y1: number; x2: number; y2: number }[] = []
       const mostrarValor = this.zoom >= 7.6
       for (const { c, p, r, a } of visiveis) {
@@ -673,7 +692,7 @@ class Pintor {
         if (bate && !selecionada) continue
         if (cx.x2 < 0 || cx.x1 > this.largura || cx.y2 < 0 || cx.y1 > this.altura) continue
         ocupado.push(cx)
-        ctx.globalAlpha = a * forcaNome
+        ctx.globalAlpha = a
         ctx.lineJoin = 'round'
         ctx.lineWidth = 3.4
         ctx.strokeStyle = cor.papel

@@ -3174,11 +3174,48 @@ aceita localhost:3000, localhost:5173 e *.autorizanf.pages.dev).
     (vi acontecer); com teto ela fica um brilho em volta de cada cidade. Sumiu
     o `aplicarOpacidade`/listener de `zoom` e o atalho que pulava a pintura em
     zoom alto.
-  - **NO AR (28/07/2026):** deploy do site em duas rodadas (a 2ª com o ajuste
-    da mancha), sempre com `--branch=main` porque estamos na branch
-    `reforma-custo-mapa`. Conferido comparando o `index-*.js` do `dist` com o
-    que o `autorizanf.pages.dev` serve — bateu (`index-BCQV64W2.js`). A API
-    não mudou.
+  - **NADA SOME COM O ZOOM** *(3ª rodada de ajuste, mesmo dia)*: as bolhas
+    também deixaram de aparecer/sumir por faixa de zoom (antes nasciam entre 5
+    e 6,9). Agora **toda cidade é desenhada em todo zoom**; o que muda com a
+    distância é só o PESO (0,72 do tamanho com o país na tela → cheio a partir
+    do zoom 7), e hover/selecionada ganham o tamanho cheio na hora. Piso do
+    raio subiu pra 7px (cidade de gasto miúdo continua ponto visível e
+    clicável). O ÚNICO que ainda se rende à falta de espaço é o **rótulo** —
+    com 67 cidades e o país na tela não cabem 67 nomes sem virar borrão; a
+    bolha continua lá.
+  - **Acabamento proporcional ao tamanho:** halo de 2,6px numa bolinha de 4px
+    virava um amontoado de anéis (visto no teste com 67 cidades, o enxame do
+    oeste de SC). Sombra, halo e espessura do anel agora escalam com o raio —
+    bolha pequena vira ponto limpo, bolha grande mantém o acabamento cheio.
+  - **Sincronismo do zoom (fluidez):** a nossa camada não tinha a classe
+    `leaflet-zoom-animated`, então a transformação que aplicamos no `zoomanim`
+    valia NA HORA e as bolhas saltavam pro lugar final enquanto os quadradinhos
+    ainda estavam a caminho — desencontro que o olho lê como travado. Com a
+    classe, a pintura anima com a MESMA transição dos tiles (medido no
+    navegador: 0,25s dos dois lados). O `reposicionar` roda em moveend/zoomend,
+    que o Leaflet dispara DEPOIS de tirar a classe de animação — então não
+    escorrega.
+  - **"Cidade nova de nota nova sempre aparece" — conferido em produção**
+    (consulta só de leitura): a rota do mapa não tem teto (traz todo fornecedor
+    com `cmun` e nota no período) e o robô de NF-e grava a cidade no cadastro
+    (`memorizarFornecedor` com `cmun`/`municipio`, upsert com COALESCE que
+    nunca apaga). Números: **27/07 = 14 de 14 notas XML com cidade; 28/07 = 6
+    de 6**. Fora do mapa ficam (a) as **NFS-e**, que não trazem município no
+    documento — 89 fornecedores / 183 notas hoje, e é o número que a tela
+    DECLARA em "sem localização" —, (b) 6 notas de DANFE em PDF e (c) **3
+    fornecedores** cujas únicas notas XML entraram em 26/07, horas ANTES do
+    deploy que passou a capturar o `enderEmit` (têm snapshot: um reprocesso
+    resolveria).
+  - **NO AR (28/07/2026):** deploy do site em três rodadas (mapa novo → mancha
+    que não some → bolhas que não somem + acabamento), sempre com
+    `--branch=main` porque estamos na branch `reforma-custo-mapa`. Conferido
+    comparando o `index-*.js` do `dist` com o que o `autorizanf.pages.dev`
+    serve — bateu (`index-CUJDQfEF.js`). A API não mudou em nenhuma delas.
+  - ⚠️ **Não conferido no olho:** o acabamento proporcional e o peso 0,72 (a
+    extensão do Chrome foi desligada antes da última olhada). O que ficou
+    PROVADO por medida: `tsc`/build limpos, a transição de 0,25s igual à dos
+    tiles, e que na visão do Brasil as duas telas têm tinta (mancha 37.769
+    pixels, bolhas 3.546 — as 67 cidades desenhadas).
 - [ ] **Depois:** repositório GitHub + CI/CD (ainda não criado — só git
   local).
 
