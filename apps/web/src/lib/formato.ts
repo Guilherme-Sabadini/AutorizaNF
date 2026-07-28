@@ -95,6 +95,43 @@ export function statusVisual(
   return { label: STATUS_LABEL[status], cor: STATUS_COR[status] }
 }
 
+/** Nome do canal por onde a decisão veio (0042) — em português de gente. */
+const CANAL_LABEL: Record<string, string> = {
+  gestor: 'link do WhatsApp',
+  pagina_aprovador: 'página do aprovador',
+  admin: 'direto no sistema',
+  estoque: 'fila do Estoque',
+  auto: 'regra automática',
+}
+
+/**
+ * Item 9.1 — QUEM decidiu, sem ambiguidade: "Aprovada por Sassa (link do
+ * WhatsApp)", "Recusada pelo Estoque — Thales", "Autorizada automaticamente
+ * pela regra X". Devolve null quando a nota não tem decisão registrada (ou é
+ * anterior à migration 0061, que só sabe o canal).
+ */
+export function decisorTexto(
+  status: StatusNota,
+  decisaoOrigem?: string | null,
+  decididoPor?: string | null,
+): string | null {
+  if (status !== 'autorizada' && status !== 'recusada' && status !== 'enviada_financeiro') return null
+  if (!decisaoOrigem && !decididoPor) return null
+  const verbo = status === 'recusada' ? 'Recusada' : 'Autorizada'
+  const canal = decisaoOrigem ? CANAL_LABEL[decisaoOrigem] ?? decisaoOrigem : null
+
+  if (decisaoOrigem === 'auto') {
+    return decididoPor
+      ? `${verbo} automaticamente pela regra “${decididoPor}”`
+      : `${verbo} automaticamente por uma regra`
+  }
+  if (decisaoOrigem === 'estoque') {
+    return decididoPor ? `${verbo} pelo Estoque — ${decididoPor}` : `${verbo} pelo Estoque`
+  }
+  if (!decididoPor) return canal ? `${verbo} — ${canal}` : null
+  return canal ? `${verbo} por ${decididoPor} (${canal})` : `${verbo} por ${decididoPor}`
+}
+
 export const TIPO_LABEL: Record<TipoNota, string> = {
   nfe: 'NF-e',
   cte: 'CT-e',

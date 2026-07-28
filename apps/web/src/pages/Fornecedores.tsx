@@ -299,8 +299,8 @@ function ModalFundir({
         <div className="mt-4 overflow-hidden rounded-2xl border border-[var(--separador)]">
           <div className="grid grid-cols-[minmax(0,130px)_1fr_1fr] bg-[var(--fundo-sutil)] text-xs font-semibold uppercase tracking-wide text-[var(--texto-2)]">
             <div className="px-3 py-2">Campo</div>
-            <div className="px-3 py-2">{vencedorId === a.id ? '✓ Fica' : 'Sai'}</div>
-            <div className="px-3 py-2">{vencedorId === b.id ? '✓ Fica' : 'Sai'}</div>
+            <div className="px-3 py-2">{vencedorId === a.id ? 'Fica' : 'Sai'}</div>
+            <div className="px-3 py-2">{vencedorId === b.id ? 'Fica' : 'Sai'}</div>
           </div>
           {linhas.map((l, i) => {
             const difere = (l.va ?? '') !== (l.vb ?? '') && l.va !== null && l.vb !== null
@@ -398,7 +398,7 @@ function ChipScore({
       title="Ver o que compõe este score"
     >
       {score.score} · {FAIXA_LABEL[score.faixa]}
-      <span className="ml-1 font-normal opacity-70">{expandido ? '▲' : '▼'}</span>
+      <span className="ml-1 font-normal opacity-70">{expandido ? '' : ''}</span>
     </button>
   )
 }
@@ -946,7 +946,7 @@ export default function Fornecedores() {
             classeGatilho="w-full sm:w-64"
             opcoes={[
               { valor: '', label: 'Sem destinatário' },
-              { valor: ROTA_ESTOQUE, label: '📦 Estoque (fila compartilhada)' },
+              { valor: ROTA_ESTOQUE, label: 'Estoque (fila compartilhada)' },
               ...gestores.map((g) => ({ valor: g.id, label: rotuloDestinatario(g) })),
             ]}
           />
@@ -963,7 +963,7 @@ export default function Fornecedores() {
                 : 'Ligar: o gestor digita os códigos de estoque ao aprovar as notas deste fornecedor'
             }
           >
-            <Package className="inline align-[-0.15em]" /> {f.estoque === 1 ? 'Estoque ✓' : 'Estoque'}
+            <Package className="inline align-[-0.15em]" /> {f.estoque === 1 ? 'Estoque ' : 'Estoque'}
           </button>
           <button
             type="button"
@@ -982,7 +982,7 @@ export default function Fornecedores() {
             }
           >
             <CreditCard className="inline align-[-0.15em]" />{' '}
-            {(f.pix_tipo && f.pix_chave) || f.banco_conta ? 'Pagamento ✓' : 'Pagamento'}
+            {(f.pix_tipo && f.pix_chave) || f.banco_conta ? 'Pagamento ' : 'Pagamento'}
           </button>
           <button
             type="button"

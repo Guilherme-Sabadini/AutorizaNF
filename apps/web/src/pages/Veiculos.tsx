@@ -3,6 +3,8 @@
 // ativar/desativar. Clicar numa placa abre a ficha (/veiculos/:id). Importada
 // da planilha "Controle de Licenciamento".
 import {
+  LinkSimple,
+  Plus,
   X,
 } from '@phosphor-icons/react'
 import { useMemo, useState } from 'react'
@@ -65,13 +67,13 @@ function UnificarModelos() {
     <div className="card p-5">
       <button type="button" onClick={() => setAberto((v) => !v)} className="flex w-full items-center justify-between text-left">
         <div>
-          <p className="text-sm font-semibold text-[var(--texto)]">🔗 Unificar modelos</p>
+          <p className="text-sm font-semibold text-[var(--texto)]"><LinkSimple size={14} className="inline align-[-0.15em]" /> Unificar modelos</p>
           <p className="mt-0.5 text-xs text-[var(--texto-2)]">
             A planilha escreve o mesmo modelo de vários jeitos ("FH 460" vs "FH460 4X2") e isso
             fatia a comparação por modelo. Marque as grafias que são o MESMO veículo e dê um nome só.
           </p>
         </div>
-        <span className="ml-3 shrink-0 text-[var(--texto-2)]">{aberto ? '⌃' : '⌄'}</span>
+        <span className="ml-3 shrink-0 text-[var(--texto-2)]">{aberto ? '' : ''}</span>
       </button>
 
       {aberto && (
@@ -197,7 +199,7 @@ export default function Veiculos() {
           </p>
         </div>
         <button type="button" onClick={() => setModal({ aberto: true, editando: null })} className="btn-primary">
-          ＋ Novo veículo
+          <Plus size={13} className="inline align-[-0.15em]" /> Novo veículo
         </button>
       </div>
 

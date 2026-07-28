@@ -5,6 +5,7 @@
 // compactos que expandem pra autorizar/recusar. Página pública, mobile-first,
 // FORA do Layout admin.
 import {
+  CaretUp,
   CheckCircle,
   FileText,
   Key,
@@ -18,6 +19,7 @@ import {
   anexarAprovador,
   ApiError,
   filaAprovador,
+  naoEMinha,
   responderAprovador,
   statusAprovador,
   urlArquivoAprovador,
@@ -25,6 +27,7 @@ import {
 } from '../lib/api'
 import { cnpj as fmtCnpj, dataBr, dinheiro, TIPO_LABEL } from '../lib/formato'
 import SecaoAnexoPublico from '../components/SecaoAnexoPublico'
+import NaoEMinha from '../components/NaoEMinha'
 
 type Fase =
   | 'carregando' // validando o link
@@ -45,6 +48,8 @@ export default function PaginaAprovador() {
 
   const [fila, setFila] = useState<ItemAprovador[]>([])
   const [acesso, setAcesso] = useState<string | null>(null)
+  // Item 5: aprovadores que ele pode indicar no "não é minha"
+  const [aprovadores, setAprovadores] = useState<{ id: string; nome: string }[]>([])
   const [atualizando, setAtualizando] = useState(false)
 
   // Passo 1 — valida o link
@@ -63,6 +68,7 @@ export default function PaginaAprovador() {
           const r = await filaAprovador(token)
           setFila(r.pendentes)
           setAcesso(r.acesso_arquivos)
+      setAprovadores(r.aprovadores ?? [])
           if (r.gestor_nome) setGestorNome(r.gestor_nome)
           setFase('fila')
         } catch {
@@ -91,6 +97,7 @@ export default function PaginaAprovador() {
       const r = await filaAprovador(token, pin || undefined)
       setFila(r.pendentes)
       setAcesso(r.acesso_arquivos)
+      setAprovadores(r.aprovadores ?? [])
       if (r.gestor_nome) setGestorNome(r.gestor_nome)
       setFase('fila')
     } catch (e) {
@@ -114,6 +121,7 @@ export default function PaginaAprovador() {
       const r = await filaAprovador(token, pin || undefined)
       setFila(r.pendentes)
       setAcesso(r.acesso_arquivos)
+      setAprovadores(r.aprovadores ?? [])
     } catch {
       toast.error('Não foi possível atualizar a fila.')
     } finally {
@@ -254,6 +262,7 @@ export default function PaginaAprovador() {
                     pin={pin}
                     acesso={acesso}
                     onDecidida={removerDaFila}
+                    aprovadores={aprovadores}
                     onNovoAcesso={setAcesso}
                   />
                 ))}
@@ -273,6 +282,7 @@ function CartaoNota({
   token,
   pin,
   acesso,
+  aprovadores,
   onDecidida,
   onNovoAcesso,
 }: {
@@ -280,6 +290,8 @@ function CartaoNota({
   token: string
   pin: string
   acesso: string | null
+  /** Item 5: pra quem ele pode redirecionar ("não é minha") */
+  aprovadores: { id: string; nome: string }[]
   onDecidida: (notaId: string) => void
   /** D3: o responder devolve um passe de arquivos RENOVADO */
   onNovoAcesso: (acesso: string) => void
@@ -349,7 +361,7 @@ function CartaoNota({
           : {}),
       })
       if (respostaDecisao.acesso_arquivos) onNovoAcesso(respostaDecisao.acesso_arquivos)
-      toast.success(decisao === 'autorizar' ? 'Nota autorizada. ✅' : 'Nota recusada.')
+      toast.success(decisao === 'autorizar' ? 'Nota autorizada.' : 'Nota recusada.')
       onDecidida(nota.nota_id)
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
@@ -384,7 +396,9 @@ function CartaoNota({
           {nota.emitente_nome ?? 'Nota'}
           {nota.numero ? ` · Nº ${nota.numero}` : ''}
         </span>
-        <span className="shrink-0 text-xs text-blue-600">Recolher ⌃</span>
+        <span className="inline-flex shrink-0 items-center gap-1 text-xs text-blue-600">
+            Recolher <CaretUp size={11} />
+          </span>
       </button>
       <div className="p-4 sm:p-5">
         {nota.resumo_ia && (
@@ -464,6 +478,34 @@ function CartaoNota({
               Autorizar
             </button>
           </div>
+        )}
+
+        {/* Item 5 — devolver a nota mal roteada sem recusar por engano */}
+        {modo === 'ver' && (
+          <NaoEMinha
+            aprovadores={aprovadores}
+            enviando={ocupado}
+            onDevolver={async (destino, obs) => {
+              setOcupado(true)
+              try {
+                const r = await naoEMinha('aprovador', token, {
+                  nota_id: nota.nota_id,
+                  destino,
+                  observacao: obs || undefined,
+                  pin: pin || undefined,
+                })
+                toast.success(
+                  r.sem_conhecimento
+                    ? 'Devolvida pro escritório — obrigado!'
+                    : `Encaminhada pro ${r.destino_nome} — obrigado!`,
+                )
+                onDecidida(nota.nota_id)
+              } catch (e) {
+                toast.error(e instanceof ApiError ? e.message : 'Não consegui devolver a nota.')
+                setOcupado(false)
+              }
+            }}
+          />
         )}
 
         {modo === 'autorizar' && (

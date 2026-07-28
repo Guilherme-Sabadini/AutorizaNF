@@ -7,7 +7,13 @@
 // autorização — a página deles será diferente, a definir).
 import {
   ArrowBendUpRight,
+  ArrowRight,
+  BellRinging,
   Package,
+  PaperPlaneTilt,
+  RadioButton,
+  Truck,
+  Warning,
 } from '@phosphor-icons/react'
 import { useState } from 'react'
 import type { Gestor, ModoEnvioLote, NotaResumo } from '../lib/api'
@@ -53,7 +59,8 @@ export default function ModalConfirmarEnvio({
 
         {foraDaPagina > 0 && (
           <div className="mt-3 rounded-2xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
-            ⚠️ Sua seleção inclui <strong>{foraDaPagina} nota{foraDaPagina > 1 ? 's' : ''} de
+            <Warning size={14} weight="fill" className="mr-1 inline align-[-0.15em]" />
+            Sua seleção inclui <strong>{foraDaPagina} nota{foraDaPagina > 1 ? 's' : ''} de
             outras páginas</strong> — ela{foraDaPagina > 1 ? 's' : ''} também ser
             {foraDaPagina > 1 ? 'ão' : 'á'} enviada{foraDaPagina > 1 ? 's' : ''}, mas não
             aparece{foraDaPagina > 1 ? 'm' : ''} na lista abaixo. Se não era a intenção,
@@ -84,7 +91,10 @@ export default function ModalConfirmarEnvio({
                 : 'border-[var(--separador)] bg-[var(--fundo-elevado)] text-[var(--texto-medio)]'
             }`}
           >
-            <span className="font-semibold">{modo === 'link' ? '● ' : '○ '}📤 Link de autorização</span>
+            <span className="inline-flex items-center gap-1.5 font-semibold">
+                <RadioButton size={15} weight={modo === 'link' ? 'fill' : 'regular'} />
+                <PaperPlaneTilt size={14} /> Link de autorização
+              </span>
             <span className="mt-0.5 block text-xs opacity-80">
               Como hoje: o aprovador abre o link e responde as notas (válido por 7 dias).
             </span>
@@ -98,7 +108,10 @@ export default function ModalConfirmarEnvio({
                 : 'border-[var(--separador)] bg-[var(--fundo-elevado)] text-[var(--texto-medio)]'
             }`}
           >
-            <span className="font-semibold">{modo === 'aviso' ? '● ' : '○ '}🔔 Só avisar (página do aprovador)</span>
+            <span className="inline-flex items-center gap-1.5 font-semibold">
+                <RadioButton size={15} weight={modo === 'aviso' ? 'fill' : 'regular'} />
+                <BellRinging size={14} /> Só avisar (página do aprovador)
+              </span>
             <span className="mt-0.5 block text-xs opacity-80">
               Manda o link fixo da página dele avisando que há notas novas — lá ele vê todas
               as pendentes. Gestores de manutenção continuam recebendo o link de autorização.
@@ -121,10 +134,14 @@ export default function ModalConfirmarEnvio({
                 </div>
                 <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--texto-2)]">
                   <span>NF {n.numero ?? 'sem número'}</span>
-                  {n.placa && <span className="font-mono">🚚 {n.placa}</span>}
+                  {n.placa && (
+                    <span className="inline-flex items-center gap-1 font-mono">
+                      <Truck size={12} /> {n.placa}
+                    </span>
+                  )}
                   {(n.estoque || pedirEstoque) && <span><Package className="inline align-[-0.15em]" /> estoque</span>}
                   <span>
-                    →{' '}
+                    <ArrowRight size={12} className="inline align-[-0.15em]" />{' '}
                     {destinoOverride ? (
                       <>
                         <strong className="text-[var(--texto-medio)]">{destinoOverride.nome}</strong>
@@ -160,7 +177,17 @@ export default function ModalConfirmarEnvio({
             disabled={enviando}
             className="btn-primary flex-1"
           >
-            {enviando ? 'Enviando…' : modo === 'aviso' ? '🔔 Confirmar aviso' : '📤 Confirmar envio'}
+            {enviando ? (
+              'Enviando…'
+            ) : modo === 'aviso' ? (
+              <>
+                <BellRinging size={15} className="mr-1 inline align-[-0.15em]" /> Confirmar aviso
+              </>
+            ) : (
+              <>
+                <PaperPlaneTilt size={15} className="mr-1 inline align-[-0.15em]" /> Confirmar envio
+              </>
+            )}
           </button>
         </div>
       </div>

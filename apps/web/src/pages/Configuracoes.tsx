@@ -5,12 +5,17 @@
 import {
   ArrowsClockwise,
   CircleHalf,
+  Check,
   LinkSimple,
   Moon,
+  SealCheck,
+  Warning,
+  WarningOctagon,
   Sun,
   X,
 } from '@phosphor-icons/react'
 import { Fragment, useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
 import {
   alternarAtivoGestor,
@@ -33,7 +38,11 @@ import {
   type Gestor,
   type TipoAviso,
 } from '../lib/api'
-import { useConfiguracoes, useSalvarConfiguracoes } from '../hooks/queries'
+import {
+  useConfiguracoes,
+  useLinterRoteamento,
+  useSalvarConfiguracoes,
+} from '../hooks/queries'
 import { useTitulo } from '../lib/titulo'
 import { usePreferencias, type LarguraLayout, type Tema } from '../stores/preferencias'
 import { useSessao } from '../stores/sessao'
@@ -75,6 +84,8 @@ const AVISOS_INFO: { tipo: TipoAviso; label: string; ajuda: string }[] = [
   { tipo: 'recorrente_sem_nota', label: 'Recorrente sem nota no mês', ajuda: 'Fornecedor que fatura todo mês e este mês está acabando sem nota dele' },
   { tipo: 'itens_nao_gravados', label: 'Itens fora do custo', ajuda: 'Uma nota foi cadastrada mas os itens não entraram no histórico de custo (dá pra completar com "Reconstruir histórico")' },
   { tipo: 'aplicacao_divergente', label: 'Peça fora da aplicação', ajuda: 'Item que sempre foi comprado pro mesmo modelo de caminhão apareceu pra outro — placa errada na nota, peça errada ou veículo novo' },
+  { tipo: 'nota_devolvida', label: 'Aprovador devolveu a nota', ajuda: 'Alguém disse "não é minha" — indicando o responsável certo ou devolvendo pra sua triagem' },
+  { tipo: 'envio_agendado', label: 'Notas enviadas sozinhas', ajuda: 'Resumo do que a janela de arrependimento mandou pro aprovador automaticamente' },
 ]
 
 interface Rascunho {
@@ -140,6 +151,8 @@ function SecaoRecolhivel({
 function AjustesGerais() {
   const { data: config, isLoading } = useConfiguracoes()
   const salvar = useSalvarConfiguracoes()
+  // Item 13 — linter do roteamento (só leitura, cache de 5 min)
+  const linter = useLinterRoteamento()
 
   const [prefixo, setPrefixo] = useState('GP')
   const [vencDias, setVencDias] = useState('7')
@@ -163,13 +176,18 @@ function AjustesGerais() {
     recorrente_sem_nota: true,
     itens_nao_gravados: true,
     aplicacao_divergente: true,
+    nota_devolvida: true,
+    envio_agendado: true,
   })
+  // Item 1 — janela de arrependimento (minutos; '0' = desligada)
+  const [janelaMin, setJanelaMin] = useState('0')
 
   useEffect(() => {
     if (config) {
       setPrefixo(config.guia_prefixo)
       setVencDias(String(config.guia_vencimento_dias))
       setAvisos(config.avisos_ativos)
+      setJanelaMin(String(config.janela_envio_min ?? 0))
     }
   }, [config])
 
@@ -187,6 +205,25 @@ function AjustesGerais() {
     salvar.mutate(
       { guia_prefixo: p, guia_vencimento_dias: dias },
       { onSuccess: () => toast.success('Ajustes das guias salvos.') },
+    )
+  }
+
+  function salvarJanela() {
+    const min = Number(janelaMin)
+    if (!Number.isInteger(min) || min < 0 || min > 1440) {
+      toast.error('Informe minutos de 0 (desligado) a 1440.')
+      return
+    }
+    salvar.mutate(
+      { janela_envio_min: min },
+      {
+        onSuccess: () =>
+          toast.success(
+            min > 0
+              ? `Janela ligada: as notas novas saem sozinhas em ${min} min.`
+              : 'Janela desligada — nada sai sem o seu clique.',
+          ),
+      },
     )
   }
 
@@ -245,6 +282,114 @@ function AjustesGerais() {
           </button>
         </div>
       </div>
+      </SecaoRecolhivel>
+
+      {/* Item 13 — LINTER DO ROTEAMENTO: configuração incoerente vira erro
+          visível (a auditoria de 26/07 achou isso à mão; agora é contínuo). */}
+      <SecaoRecolhivel id="linter" titulo="Saúde do roteamento">
+        <div className="card p-6">
+          {linter.isLoading ? (
+            <p className="text-sm text-[var(--texto-2)]">Conferindo…</p>
+          ) : !linter.data || linter.data.total === 0 ? (
+            <p className="text-sm text-emerald-800">
+              <SealCheck size={15} weight="fill" className="mr-1 inline align-[-0.15em]" />
+              Nenhuma incoerência: regras, UFs, fornecedores e delegações apontam pra
+              aprovadores que existem e estão ativos.
+            </p>
+          ) : (
+            <>
+              <p className="text-sm text-[var(--texto-2)]">
+                {linter.data.total} ponto{linter.data.total > 1 ? 's' : ''} de atenção
+                {linter.data.altas > 0 && (
+                  <span className="font-semibold text-red-700">
+                    {' '}
+                    · {linter.data.altas} que já está{linter.data.altas > 1 ? 'ão' : ''} quebrando
+                    o roteamento
+                  </span>
+                )}
+                . Nada é consertado sozinho — cada caso pede a sua decisão.
+              </p>
+              <div className="mt-3 space-y-2">
+                {linter.data.problemas.map((p, i) => (
+                  <div
+                    key={i}
+                    className={`rounded-2xl border p-3 ${
+                      p.severidade === 'alta'
+                        ? 'border-red-200 bg-red-50'
+                        : 'border-amber-200 bg-amber-50/60'
+                    }`}
+                  >
+                    <p
+                      className={`text-sm font-semibold ${
+                        p.severidade === 'alta' ? 'text-red-800' : 'text-amber-900'
+                      }`}
+                    >
+                      {p.severidade === 'alta' ? (
+                        <WarningOctagon size={14} weight="fill" className="mr-1 inline align-[-0.15em]" />
+                      ) : (
+                        <Warning size={14} weight="fill" className="mr-1 inline align-[-0.15em]" />
+                      )}
+                      {p.titulo}
+                    </p>
+                    <p className="mt-0.5 text-xs text-[var(--texto-medio)]">{p.detalhe}</p>
+                    <Link
+                      to={p.onde}
+                      className="mt-1 inline-block text-xs font-medium text-blue-600 hover:underline"
+                    >
+                      Ir resolver ›
+                    </Link>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+      </SecaoRecolhivel>
+
+      {/* Item 1 — janela de arrependimento (envio automático ao aprovador) */}
+      <SecaoRecolhivel id="janela" titulo="Envio automático ao aprovador (janela de arrependimento)">
+        <div className="card p-6">
+          <p className="text-sm text-[var(--texto-2)]">
+            Com a janela ligada, toda nota nova <strong>com aprovador definido</strong> já entra
+            agendada: aparece na lista com <em>"vai pro Fulano em 28 min"</em> e, se você não
+            cancelar, ela vai sozinha pra fila dele. Você mantém o veto — cancelar é um clique.
+          </p>
+          <p className="mt-2 text-sm text-[var(--texto-2)]">
+            Por que ajuda: hoje a nota espera <strong>dias</strong> na sua mesa até você clicar
+            "enviar", enquanto o aprovador decide em meia hora. Nota de fornecedor bloqueado,
+            de estoque ou sem aprovador <strong>nunca</strong> entra na janela.
+          </p>
+          <div className="mt-4 max-w-xs">
+            <label className="mb-1.5 block text-sm font-medium text-[var(--texto-medio)]">
+              Minutos de espera (0 = desligado)
+            </label>
+            <input
+              type="number"
+              inputMode="numeric"
+              min={0}
+              max={1440}
+              value={janelaMin}
+              onChange={(e) => setJanelaMin(e.target.value)}
+              placeholder="0"
+              className={`${inputClasses} border-[var(--separador)] focus:border-blue-400`}
+            />
+            <p className="mt-1.5 text-xs text-[var(--texto-2)]">
+              {Number(janelaMin) > 0
+                ? `Cada nota nova sai sozinha ${Number(janelaMin)} min depois de entrar.`
+                : 'Desligado — nada sai sem você clicar (comportamento de sempre).'}
+            </p>
+          </div>
+          <div className="mt-4 flex justify-end">
+            <button
+              type="button"
+              onClick={salvarJanela}
+              disabled={salvar.isPending}
+              className="btn-primary px-6"
+            >
+              {salvar.isPending ? 'Salvando…' : 'Salvar'}
+            </button>
+          </div>
+        </div>
       </SecaoRecolhivel>
 
       {/* Avisos (sino) */}
@@ -480,7 +625,7 @@ function SecaoDelegacoes({ gestores }: { gestores: Gestor[] }) {
               >
                 <div className="text-sm text-[var(--texto-medio)]">
                   <span className="font-medium text-[var(--texto)]">{d.gestor_nome ?? '—'}</span>
-                  {' → '}
+                  {' '}
                   <span className="font-medium text-[var(--texto)]">{d.suplente_nome ?? '—'}</span>
                   <span className="ml-2 text-[var(--texto-2)]">
                     {fmtData(d.inicio)} a {fmtData(d.fim)}
@@ -690,7 +835,7 @@ function SecaoCusto() {
       }
       setResultado(
         processadasTotal === 0
-          ? 'Já estava tudo reconstruído — nada novo a fazer. ✓'
+          ? 'Já estava tudo reconstruído — nada novo a fazer.'
           : `Pronto! ${processadasTotal} nota(s) reprocessada(s), ${itensTotal} item(ns) de custo reconstruído(s).`,
       )
       toast.success('Histórico de custo reconstruído.')
@@ -822,7 +967,9 @@ export default function Configuracoes() {
           <p className="text-sm font-medium text-[var(--texto-medio)]">
             PIN de aprovação{' '}
             {gestor.tem_pin ? (
-              <span className="text-xs font-normal text-green-600">· definido ✓</span>
+              <span className="inline-flex items-center gap-0.5 text-xs font-normal text-green-600">
+                          · definido <Check size={11} weight="bold" />
+                        </span>
             ) : (
               <span className="text-xs font-normal text-amber-600">· ainda sem PIN</span>
             )}
@@ -1259,7 +1406,7 @@ export default function Configuracoes() {
             </div>
             <p className="mt-1 text-xs text-[var(--texto-2)]">
               Link fixo onde {gestor.nome} vê e autoriza as notas dele (o mesmo da opção
-              "🔔 Só avisar"). Pode salvar nos favoritos do celular — não expira.
+              "Só avisar"). Pode salvar nos favoritos do celular — não expira.
             </p>
           </div>
         )}

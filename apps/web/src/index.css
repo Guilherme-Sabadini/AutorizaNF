@@ -325,6 +325,116 @@
   .pb-segura {
     padding-bottom: max(16px, env(safe-area-inset-bottom));
   }
+
+  /* ── MAPA DE FORNECEDORES (lente do Custo) ─────────────────────────
+     O mapa é do Leaflet, mas a moldura é NOSSA: os controles do Leaflet
+     ficam desligados e tudo que aparece por cima segue o DESIGN.md
+     (alvo de 44px, raio de token, sombra em camadas, vidro fosco). */
+  .mapa-fornecedores {
+    font-family: var(--font-sans);
+    /* o mapa é conteúdo, não texto: o dedo arrasta, não seleciona */
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  .mapa-fornecedores .leaflet-container {
+    background: var(--fundo-sutil);
+    outline: none;
+  }
+  /* Crédito obrigatório do CARTO/OSM — presente, discreto, em pílula. */
+  .mapa-fornecedores .leaflet-control-attribution {
+    background: rgb(255 255 255 / 0.72);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border-radius: var(--raio-pilula);
+    padding: 1px 8px;
+    margin: 8px;
+    font-size: 10px;
+    color: var(--texto-2);
+  }
+  .mapa-fornecedores .leaflet-control-attribution a {
+    color: var(--texto-2);
+  }
+  [data-theme='dark'] .mapa-fornecedores .leaflet-control-attribution {
+    background: rgb(12 15 20 / 0.6);
+  }
+
+  /* Botão redondo de vidro (aproximar / afastar / voltar pro Brasil) */
+  .mapa-botao {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    border-radius: var(--raio-pilula);
+    color: var(--texto);
+    background: rgb(255 255 255 / 0.82);
+    backdrop-filter: blur(16px) saturate(180%);
+    -webkit-backdrop-filter: blur(16px) saturate(180%);
+    border: var(--hairline);
+    box-shadow: var(--sombra-2);
+  }
+  .mapa-botao:hover {
+    background: rgb(255 255 255 / 0.96);
+  }
+  [data-theme='dark'] .mapa-botao {
+    background: rgb(23 27 34 / 0.78);
+    color: var(--texto);
+  }
+  [data-theme='dark'] .mapa-botao:hover {
+    background: rgb(23 27 34 / 0.94);
+  }
+
+  /* Faixa de legenda embaixo do mapa */
+  .mapa-faixa {
+    border-radius: var(--raio-pilula);
+    background: rgb(255 255 255 / 0.82);
+    backdrop-filter: blur(16px) saturate(180%);
+    -webkit-backdrop-filter: blur(16px) saturate(180%);
+    border: var(--hairline);
+    box-shadow: var(--sombra-1);
+    padding: 8px 16px;
+    text-align: center;
+    font-size: 12px;
+    line-height: 1.35;
+    color: var(--texto-2);
+  }
+  .mapa-faixa strong {
+    color: var(--texto);
+    font-weight: 600;
+  }
+  [data-theme='dark'] .mapa-faixa {
+    background: rgb(23 27 34 / 0.8);
+  }
+
+  /* Balão que segue o ponteiro (não é do Leaflet — é nosso, pra ter a
+     tipografia e a sombra do sistema) */
+  .mapa-dica {
+    position: absolute;
+    left: 0;
+    top: 0;
+    z-index: 650;
+    pointer-events: none;
+    white-space: nowrap;
+    border-radius: var(--raio-controle);
+    background: rgb(255 255 255 / 0.94);
+    backdrop-filter: blur(14px) saturate(180%);
+    -webkit-backdrop-filter: blur(14px) saturate(180%);
+    border: var(--hairline);
+    box-shadow: var(--sombra-2);
+    padding: 7px 11px;
+    font-size: 12px;
+    color: var(--texto-2);
+    font-variant-numeric: tabular-nums;
+  }
+  .mapa-dica b {
+    display: block;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--texto);
+  }
+  [data-theme='dark'] .mapa-dica {
+    background: rgb(23 27 34 / 0.94);
+  }
 }
 
 @keyframes shimmer {
@@ -391,6 +501,38 @@
   --aviso: #d97706;
   --perigo: #dc2626;
   --material-topo: rgb(255 255 255 / 0.72); /* fundo da barra de topo (§5) */
+
+  /* ── MAPA (lente de fornecedores) ───────────────────────────────────────
+     Valores da pesquisa de 28/07/2026 (6 frentes), não do olhômetro:
+     • FUNDO BEGE, não branco: nem Economist nem FT põem mapa em branco puro
+       (o FT publica o hex do papel: #fff1e5). Sobre bege o mesmo azul fica
+       sóbrio em vez de berrante — uma linha de CSS que muda a percepção geral.
+     • RAMPA = ColorBrewer "Blues" 5 classes (Cynthia Brewer): passo perceptual
+       uniforme, o que escala inventada à mão não garante.
+     • FIO da divisa = BRANCO FINO (Economist usa 0,5pt branco na divisa
+       regional sobre terra bege). Branco de 1px de CADA lado é que dava
+       quebra-cabeça; 0,6px separa sem virar fresta.
+     • "SEM GASTO" nunca é degrau da rampa: cinza neutro + hachura, com swatch
+       PRÓPRIO na legenda e a palavra escrita.
+     • RANKING (modo "como você compra") = paleta Okabe-Ito, segura pra
+       daltonismo. */
+  --mapa-fundo: #fff1e5;
+  --mapa-vazio: #e7e2db;
+  --mapa-hachura: #cfc7bb;
+  --mapa-1: #eff3ff;
+  --mapa-2: #bdd7e7;
+  --mapa-3: #6baed6;
+  --mapa-4: #3182bd;
+  --mapa-5: #08519c;
+  --mapa-linha: rgb(255 255 255 / 0.92);
+  --mapa-sombra: rgb(20 40 70 / 0.18);
+  --mapa-bolha: #1e3a5f; /* dinheiro = tinta da marca (sobre bege, sóbrio) */
+  --mapa-bolha-halo: rgb(255 255 255 / 0.92);
+  --mapa-foco: #16233a; /* selecionado ganha PESO de traço, não outra cor */
+  --mapa-bom: #009e73;
+  --mapa-medio: #56b4e9;
+  --mapa-atencao: #e69f00;
+  --mapa-risco: #d55e00;
 }
 
 /* ── Modo ESCURO — DORMENTE (DESIGN.md §7) ────────────────────────────
@@ -418,6 +560,29 @@
   --desabilitado: rgb(255 255 255 / 0.14);
   --marca: #749bc2; /* azul mais claro pra ler no escuro */
   --material-topo: rgb(23 27 34 / 0.72);
+
+  /* Mapa no escuro pela regra do Datawrapper: não INVERTE a paleta, PRESERVA o
+     contraste de cada elemento contra o fundo — cor muito escura no claro vira
+     muito clara no escuro. E, em mapa escuro, quem chama atenção é a LUZ, não a
+     saturação. O fio da divisa vira escuro; o fundo do mapa vira quase preto
+     azulado (o bege é só do tema claro). */
+  --mapa-fundo: rgb(255 255 255 / 0.03);
+  --mapa-vazio: rgb(255 255 255 / 0.05);
+  --mapa-hachura: rgb(255 255 255 / 0.13);
+  --mapa-1: #16283c;
+  --mapa-2: #24425f;
+  --mapa-3: #3f6b96;
+  --mapa-4: #6b9bc6;
+  --mapa-5: #b3d3ec;
+  --mapa-linha: rgb(0 0 0 / 0.5);
+  --mapa-sombra: rgb(0 0 0 / 0.5);
+  --mapa-bolha: #f4b06a;
+  --mapa-bolha-halo: rgb(12 15 20 / 0.85);
+  --mapa-foco: #e8f1fa;
+  --mapa-bom: #34d3a6;
+  --mapa-medio: #7cc7f2;
+  --mapa-atencao: #f0b95a;
+  --mapa-risco: #f08050;
   --hairline: 1px solid rgb(255 255 255 / 0.08);
   --sombra-1: 0 1px 2px rgb(0 0 0 / 0.4), 0 4px 12px -4px rgb(0 0 0 / 0.5);
   --sombra-2: 0 1px 2px rgb(0 0 0 / 0.4), 0 12px 32px -8px rgb(0 0 0 / 0.55);

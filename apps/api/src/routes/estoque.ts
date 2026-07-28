@@ -261,10 +261,11 @@ estoqueRouter.post('/:notaId/autorizar', async (c) => {
   const agora = new Date().toISOString();
   // Transição atômica: só autoriza se ainda está pendente na fila.
   const resultado = await c.env.DB.prepare(
-    `UPDATE notas SET status = 'autorizada', motivo_recusa = NULL, decisao_origem = 'estoque', atualizada_em = ?
+    `UPDATE notas SET status = 'autorizada', motivo_recusa = NULL, decisao_origem = 'estoque',
+            decidido_por = ?, atualizada_em = ?
       WHERE id = ? AND status = 'recebida'`
   )
-    .bind(agora, id)
+    .bind(usuario.nome, agora, id)
     .run();
   if (resultado.meta.changes !== 1) {
     return c.json({ ok: false, erro: 'Esta nota já foi respondida.', situacao: 'respondida' }, 409);
@@ -306,10 +307,11 @@ estoqueRouter.post('/:notaId/recusar', async (c) => {
 
   const agora = new Date().toISOString();
   const resultado = await c.env.DB.prepare(
-    `UPDATE notas SET status = 'recusada', motivo_recusa = ?, decisao_origem = 'estoque', atualizada_em = ?
+    `UPDATE notas SET status = 'recusada', motivo_recusa = ?, decisao_origem = 'estoque',
+            decidido_por = ?, atualizada_em = ?
       WHERE id = ? AND status = 'recebida'`
   )
-    .bind(motivo, agora, id)
+    .bind(motivo, usuario.nome, agora, id)
     .run();
   if (resultado.meta.changes !== 1) {
     return c.json({ ok: false, erro: 'Esta nota já foi respondida.', situacao: 'respondida' }, 409);

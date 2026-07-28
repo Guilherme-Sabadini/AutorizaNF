@@ -18,6 +18,13 @@ export interface Configuracoes {
    * false, NENHUMA regra auto-aprova, mesmo com opt-in. Default DESLIGADO.
    */
   auto_aprovacao_ativa: boolean;
+  /**
+   * JANELA DE ARREPENDIMENTO (item 1) em MINUTOS: nota nova com destino claro
+   * entra agendada e vai sozinha pro aprovador quando o prazo vence. 0 =
+   * DESLIGADO (fluxo manual de sempre). Nasce desligado de proposito — igual
+   * ao kill switch da auto-aprovacao, ligar e decisao do dono.
+   */
+  janela_envio_min: number;
   /** Liga/desliga cada tipo de aviso do sino */
   avisos_ativos: Record<TipoAviso, boolean>;
   /**
@@ -33,6 +40,7 @@ export const CONFIG_PADRAO: Configuracoes = {
   guia_vencimento_dias: 7,
   prazo_aprovador_horas: 48,
   auto_aprovacao_ativa: false,
+  janela_envio_min: 0,
   login_mestre_ativo: true,
   avisos_ativos: {
     duplicata: true,
@@ -54,6 +62,8 @@ export const CONFIG_PADRAO: Configuracoes = {
     recorrente_sem_nota: true,
     itens_nao_gravados: true,
     aplicacao_divergente: true,
+    nota_devolvida: true,
+    envio_agendado: true,
   },
 };
 
@@ -78,6 +88,8 @@ export const TIPOS_AVISO = [
   'recorrente_sem_nota',
   'itens_nao_gravados',
   'aplicacao_divergente',
+  'nota_devolvida',
+  'envio_agendado',
 ] as const;
 
 /** Prefixo canônico: 1–8 caracteres A–Z/0–9, maiúsculo. null se inválido. */
@@ -114,6 +126,10 @@ export async function lerConfiguracoes(db: D1Database): Promise<Configuracoes> {
       } else if (linha.chave === 'prazo_aprovador_horas') {
         if (typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 720) {
           config.prazo_aprovador_horas = v;
+        }
+      } else if (linha.chave === 'janela_envio_min') {
+        if (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 1440) {
+          config.janela_envio_min = v;
         }
       } else if (linha.chave === 'auto_aprovacao_ativa') {
         if (typeof v === 'boolean') config.auto_aprovacao_ativa = v;

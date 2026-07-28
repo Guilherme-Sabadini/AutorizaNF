@@ -6,6 +6,8 @@
 //   Desempenho score 0–100 detalhado + ressalvas e recusas
 // A edição usa o PUT parcial: campo vazio no formulário vira null = LIMPA.
 import {
+  ArrowLeft,
+  ChartBar,
   CreditCard,
   DownloadSimple,
   FileText,
@@ -185,7 +187,7 @@ function PainelScore({ score }: { score: ScoreFornecedor | null }) {
   if (!score) {
     return (
       <div className="card p-6 text-center">
-        <p className="text-3xl">📊</p>
+        <p className="text-3xl"><ChartBar size={28} className="mx-auto" /></p>
         <p className="mt-2 text-sm text-[var(--texto-2)]">
           Ainda sem histórico suficiente — o score aparece a partir de 3 notas decididas.
         </p>
@@ -744,7 +746,7 @@ export default function FornecedorDetalhe() {
           {erro ?? 'Fornecedor não encontrado.'}
         </div>
         <Link to="/fornecedores" className="mt-4 inline-block text-sm font-medium text-blue-600 hover:underline">
-          ← Voltar pra lista de fornecedores
+          <ArrowLeft size={13} className="inline align-[-0.15em]" /> Voltar pra lista de fornecedores
         </Link>
       </div>
     )
@@ -759,7 +761,7 @@ export default function FornecedorDetalhe() {
       {/* Cabeçalho */}
       <div>
         <Link to="/fornecedores" className="text-sm font-medium text-blue-600 hover:underline">
-          ← Fornecedores
+          <ArrowLeft size={13} className="inline align-[-0.15em]" /> Fornecedores
         </Link>
         <div className="mt-2 flex flex-wrap items-center gap-2">
           <h1 className="text-2xl font-semibold tracking-tight text-[var(--texto)]">
@@ -965,7 +967,7 @@ export default function FornecedorDetalhe() {
                 classeGatilho="w-full"
                 opcoes={[
                   { valor: '', label: 'Sem destinatário definido' },
-                  { valor: ROTA_ESTOQUE, label: '📦 Estoque (fila compartilhada)' },
+                  { valor: ROTA_ESTOQUE, label: 'Estoque (fila compartilhada)' },
                   ...gestores.map((g) => ({ valor: g.id, label: rotuloDestinatario(g) })),
                 ]}
               />
@@ -1021,7 +1023,7 @@ export default function FornecedorDetalhe() {
                 <Truck className="inline align-[-0.15em]" /> Placa NÃO obrigatória
               </span>
               <span className="mt-0.5 block text-xs text-[var(--texto-2)]">
-                Marque quando este fornecedor não envolve veículo. O gestor não vê "⚠ sem
+                Marque quando este fornecedor não envolve veículo. O gestor não vê " sem
                 placa" nem o campo de preencher, e aqui no admin aparece só "placa não
                 obrigatória". A placa nunca trava nada — mesmo sem marcar, o gestor pode
                 autorizar sem preencher.
@@ -1042,7 +1044,7 @@ export default function FornecedorDetalhe() {
               </span>
               <span className="mt-0.5 block text-xs text-[var(--texto-2)]">
                 Quem aprovar (gestor OU estoque) digita os códigos dos itens. Isso é só o
-                pedido de código — pra rotear as notas pro Estoque, escolha "📦 Estoque"
+                pedido de código — pra rotear as notas pro Estoque, escolha "Estoque"
                 no destinatário padrão acima.
               </span>
             </span>
@@ -1063,7 +1065,7 @@ export default function FornecedorDetalhe() {
                 As NFS-e novas deste fornecedor entram JÁ ARQUIVADAS (fora da fila
                 principal), pra cortar ruído de quem não interessa (estacionamento,
                 descarga, pedágio…). Nada é apagado — dá pra ver e recuperar em
-                "🚫 Ver descartadas" na tela Notas.
+                "Ver descartadas" na tela Notas.
               </span>
             </span>
           </label>
@@ -1116,7 +1118,7 @@ export default function FornecedorDetalhe() {
                     <p className="mt-0.5 text-xs text-[var(--texto-2)]">
                       {dataBr(n.data_emissao ?? n.criada_em)}
                       {n.categoria ? ` · ${rotuloCategoria(n.categoria)}` : ''}
-                      {n.placa ? ` · 🚚 ${n.placa}` : ''}
+                      {n.placa ? ` · ${n.placa}` : ''}
                       {n.respondida_em && n.gestor_nome
                         ? ` · ${n.status === 'recusada' ? 'recusada' : 'autorizada'} por ${n.gestor_nome} em ${dataBr(n.respondida_em)}`
                         : n.gestor_nome

@@ -5,6 +5,7 @@
 import {
   Alarm,
   ArrowsClockwise,
+  Backspace,
   CellSignalHigh,
   CheckCircle,
   ClipboardText,
@@ -23,11 +24,13 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { toast } from 'sonner'
+import NaoEMinha from '../components/NaoEMinha'
 import {
   anexarGestor,
   ApiError,
   editarPlacaPublica,
   entrarFila,
+  naoEMinha,
   obterStatusLink,
   responderNotaPublica,
   transcreverAudioPublico,
@@ -337,19 +340,25 @@ function CartaoNota({
   pin,
   acessoArquivos,
   destacada,
+  aprovadores,
   onRespondida,
   onPlacaAtualizada,
   onNovoAcesso,
+  onDevolvida,
 }: {
   nota: NotaFila
   token: string
   pin: string
   acessoArquivos: string | null
   destacada: boolean
+  /** Item 5: pra quem ele pode redirecionar ("não é minha") */
+  aprovadores: { id: string; nome: string }[]
   onRespondida: (notaId: string, resultado: 'autorizada' | 'recusada') => void
   onPlacaAtualizada: (notaId: string, novaPlaca: string) => void
   /** D3: o responder devolve um passe de arquivos RENOVADO */
   onNovoAcesso: (acesso: string) => void
+  /** Item 5: a nota saiu da fila dele (foi redirecionada ou devolvida) */
+  onDevolvida: (notaId: string, mensagem: string) => void
 }) {
   const [etapa, setEtapa] = useState<'resumo' | 'confirmar' | 'recusar' | 'ressalva'>('resumo')
   // Como o motivo/observação chega: 'escolha' (🎤 ou ⌨️), 'voz' ou 'texto'
@@ -694,6 +703,33 @@ function CartaoNota({
           >
             <NotePencil className="inline align-[-0.15em]" /> Autorizar com ressalva
           </button>
+          {/* Item 5 — "não é minha": devolver a nota mal roteada DENTRO do
+              sistema, em vez de recusar por engano (3 das 9 recusas em
+              produção eram erro de roteamento). */}
+          <NaoEMinha
+            aprovadores={aprovadores}
+            enviando={enviando}
+            onDevolver={async (destino, observacao) => {
+              setEnviando(true)
+              try {
+                const r = await naoEMinha('publico', token, {
+                  nota_id: nota.nota_id,
+                  destino,
+                  observacao: observacao || undefined,
+                  pin: pin || undefined,
+                })
+                onDevolvida(
+                  nota.nota_id,
+                  r.sem_conhecimento
+                    ? 'Devolvida pro escritório — obrigado!'
+                    : `Encaminhada pro ${r.destino_nome} — obrigado!`,
+                )
+              } catch (e) {
+                toast.error(e instanceof ApiError ? e.message : 'Não consegui devolver a nota.')
+                setEnviando(false)
+              }
+            }}
+          />
         </>
       )}
 
@@ -932,7 +968,8 @@ function TecladoNumerico({
     else if (e.key === 'Backspace') apagar()
   }
 
-  const teclas = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', '⌫']
+  // 'apagar' é a tecla de backspace (ícone Phosphor no lugar de caractere)
+  const teclas = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', 'apagar']
 
   return (
     <div tabIndex={0} onKeyDown={aoTeclado} className="mt-5 outline-none">
@@ -957,11 +994,11 @@ function TecladoNumerico({
             <button
               key={i}
               type="button"
-              aria-label={t === '⌫' ? 'Apagar' : `Dígito ${t}`}
-              onClick={() => (t === '⌫' ? apagar() : digitar(t))}
-              className="min-h-16 rounded-2xl bg-[var(--fundo-sutil)] text-xl font-semibold text-[var(--texto)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
+              aria-label={t === 'apagar' ? 'Apagar' : `Dígito ${t}`}
+              onClick={() => (t === 'apagar' ? apagar() : digitar(t))}
+              className="flex min-h-16 items-center justify-center rounded-2xl bg-[var(--fundo-sutil)] text-xl font-semibold text-[var(--texto)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
             >
-              {t}
+              {t === 'apagar' ? <Backspace size={24} /> : t}
             </button>
           ),
         )}
@@ -988,6 +1025,8 @@ export default function PaginaGestor() {
   const [foco, setFoco] = useState(0)
   // Passe pra abrir o documento (emitido pela /fila depois do PIN).
   const [acessoArquivos, setAcessoArquivos] = useState<string | null>(null)
+  // Item 5: aprovadores que ele pode indicar no "não é minha"
+  const [aprovadores, setAprovadores] = useState<{ id: string; nome: string }[]>([])
   const [resultado, setResultado] = useState<{
     notaId: string
     tipo: 'autorizada' | 'recusada'
@@ -1003,6 +1042,7 @@ export default function PaginaGestor() {
         setGestorNome(fila.gestor_nome)
         setNotaLinkId(fila.nota_link_id)
         setAcessoArquivos(fila.acesso_arquivos)
+        setAprovadores(fila.aprovadores ?? [])
         // A nota que veio do link (a mensagem que o gestor recebeu) abre
         // primeiro; as demais mantêm a ordem que já vem do backend.
         const ordenada = [...fila.pendentes]
@@ -1091,6 +1131,13 @@ export default function PaginaGestor() {
     }, 2000)
     return () => clearTimeout(timer)
   }, [resultado])
+
+  // Item 5: a nota saiu da fila dele — some da lista, com um toast de recibo.
+  function aoDevolvida(notaId: string, mensagem: string) {
+    setPendentes((atual) => atual.filter((n) => n.nota_id !== notaId))
+    setRespondidas((n) => n + 1)
+    toast.success(mensagem)
+  }
 
   function aoAtualizarPlaca(notaId: string, novaPlaca: string) {
     setPendentes((atual) =>
@@ -1260,6 +1307,8 @@ export default function PaginaGestor() {
             onRespondida={aoResultadoImediato}
             onPlacaAtualizada={aoAtualizarPlaca}
             onNovoAcesso={setAcessoArquivos}
+            aprovadores={aprovadores}
+            onDevolvida={aoDevolvida}
           />
         )}
       </div>

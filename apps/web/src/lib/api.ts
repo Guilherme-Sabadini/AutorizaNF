@@ -2091,6 +2091,27 @@ export interface NotaResumo {
   placa_fora_frota?: boolean
   /** Quem decidiu (0042): 'gestor'|'pagina_aprovador'|'admin'|'auto'|'estoque' */
   decisao_origem?: string | null
+  /** NOME de quem decidiu (0061, item 9.1) — pessoa, ou a regra na auto-aprovação */
+  decidido_por?: string | null
+  /** Item 3 — carimbo de proveniência: POR QUE a nota foi pra este aprovador
+   *  (motivo cru: PADRAO_FORNECEDOR | REGRA | POR_UF | MANUAL | ...) */
+  motivo_roteamento?: string | null
+  /** A mesma coisa em frase pronta: 'é o aprovador padrão deste fornecedor' */
+  porque_este_aprovador?: string | null
+  /** Item 1 — janela de arrependimento: quando a nota vai sozinha pro
+   *  aprovador (ISO). null = sem agendamento (fluxo manual). */
+  enviar_em?: string | null
+  // --- 9.2/9.3: os dois padrões do fornecedor deste CNPJ ---
+  /** Ficha do fornecedor deste CNPJ (null = ainda sem cadastro) */
+  fornecedor_id?: string | null
+  /** Padrão FORMAL declarado (selo ✅ quando o aprovador da nota é este) */
+  fornecedor_destinatario_id?: string | null
+  fornecedor_destinatario_nome?: string | null
+  /** Padrão OBSERVADO no histórico (selo 🔵) — só vem quando há maioria clara */
+  historico_gestor_id?: string | null
+  historico_gestor_nome?: string | null
+  /** Quantas notas decididas sustentam o padrão observado (tooltip) */
+  historico_notas?: number
   /** true = autorizada com ressalva (badge amarelo) */
   com_ressalva?: boolean
 }
@@ -2537,6 +2558,105 @@ export async function excluirFornecedor(id: string): Promise<void> {
   await requisitar(`/api/fornecedores/${id}`, { method: 'DELETE' })
 }
 
+// ---------- 9.4: ações em lote com "plano consumível" ----------
+
+export type AcaoLote = 'trocar_aprovador' | 'autorizar_admin'
+
+export interface ItemPlanoLote {
+  id: string
+  numero: string | null
+  emitente_nome: string | null
+  valor: number | null
+  status: string
+  gestor_nome: string | null
+  /** false = fora do lote; `bloqueio` diz por quê */
+  ok: boolean
+  bloqueio: string | null
+  /** Alertas que NÃO impedem, mas o admin precisa ver antes (9.4) */
+  avisos: string[]
+}
+
+export interface PlanoLote {
+  acao: AcaoLote
+  destino: string | null
+  destino_nome: string | null
+  itens: ItemPlanoLote[]
+  resumo: { total: number; aplicaveis: number; bloqueadas: number; com_aviso: number }
+}
+
+/** Calcula o plano da ação em lote (não muda nada ainda). */
+export async function planoLote(dados: {
+  nota_ids: string[]
+  acao: AcaoLote
+  destino?: string
+}): Promise<PlanoLote> {
+  const r = await requisitar<{ ok: true } & PlanoLote>('/api/notas/plano-lote', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(dados),
+  })
+  return { acao: r.acao, destino: r.destino, destino_nome: r.destino_nome, itens: r.itens, resumo: r.resumo }
+}
+
+/** Executa o plano JÁ EXIBIDO: cada item vai com o status que apareceu na
+ *  tela; nota que mudou nesse meio-tempo volta em `divergentes`. */
+export async function aplicarLote(dados: {
+  acao: AcaoLote
+  destino?: string
+  /** 'padrao' também grava o aprovador padrão dos fornecedores envolvidos */
+  escopo?: 'nota' | 'padrao'
+  observacao?: string
+  itens: { id: string; status: string }[]
+}): Promise<{ aplicadas: number; divergentes: { id: string; motivo: string }[]; padroes_definidos?: number }> {
+  const r = await requisitar<{
+    ok: true
+    aplicadas: number
+    divergentes: { id: string; motivo: string }[]
+    padroes_definidos?: number
+  }>('/api/notas/aplicar-lote', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(dados),
+  })
+  return { aplicadas: r.aplicadas, divergentes: r.divergentes, padroes_definidos: r.padroes_definidos }
+}
+
+/** Item 1 — controla a janela de arrependimento de UMA nota: cancelar (fica
+ *  esperando você) ou reagendar pra daqui a N minutos. */
+export async function ajustarAgendamento(
+  notaId: string,
+  dados: { minutos?: number; cancelar?: boolean },
+): Promise<{ enviar_em: string | null }> {
+  const r = await requisitar<{ ok: true; enviar_em: string | null }>(
+    `/api/notas/${notaId}/agendamento`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(dados),
+    },
+  )
+  return { enviar_em: r.enviar_em }
+}
+
+/** 9.2 — 2º seletor da tela de notas: define o aprovador PADRÃO do fornecedor
+ *  pelo CNPJ (cria a ficha se ainda não existir) e repassa às notas dele que
+ *  seguem em 'recebida'. `destino` = id de aprovador ativo ou 'estoque'. */
+export async function definirPadraoPorCnpj(dados: {
+  cnpj: string
+  nome?: string | null
+  destino: string
+}): Promise<{ fornecedor_id: string; notas_atualizadas: number }> {
+  const r = await requisitar<{ ok: true; fornecedor_id: string; notas_atualizadas: number }>(
+    '/api/fornecedores/padrao-por-cnpj',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(dados),
+    },
+  )
+  return { fornecedor_id: r.fornecedor_id, notas_atualizadas: r.notas_atualizadas }
+}
+
 // ---------- Perfil do fornecedor (Fase 1) ----------
 
 /** Detalhe completo de um fornecedor (com o score detalhado). */
@@ -2916,6 +3036,8 @@ export interface MesaNotaPagar {
 
 export interface Mesa {
   prazo_aprovador_horas: number
+  /** Item 1 — janela de arrependimento em minutos (0 = desligada) */
+  janela_envio_min: number
   triagem: { total: number; soma: number; notas: MesaNotaTriagem[] }
   aprovadores: MesaAprovador[]
   pagar: {
@@ -2931,6 +3053,49 @@ export interface Mesa {
 export async function obterMesa(): Promise<Mesa> {
   const dados = await requisitar<{ ok: true } & Mesa>('/api/mesa')
   return dados
+}
+
+// ---------- Item 2: "estou esperando" (aging de APROVAÇÃO) ----------
+
+export type FaixaEspera = 'em_dia' | 'atencao' | 'atrasado' | 'critico'
+
+export interface NotaEsperando {
+  id: string
+  numero: string | null
+  emitente_nome: string | null
+  valor: number | null
+  dias: number
+  faixa: FaixaEspera
+}
+
+export interface GrupoEsperando {
+  gestor_id: string | null
+  gestor_nome: string | null
+  gestor_tipo: string | null
+  tem_whatsapp: boolean
+  total: number
+  soma: number
+  dias_mais_antiga: number
+  faixas: Record<FaixaEspera, number>
+  notas: NotaEsperando[]
+}
+
+export interface Esperando {
+  total: number
+  soma: number
+  faixas: Record<FaixaEspera, number>
+  /** % das notas no bucket 0–2 dias (a régua do setor pede 70–80%) */
+  pct_em_dia: number
+  /** % com 8+ dias — acima de 20% é bandeira vermelha */
+  pct_atrasado: number
+  bandeira_vermelha: boolean
+  grupos: GrupoEsperando[]
+}
+
+/** O que saiu da minha mão, pra quem, desde quando (bloco da Mesa). */
+export async function obterEsperando(): Promise<Esperando> {
+  const d = await requisitar<{ ok: true } & Esperando>('/api/mesa/esperando')
+  return d
 }
 
 /** Cobra um aprovador: gera link novo + mensagem de lembrete (wa.me). */
@@ -3651,6 +3816,8 @@ export type TipoAviso =
   | 'recorrente_sem_nota'
   | 'itens_nao_gravados'
   | 'aplicacao_divergente'
+  | 'nota_devolvida'
+  | 'envio_agendado'
 export type SeveridadeAviso = 'info' | 'atencao'
 export type StatusAviso = 'aberto' | 'resolvido' | 'ignorado'
 
@@ -3683,14 +3850,22 @@ export interface Aviso {
   status: StatusAviso
   criado_em: string
   atualizado_em: string
+  /** Item 6: nível vindo do servidor (crítico primeiro, log fora da caixa) */
+  nivel?: 'critico' | 'atencao' | 'log'
 }
+
+/** Item 6 (podar o sino): 'caixa' = o que pede ação (crítico + atenção);
+ *  'log' = a aba Atividade (só histórico, não é pendência). */
+export type NivelAviso = 'caixa' | 'log' | 'todos'
 
 export async function listarAvisos(
   arquivados = false,
   paginacao?: { pagina: number; por_pagina?: number },
-): Promise<{ avisos: Aviso[]; nao_lidos: number; paginacao: Paginacao }> {
+  nivel: NivelAviso = 'caixa',
+): Promise<{ avisos: Aviso[]; nao_lidos: number; total_log: number; paginacao: Paginacao }> {
   const query = new URLSearchParams()
   if (arquivados) query.set('arquivados', '1')
+  if (nivel !== 'caixa') query.set('nivel', nivel)
   if (paginacao) {
     query.set('pagina', String(paginacao.pagina))
     if (paginacao.por_pagina) query.set('por_pagina', String(paginacao.por_pagina))
@@ -3700,9 +3875,15 @@ export async function listarAvisos(
     ok: true
     avisos: Aviso[]
     nao_lidos: number
+    total_log: number
     paginacao: Paginacao
   }>(`/api/avisos${qs ? `?${qs}` : ''}`)
-  return { avisos: dados.avisos, nao_lidos: dados.nao_lidos, paginacao: dados.paginacao }
+  return {
+    avisos: dados.avisos,
+    nao_lidos: dados.nao_lidos,
+    total_log: dados.total_log ?? 0,
+    paginacao: dados.paginacao,
+  }
 }
 
 /** Só o número do sininho (usado no polling do topo). */
@@ -3803,10 +3984,33 @@ export interface Configuracoes {
   guia_vencimento_dias: number
   /** KILL SWITCH da auto-aprovação por regra (Fase 4) — default desligado */
   auto_aprovacao_ativa: boolean
+  /** Item 1 — janela de arrependimento em MINUTOS (0 = desligada) */
+  janela_envio_min: number
   /** Liga/desliga cada tipo de aviso do sino */
   avisos_ativos: Record<TipoAviso, boolean>
   /** Entrada de emergência (senha mestre) ligada? (Fase de usuários) */
   login_mestre_ativo: boolean
+}
+
+/** Item 13 — LINTER DO ROTEAMENTO: configuração incoerente vira erro visível
+ *  (regra apontando pra aprovador inativo, UF órfã, fornecedor com rota E
+ *  destinatário, delegação com suplente inativo, nota sem link). Só leitura. */
+export interface ProblemaRoteamento {
+  tipo: string
+  severidade: 'alta' | 'media'
+  titulo: string
+  detalhe: string
+  onde: string
+}
+
+export async function linterRoteamento(): Promise<{
+  total: number
+  altas: number
+  problemas: ProblemaRoteamento[]
+}> {
+  return requisitar<{ ok: true; total: number; altas: number; problemas: ProblemaRoteamento[] }>(
+    '/api/configuracoes/linter-roteamento',
+  )
 }
 
 export async function obterConfiguracoes(): Promise<Configuracoes> {
@@ -3940,6 +4144,8 @@ export interface RespostaFila {
    *  conferido. Vai na URL do "Ver a nota". Null quando não há gestor. */
   acesso_arquivos: string | null
   pendentes: NotaFila[]
+  /** Item 5: aprovadores que ele pode indicar no "não é minha" */
+  aprovadores?: { id: string; nome: string }[]
 }
 
 /** Passo 1: valida o link e diz se precisa de PIN (sem trazer dados da nota). */
@@ -4087,6 +4293,45 @@ export async function listarRegras(): Promise<RegraApi[]> {
   return dados.regras
 }
 
+/** Item 4 — BACKTEST: roda o rascunho da regra contra o histórico já decidido
+ *  (não grava nada). Responde com quantas teria pegado, quanto em R$, quantas
+ *  auto-aprovaria e — o freio — quantas dessas você RECUSOU na época. */
+export interface ResultadoBacktest {
+  dias: number
+  analisadas: number
+  casadas: number
+  soma: number
+  auto_aprovaria: number
+  soma_auto: number
+  recusadas_na_epoca: number
+  auto_apesar_de_recusada: number
+  exemplos_recusadas: {
+    id: string
+    numero: string | null
+    emitente_nome: string | null
+    valor: number | null
+    motivo_recusa: string | null
+    auto: boolean
+  }[]
+  exemplos: {
+    id: string
+    numero: string | null
+    emitente_nome: string | null
+    valor: number | null
+    status: string
+    auto: boolean
+    auto_barrada: string | null
+  }[]
+}
+
+export async function backtestRegra(corpo: RegraCorpo): Promise<ResultadoBacktest> {
+  return requisitar<{ ok: true } & ResultadoBacktest>('/api/regras/backtest', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(corpo),
+  })
+}
+
 export async function criarRegra(corpo: RegraCorpo): Promise<void> {
   await requisitar('/api/regras', {
     method: 'POST',
@@ -4164,12 +4409,46 @@ export async function statusAprovador(token: string): Promise<StatusAprovador> {
   )
 }
 
+/** Item 5 — aprovador que pode ser indicado no "não é minha" (ativos, menos
+ *  quem está devolvendo). Só id+nome: a página é pública. */
+export interface AprovadorIndicavel {
+  id: string
+  nome: string
+}
+
 export interface RespostaFilaAprovador {
   gestor_nome: string | null
   /** Passe curto (assinado) pra abrir o documento — emitido só depois do PIN
    *  conferido. Vai na URL do "Ver documento". */
   acesso_arquivos: string | null
   pendentes: ItemAprovador[]
+  /** Item 5: lista pro seletor do "não é minha" */
+  aprovadores?: AprovadorIndicavel[]
+}
+
+/** Item 5 — "não é minha": devolve a nota mal roteada. `destino` = id do
+ *  aprovador que ELE indicou (a nota vai direto pra fila da pessoa);
+ *  sem destino = "sem conhecimento", volta pra triagem do admin.
+ *  `superficie` escolhe a rota: página fixa (/p/) ou magic link (/a/). */
+export async function naoEMinha(
+  superficie: 'aprovador' | 'publico',
+  token: string,
+  dados: { nota_id: string; destino?: string | null; observacao?: string; pin?: string },
+): Promise<{ destino_nome: string | null; sem_conhecimento: boolean }> {
+  const r = await requisitar<{
+    ok: true
+    destino_nome: string | null
+    sem_conhecimento: boolean
+  }>(
+    `/api/${superficie}/${token}/nao-e-minha`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(dados),
+    },
+    30_000,
+  )
+  return { destino_nome: r.destino_nome, sem_conhecimento: r.sem_conhecimento }
 }
 
 /** Passo 2: entra na fila (valida o PIN quando houver) e lista as pendentes. */

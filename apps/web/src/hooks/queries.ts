@@ -13,6 +13,10 @@ import {
   removerAnexoNota,
   contadorAvisos,
   desfazerEnviadaFinanceiro,
+  ajustarAgendamento,
+  aplicarLote,
+  definirPadraoPorCnpj,
+  planoLote,
   editarNota,
   reabrirNota,
   descartarFornecedorNota,
@@ -29,9 +33,11 @@ import {
   gerarGuia,
   ignorarAviso,
   listarAvisos,
+  type NivelAviso,
   listarDescartes,
   listarFiliaisNotas,
   obterMesa,
+  obterEsperando,
   recuperarDescarte,
   type FiltroDescartes,
   listarFornecedoresPagina,
@@ -41,6 +47,7 @@ import {
   marcarAvisosLidos,
   marcarEnviadaFinanceiro,
   obterConfiguracoes,
+  linterRoteamento,
   obterNota,
   custoDaNota,
   painelCusto,
@@ -753,10 +760,15 @@ export function useContadorAvisos() {
   })
 }
 
-export function useAvisos(arquivados: boolean, pagina: number, porPagina = 50) {
+export function useAvisos(
+  arquivados: boolean,
+  pagina: number,
+  porPagina = 50,
+  nivel: NivelAviso = 'caixa',
+) {
   return useQuery({
-    queryKey: chaves.avisos(arquivados, pagina, porPagina),
-    queryFn: () => listarAvisos(arquivados, { pagina, por_pagina: porPagina }),
+    queryKey: [...chaves.avisos(arquivados, pagina, porPagina), nivel] as const,
+    queryFn: () => listarAvisos(arquivados, { pagina, por_pagina: porPagina }, nivel),
   })
 }
 
@@ -766,6 +778,25 @@ export function useMesa() {
   return useQuery({
     queryKey: ['mesa'] as const,
     queryFn: obterMesa,
+    staleTime: 30_000,
+    refetchOnWindowFocus: true,
+  })
+}
+
+/** Item 13 — linter do roteamento. Configuração muda pouco: cache de 5 min. */
+export function useLinterRoteamento() {
+  return useQuery({
+    queryKey: ['linter-roteamento'] as const,
+    queryFn: linterRoteamento,
+    staleTime: 5 * 60 * 1000,
+  })
+}
+
+/** Item 2 — "estou esperando": aging de APROVAÇÃO (bloco da Mesa). */
+export function useEsperando() {
+  return useQuery({
+    queryKey: ['mesa', 'esperando'] as const,
+    queryFn: obterEsperando,
     staleTime: 30_000,
     refetchOnWindowFocus: true,
   })
@@ -1144,6 +1175,58 @@ export function useEditarNota() {
     onSuccess: (nota) => {
       qc.setQueryData(chaves.nota(nota.id), nota)
       qc.invalidateQueries({ queryKey: chaves.notasTodas })
+    },
+  })
+}
+
+/** Item 1 — cancela/reagenda o envio automático de UMA nota (janela de
+ *  arrependimento). Invalida as listas pro chip sumir/atualizar. */
+export function useAjustarAgendamento() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ notaId, dados }: { notaId: string; dados: { minutos?: number; cancelar?: boolean } }) =>
+      ajustarAgendamento(notaId, dados),
+    onSuccess: (_r, { notaId }) => {
+      qc.invalidateQueries({ queryKey: chaves.notasTodas })
+      qc.invalidateQueries({ queryKey: chaves.nota(notaId) })
+    },
+  })
+}
+
+/** 9.4 — calcula o plano da ação em lote. É LEITURA (não muda nada), mas vive
+ *  como mutation porque é sob demanda, com corpo. */
+export function usePlanoLote() {
+  return useMutation({
+    mutationFn: (dados: Parameters<typeof planoLote>[0]) => planoLote(dados),
+  })
+}
+
+/** 9.4 — aplica o plano exibido. Mexe em notas (e, no escopo 'padrao', em
+ *  fornecedores), então invalida as duas famílias. */
+export function useAplicarLote() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (dados: Parameters<typeof aplicarLote>[0]) => aplicarLote(dados),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: chaves.notasTodas })
+      qc.invalidateQueries({ queryKey: chaves.fornecedoresTodos })
+      // A Mesa (e o bloco "estou esperando") conta notas por status — o lote
+      // acabou de mudar isso. O prefixo ['mesa'] pega os dois queries.
+      qc.invalidateQueries({ queryKey: ['mesa'] })
+    },
+  })
+}
+
+/** 9.2 — 2º seletor da tela de notas: define o aprovador PADRÃO do fornecedor
+ *  pelo CNPJ da nota. Mexe em fornecedores E nas notas 'recebida' dele, então
+ *  invalida as duas famílias de cache. */
+export function useDefinirPadraoAprovador() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (dados: Parameters<typeof definirPadraoPorCnpj>[0]) => definirPadraoPorCnpj(dados),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: chaves.notasTodas })
+      qc.invalidateQueries({ queryKey: ['fornecedores'] })
     },
   })
 }

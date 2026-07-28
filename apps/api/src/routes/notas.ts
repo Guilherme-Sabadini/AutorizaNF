@@ -59,8 +59,11 @@ import { montarLinkWhatsApp, montarLinkWhatsAppLote, montarLinkWhatsAppAviso } f
 import { resolverDelegacaoVigente, hojeYmd } from '../lib/delegacao';
 import { escolherRegra, podeAutoAprovar, type Regra } from '../lib/regras';
 import { lerConfiguracoes } from '../lib/configuracoes';
+import { type MotivoRoteamento, frasePorque } from '../lib/roteamento';
+import { agendarEnvioSeLigado, enviarAgendados } from '../lib/janela-envio';
 import { lerPaginacao, respostaPaginacao, paginacaoTudoNumaPagina } from '../lib/paginacao';
 import { coletarArquivos, primeiroTexto, salvarAnexos } from '../lib/anexos';
+import type { Variables } from '../middleware/autenticacao';
 
 type Bindings = {
   DB: D1Database;
@@ -71,7 +74,9 @@ type Bindings = {
   ANTHROPIC_API_KEY?: string;
 };
 
-const notasRouter = new Hono<{ Bindings: Bindings }>();
+// Variables: o middleware exigirAutenticacao põe o usuário logado no contexto
+// (usado, por exemplo, pra registrar QUEM autorizou direto — item 9.1).
+const notasRouter = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
 const TAMANHO_MAXIMO = 10 * 1024 * 1024; // 10 MB
 
@@ -127,6 +132,13 @@ type LinhaNota = {
   ressalva: string | null;
   /** Quem decidiu (0042): 'gestor'|'pagina_aprovador'|'admin'|'auto'|'estoque'; null = sem decisão */
   decisao_origem: string | null;
+  /** NOME de quem decidiu (0061, item 9.1) — congelado na hora da decisão */
+  decidido_por: string | null;
+  /** Janela de arrependimento (0064): quando o cron manda pro aprovador */
+  enviar_em: string | null;
+  /** Carimbo de proveniência do roteamento (0066) — POR QUE foi pra essa pessoa */
+  motivo_roteamento: string | null;
+  motivo_roteamento_ref: string | null;
   respondida_em: string | null;
   recorrente: number;
   recorrencia: string | null;
@@ -285,6 +297,16 @@ function paraResumo(nota: LinhaNota) {
     rota_estoque: nota.rota_estoque === 1,
     // Etapa 2 (0042): quem decidiu (badge ciano pro 'admin') + ressalva na lista
     decisao_origem: nota.decisao_origem ?? null,
+    // 9.1: o NOME de quem decidiu (aprovador, usuário do estoque/admin, ou a
+    // regra que auto-aprovou) — pra tela dizer "aprovada pelo Sassa", não só
+    // o canal técnico. null em nota sem decisão ou decidida antes da 0061.
+    decidido_por: nota.decidido_por ?? null,
+    // Item 1 — janela de arrependimento: quando esta nota vai sozinha pro
+    // aprovador (null = sem agendamento, fluxo manual)
+    enviar_em: nota.enviar_em ?? null,
+    // Item 3 — carimbo de proveniência: o motivo cru + a frase pronta
+    motivo_roteamento: nota.motivo_roteamento ?? null,
+    porque_este_aprovador: frasePorque(nota.motivo_roteamento, nota.motivo_roteamento_ref),
     com_ressalva: nota.ressalva != null,
   };
 }
@@ -546,8 +568,9 @@ export async function autoAprovarSePermitido(
     const agoraAuto = new Date().toISOString();
     const [t] = await env.DB.batch([
       env.DB.prepare(
-        `UPDATE notas SET status = 'autorizada', decisao_origem = 'auto', atualizada_em = ? WHERE id = ? AND status = 'recebida'`
-      ).bind(agoraAuto, notaId),
+        `UPDATE notas SET status = 'autorizada', decisao_origem = 'auto', decidido_por = ?, atualizada_em = ?
+          WHERE id = ? AND status = 'recebida'`
+      ).bind(regra.nome, agoraAuto, notaId),
       env.DB.prepare(
         `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
          SELECT ?, ?, 'autorizada', ?, ?, ?, ?
@@ -1522,8 +1545,10 @@ notasRouter.post('/', async (c) => {
   } else if (!querRotaEstoque) {
     return c.json({ ok: false, erro: 'Informe o gestor responsável (gestor_id).' }, 400);
   }
-  // Nota de manutenção (Norte/Sul) sem placa ganha o aviso "falta a placa"
-  const gestorEhManutencao = gestor?.tipo === 'manutencao';
+  // Nota de manutenção (Norte/Sul) sem placa ganha o aviso "falta a placa".
+  // `let` porque a exclusividade da rota de estoque (mais abaixo, quando a
+  // política do fornecedor é lida) pode zerar o gestor desta nota.
+  let gestorEhManutencao = gestor?.tipo === 'manutencao';
 
   // --- metadados do boleto (opcionais) ---
   let boletoVencimento: string | null = null;
@@ -1808,6 +1833,21 @@ notasRouter.post('/', async (c) => {
     boletoVencimento = vencimentoDocumento;
   }
 
+  // --- EXCLUSIVIDADE rota de estoque × aprovador (0036) ---
+  // Se o FORNECEDOR está marcado como "Estoque (fila compartilhada)" — ou o
+  // admin marcou nesta nota —, a nota vai pra fila do estoque e NÃO leva
+  // gestor. Sem isso a nota nascia com os DOIS (rota_estoque=1 + o gestor
+  // sugerido pela UF): o estoque autorizava e a coluna Aprovador continuava
+  // exibindo o gestor, como se ele tivesse decidido (bug relatado 28/07/2026 —
+  // "parece que o Sassa está passando por cima do aprovador padrão").
+  // O servidor decide pela política, não pelo que o navegador mandou.
+  const rotaEstoqueFinal = querRotaEstoque || politica?.rota_estoque === 1;
+  if (rotaEstoqueFinal) {
+    gestorId = null;
+    gestor = null;
+    gestorEhManutencao = false;
+  }
+
   // --- motor de regras (Fase 4): reavaliado AQUI no servidor (não confia no
   // preview do navegador). A primeira regra ativa que casa aplica as ações
   // não-conflitantes: categoria (se o admin não escolheu), vencimento
@@ -1880,6 +1920,34 @@ notasRouter.post('/', async (c) => {
   // Itens/serviços com valor (Etapa B) — null quando não há (PDF, NFS-e manual)
   const itensJson = itens.length > 0 ? JSON.stringify(itens) : null;
 
+  // Item 3 — CARIMBO DE PROVENIÊNCIA: por que a nota vai pra ESTA pessoa. O
+  // servidor RECALCULA quem seria o sugerido e compara com o que o admin
+  // mandou — em vez de confiar num campo do navegador. Bateu com alguma fonte
+  // conhecida = aquele é o motivo; não bateu = escolha manual dele.
+  let motivoRoteamento: MotivoRoteamento | null = null;
+  let motivoRef: string | null = null;
+  if (rotaEstoqueFinal) {
+    motivoRoteamento = 'ROTA_ESTOQUE';
+  } else if (gestorId) {
+    const doFornecedor = await sugerirPorFornecedor(c.env.DB, emitenteCnpj);
+    if (doFornecedor && doFornecedor === gestorId) {
+      motivoRoteamento = 'PADRAO_FORNECEDOR';
+    } else if (regraNota?.entao_gestor_id && regraNota.entao_gestor_id === gestorId) {
+      motivoRoteamento = 'REGRA';
+      motivoRef = regraNota.nome;
+    } else if (!doFornecedor) {
+      const filial = await buscarPossivelFilial(c.env.DB, emitenteCnpj);
+      if (filial?.destinatario_id === gestorId) {
+        motivoRoteamento = 'FILIAL';
+        motivoRef = filial.cnpj ?? null;
+      } else if ((await sugerirGestor(c.env.DB, ufEmitente)) === gestorId) {
+        motivoRoteamento = 'POR_UF';
+        motivoRef = ufEmitente ?? null;
+      }
+    }
+    if (!motivoRoteamento) motivoRoteamento = 'MANUAL';
+  }
+
   // --- grava arquivos no R2 ---
   const id = crypto.randomUUID();
   const agora = new Date().toISOString();
@@ -1920,8 +1988,9 @@ notasRouter.post('/', async (c) => {
          valor, valor_bruto, natureza_operacao, data_emissao, arquivo_r2_key, boleto_r2_key,
          boleto_vencimento, boleto_valor, gestor_id, recorrente, recorrencia, categoria,
          snapshot_hash, snapshot_r2_key, snapshot_criado_em, placa, placas, placa_origem, placa_ausente,
-         estoque, rota_estoque, itens_json, resumo_ia, status, criada_em, atualizada_em
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'recebida', ?, ?)`
+         estoque, rota_estoque, itens_json, resumo_ia,
+         motivo_roteamento, motivo_roteamento_ref, status, criada_em, atualizada_em
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'recebida', ?, ?)`
     )
       .bind(
         id,
@@ -1955,9 +2024,11 @@ notasRouter.post('/', async (c) => {
         placaOrigem,
         placaAusente,
         estoquePorRegra,
-        querRotaEstoque ? 1 : 0,
+        rotaEstoqueFinal ? 1 : 0,
         itensJson,
         resumoInicial,
+        motivoRoteamento,
+        motivoRef,
         agora,
         agora
       )
@@ -2097,6 +2168,19 @@ notasRouter.post('/', async (c) => {
     }
   }
 
+  // Item 1 — JANELA DE ARREPENDIMENTO: se a janela estiver ligada e a nota
+  // tiver destino claro, ela já entra AGENDADA (o cron manda quando vencer).
+  // Nota auto-aprovada por regra não entra (já foi decidida).
+  let enviarEm: string | null = null;
+  if (!autoAprovada) {
+    enviarEm = await agendarEnvioSeLigado(c.env.DB, {
+      notaId: id,
+      gestorId: rotaEstoqueFinal ? null : gestorId,
+      rotaEstoque: rotaEstoqueFinal,
+      emitenteCnpj,
+    });
+  }
+
   // Estado do fornecedor ANTES de memorizar (que cria o cadastro deste CNPJ) —
   // os avisos de filial/nome-parecido/divergência precisam saber se o CNPJ já
   // existia. Feito aqui, não no background, porque memorizarFornecedor logo
@@ -2190,7 +2274,7 @@ notasRouter.post('/', async (c) => {
   }
 
   const nota = await montarNotaDetalhe(c.env.DB, id);
-  return c.json({ ok: true, nota, auto_aprovada: autoAprovada }, 201);
+  return c.json({ ok: true, nota, auto_aprovada: autoAprovada, enviar_em: enviarEm }, 201);
 });
 
 /**
@@ -2290,6 +2374,58 @@ function montarFiltrosNotas(req: { query(nome: string): string | undefined }): {
   return { condicoes, parametros };
 }
 
+/**
+ * 9.3 — PADRÃO OBSERVADO (selo 🔵): quem, no histórico, decidiu a maioria das
+ * notas de cada CNPJ. É o contraponto do padrão FORMAL
+ * (`fornecedores.destinatario_id`, selo ✅): o sistema notou, mas ninguém
+ * declarou — e é justamente o convite pra promover a padrão com um clique.
+ *
+ * Regra (conservadora, pra não fabricar selo em cima de coincidência): só
+ * conta nota DECIDIDA (autorizada/recusada/paga), não descartada, com gestor;
+ * o líder precisa de 2+ notas e mais que o segundo colocado (empate não vira
+ * padrão observado). Uma consulta por bloco de 50 CNPJs (teto de parâmetros
+ * do D1) — a página tem no máximo 100 linhas.
+ */
+export async function padroesObservados(
+  db: D1Database,
+  cnpjs: string[]
+): Promise<Map<string, { gestor_id: string; gestor_nome: string | null; notas: number }>> {
+  const mapa = new Map<string, { gestor_id: string; gestor_nome: string | null; notas: number }>();
+  const unicos = [...new Set(cnpjs.filter((c): c is string => !!c))];
+  if (unicos.length === 0) return mapa;
+
+  const porCnpj = new Map<string, { gestor_id: string; gestor_nome: string | null; notas: number }[]>();
+  for (let i = 0; i < unicos.length; i += 50) {
+    const bloco = unicos.slice(i, i + 50);
+    const { results } = await db
+      .prepare(
+        `SELECT n.emitente_cnpj AS cnpj, n.gestor_id, MAX(g.nome) AS gestor_nome, COUNT(*) AS notas
+           FROM notas n LEFT JOIN gestores g ON g.id = n.gestor_id
+          WHERE n.emitente_cnpj IN (${bloco.map(() => '?').join(',')})
+            AND n.gestor_id IS NOT NULL AND n.descartada = 0
+            AND n.status IN ('autorizada', 'recusada', 'enviada_financeiro')
+          GROUP BY n.emitente_cnpj, n.gestor_id`
+      )
+      .bind(...bloco)
+      .all<{ cnpj: string; gestor_id: string; gestor_nome: string | null; notas: number }>();
+    for (const r of results ?? []) {
+      const lista = porCnpj.get(r.cnpj) ?? [];
+      lista.push({ gestor_id: r.gestor_id, gestor_nome: r.gestor_nome, notas: Number(r.notas) });
+      porCnpj.set(r.cnpj, lista);
+    }
+  }
+
+  for (const [cnpj, lista] of porCnpj) {
+    const ordenada = [...lista].sort((a, b) => b.notas - a.notas);
+    const lider = ordenada[0];
+    const segundo = ordenada[1];
+    if (!lider || lider.notas < 2) continue; // histórico curto demais
+    if (segundo && segundo.notas >= lider.notas) continue; // empate não é padrão
+    mapa.set(cnpj, lider);
+  }
+  return mapa;
+}
+
 // GET /api/notas — listagem com filtros; contadores ignoram os filtros
 notasRouter.get('/', async (c) => {
   const { condicoes, parametros } = montarFiltrosNotas(c.req);
@@ -2308,15 +2444,22 @@ notasRouter.get('/', async (c) => {
             n.uf_emitente, n.valor, n.status, n.data_emissao, n.criada_em,
             n.gestor_id, g.nome AS gestor_nome, n.boleto_vencimento,
             n.placa, n.placa_ausente, n.estoque, n.rota_estoque,
-            n.decisao_origem, n.ressalva, n.empresa_cnpj,
+            n.decisao_origem, n.decidido_por, n.ressalva, n.empresa_cnpj, n.enviar_em,
+            n.motivo_roteamento, n.motivo_roteamento_ref,
             COALESCE(f.placa_dispensada, 0) AS fornecedor_placa_dispensada,
             COALESCE(f.rota_estoque, 0) AS fornecedor_rota_estoque,
+            -- 9.2/9.3: o PADRÃO FORMAL do fornecedor (pro selo ✅ e pro 2º
+            -- seletor da linha). fornecedor_id null = CNPJ ainda sem cadastro.
+            f.id AS fornecedor_id,
+            f.destinatario_id AS fornecedor_destinatario_id,
+            gp.nome AS fornecedor_destinatario_nome,
             CASE WHEN n.placa IS NOT NULL AND n.placa != '' AND vv.placa IS NULL
                       AND EXISTS (SELECT 1 FROM veiculos)
                  THEN 1 ELSE 0 END AS placa_fora_frota
      FROM notas n
      LEFT JOIN gestores g ON g.id = n.gestor_id
      LEFT JOIN fornecedores f ON f.cnpj = n.emitente_cnpj
+     LEFT JOIN gestores gp ON gp.id = f.destinatario_id
      LEFT JOIN veiculos vv ON vv.placa = n.placa
      ${where}
      ORDER BY n.criada_em DESC`;
@@ -2345,7 +2488,16 @@ notasRouter.get('/', async (c) => {
     fornecedor_placa_dispensada: number;
     fornecedor_rota_estoque: number;
     placa_fora_frota: number;
+    fornecedor_id: string | null;
+    fornecedor_destinatario_id: string | null;
+    fornecedor_destinatario_nome: string | null;
   })[];
+  // 9.3: padrão OBSERVADO (selo 🔵) dos CNPJs desta página — uma consulta só,
+  // depois da lista (precisa dos CNPJs que vieram).
+  const observados = await padroesObservados(
+    c.env.DB,
+    results.map((n) => n.emitente_cnpj ?? '').filter(Boolean)
+  );
   const contadores =
     (contadoresRes.results[0] as
       | { aguardando_gestor: number; autorizadas: number; a_pagar: number }
@@ -2363,6 +2515,15 @@ notasRouter.get('/', async (c) => {
       placa_fora_frota: n.placa_fora_frota === 1,
       // Trilha A (achado B6): a filial dona da nota, visível na lista
       empresa_cnpj: (n as { empresa_cnpj?: string | null }).empresa_cnpj ?? null,
+      // 9.2/9.3 — os dois padrões do fornecedor deste CNPJ:
+      //   FORMAL (declarado, selo ✅) e OBSERVADO (histórico, selo 🔵).
+      // fornecedor_id null = CNPJ sem cadastro (o 2º seletor cria na hora).
+      fornecedor_id: n.fornecedor_id ?? null,
+      fornecedor_destinatario_id: n.fornecedor_destinatario_id ?? null,
+      fornecedor_destinatario_nome: n.fornecedor_destinatario_nome ?? null,
+      historico_gestor_id: observados.get(n.emitente_cnpj ?? '')?.gestor_id ?? null,
+      historico_gestor_nome: observados.get(n.emitente_cnpj ?? '')?.gestor_nome ?? null,
+      historico_notas: observados.get(n.emitente_cnpj ?? '')?.notas ?? 0,
     })),
     contadores: contadores ?? { aguardando_gestor: 0, autorizadas: 0, a_pagar: 0 },
     paginacao: pag.paginado
@@ -2936,6 +3097,7 @@ notasRouter.post('/:id/desfazer-financeiro', async (c) => {
 // não deve mais permitir que o gestor responda também.
 notasRouter.post('/:id/autorizar-admin', async (c) => {
   const id = c.req.param('id');
+  const usuario = c.get('usuario');
   let corpo: { observacao?: unknown } = {};
   try {
     corpo = await c.req.json();
@@ -2957,10 +3119,11 @@ notasRouter.post('/:id/autorizar-admin', async (c) => {
   //  - ressalva é "observação DO GESTOR" (aciona selo + penaliza o score do
   //    fornecedor). A observação do admin vai só pra AUDITORIA abaixo.
   const resultado = await c.env.DB.prepare(
-    `UPDATE notas SET status = 'autorizada', motivo_recusa = NULL, decisao_origem = 'admin', atualizada_em = ?
+    `UPDATE notas SET status = 'autorizada', motivo_recusa = NULL, decisao_origem = 'admin',
+            decidido_por = ?, atualizada_em = ?
       WHERE id = ? AND status IN ('recebida', 'enviada_gestor', 'recusada')`
   )
-    .bind(agora, id)
+    .bind(usuario.nome, agora, id)
     .run();
   if (resultado.meta.changes !== 1) {
     const existe = await c.env.DB.prepare('SELECT status FROM notas WHERE id = ?')
@@ -2973,7 +3136,7 @@ notasRouter.post('/:id/autorizar-admin', async (c) => {
     );
   }
 
-  const detalhes: Record<string, unknown> = { origem: 'admin' };
+  const detalhes: Record<string, unknown> = { origem: 'admin', por: usuario.nome };
   if (observacao) detalhes.observacao = observacao;
   await c.env.DB.batch([
     // A decisão foi tomada — mata qualquer link ativo do gestor
@@ -3034,7 +3197,8 @@ notasRouter.post('/:id/reabrir', async (c) => {
   // Transição atômica: o WHERE status='autorizada' fecha a corrida (ex.: alguém
   // envia ao financeiro no mesmo instante). Limpa a decisão anterior.
   const resultado = await c.env.DB.prepare(
-    `UPDATE notas SET status = 'recebida', motivo_recusa = NULL, ressalva = NULL, respondida_em = NULL, decisao_origem = NULL, atualizada_em = ?
+    `UPDATE notas SET status = 'recebida', motivo_recusa = NULL, ressalva = NULL, respondida_em = NULL,
+            decisao_origem = NULL, decidido_por = NULL, atualizada_em = ?
       WHERE id = ? AND status = 'autorizada'`
   )
     .bind(agora, id)
@@ -4147,6 +4311,13 @@ notasRouter.put('/:id', async (c) => {
   // ela estava aguardando aprovação, volta pra 'recebida' — o admin reenvia pro
   // novo destinatário, gerando um link novo. Ver análise 08/07/2026.
   const trocouDestinatario = 'gestor_id' in depois || 'rota_estoque' in depois;
+  // Item 3 — carimbo de proveniência: trocar pela tela é escolha MANUAL (ou
+  // roteamento pro estoque). Sem isso, a nota ficaria com o motivo antigo,
+  // que passou a ser mentira no instante em que o admin mudou o destino.
+  if (trocouDestinatario) {
+    sets.push('motivo_roteamento = ?', 'motivo_roteamento_ref = ?');
+    binds.push(depois.rota_estoque === 1 ? 'ROTA_ESTOQUE' : 'MANUAL', null);
+  }
   const reverterParaRecebida = trocouDestinatario && nota.status === 'enviada_gestor';
   if (reverterParaRecebida) {
     sets.push(`status = 'recebida'`);
@@ -4748,13 +4919,18 @@ notasRouter.post('/:id/enviar-whatsapp', async (c) => {
   const transicao = await c.env.DB.prepare(
     delegacao
       ? `UPDATE notas
-            SET status = 'enviada_gestor', gestor_id = ?, motivo_recusa = NULL, respondida_em = NULL, atualizada_em = ?
+            SET status = 'enviada_gestor', gestor_id = ?, motivo_recusa = NULL, respondida_em = NULL,
+                motivo_roteamento = 'DELEGACAO', motivo_roteamento_ref = ?, atualizada_em = ?
           WHERE id = ? AND status IN ('recebida', 'enviada_gestor', 'recusada')`
       : `UPDATE notas
             SET status = 'enviada_gestor', motivo_recusa = NULL, respondida_em = NULL, atualizada_em = ?
           WHERE id = ? AND status IN ('recebida', 'enviada_gestor', 'recusada')`
   )
-    .bind(...(delegacao ? [delegacao.suplente_id, agora, id] : [agora, id]))
+    .bind(
+      ...(delegacao
+        ? [delegacao.suplente_id, delegacao.suplente_nome, agora, id]
+        : [agora, id])
+    )
     .run();
   if (transicao.meta.changes !== 1) {
     return c.json(
@@ -4814,6 +4990,476 @@ notasRouter.post('/:id/enviar-whatsapp', async (c) => {
 // gestor de uma vez. Marca cada uma como enviada_gestor (gerando token novo e
 // invalidando os anteriores) e devolve UM link de wa.me por gestor: o gestor
 // abre esse link, digita o PIN e vê todas as pendentes dele na fila.
+// ---------------------------------------------------------------------------
+// 9.4 — AÇÕES EM LOTE com "plano consumível" (inspiração: `terraform plan`).
+// O requisito do Guilherme é explícito: ação em lote NÃO pode esconder alerta.
+// São DUAS rotas:
+//   1. POST /plano-lote   — calcula e MOSTRA o que vai acontecer, linha a
+//      linha, com bloqueios e avisos (fornecedor bloqueado, recusa parecida…);
+//   2. POST /aplicar-lote — executa EXATAMENTE o plano exibido: o cliente
+//      devolve cada id COM o status que apareceu na tela, e cada UPDATE é
+//      guardado por esse status. Se a nota mudou nesse meio-tempo (o gestor
+//      respondeu, alguém editou), ela sai como "mudou desde o plano" em vez de
+//      ser alterada em silêncio. Sem isso, o que você confirma e o que
+//      acontece podem divergir.
+// ---------------------------------------------------------------------------
+
+const ACOES_LOTE = ['trocar_aprovador', 'autorizar_admin'] as const;
+type AcaoLote = (typeof ACOES_LOTE)[number];
+const MAX_LOTE = 100;
+
+/** Status em que cada ação pode mexer. */
+const STATUS_PERMITIDOS: Record<AcaoLote, string[]> = {
+  trocar_aprovador: ['recebida', 'enviada_gestor', 'recusada'],
+  autorizar_admin: ['recebida', 'enviada_gestor', 'recusada'],
+};
+
+type LinhaPlano = {
+  id: string;
+  numero: string | null;
+  emitente_nome: string | null;
+  emitente_cnpj: string | null;
+  valor: number | null;
+  status: string;
+  descartada: number;
+  gestor_id: string | null;
+  gestor_nome: string | null;
+  rota_estoque: number;
+  fornecedor_estado: string | null;
+  guia_ativa: string | null;
+};
+
+/** Lê as notas do lote + o contexto que os avisos precisam, numa viagem. */
+async function carregarLinhasDoLote(db: D1Database, ids: string[]): Promise<LinhaPlano[]> {
+  const linhas: LinhaPlano[] = [];
+  for (let i = 0; i < ids.length; i += 50) {
+    const bloco = ids.slice(i, i + 50);
+    const { results } = await db
+      .prepare(
+        `SELECT n.id, n.numero, n.emitente_nome, n.emitente_cnpj, n.valor, n.status,
+                n.descartada, n.gestor_id, g.nome AS gestor_nome, n.rota_estoque,
+                f.estado AS fornecedor_estado,
+                (SELECT gp.numero FROM guia_notas gn JOIN guias_pagamento gp ON gp.id = gn.guia_id
+                  WHERE gn.nota_id = n.id AND gp.status = 'ativa' LIMIT 1) AS guia_ativa
+           FROM notas n
+           LEFT JOIN gestores g ON g.id = n.gestor_id
+           LEFT JOIN fornecedores f ON f.cnpj = n.emitente_cnpj
+          WHERE n.id IN (${bloco.map(() => '?').join(',')})`
+      )
+      .bind(...bloco)
+      .all<LinhaPlano>();
+    linhas.push(...(results ?? []));
+  }
+  return linhas;
+}
+
+/** Recusa parecida (mesma regra do C3: mesmo CNPJ E (mesmo número OU valor
+ *  ±5%)) pro lote INTEIRO numa consulta só — em vez de uma por nota. */
+async function recusasParecidasDoLote(
+  db: D1Database,
+  ids: string[]
+): Promise<Map<string, { numero: string | null; motivo: string | null }>> {
+  const mapa = new Map<string, { numero: string | null; motivo: string | null }>();
+  for (let i = 0; i < ids.length; i += 50) {
+    const bloco = ids.slice(i, i + 50);
+    const { results } = await db
+      .prepare(
+        `SELECT n.id, r.numero AS recusa_numero, r.motivo_recusa
+           FROM notas n
+           JOIN notas r ON r.emitente_cnpj = n.emitente_cnpj AND r.status = 'recusada' AND r.id != n.id
+                       AND r.descartada = 0
+                       AND (r.numero = n.numero
+                            OR (n.valor IS NOT NULL AND r.valor IS NOT NULL AND n.valor > 0
+                                AND ABS(r.valor - n.valor) * 100 <= 5 * n.valor))
+          WHERE n.id IN (${bloco.map(() => '?').join(',')}) AND n.emitente_cnpj IS NOT NULL`
+      )
+      .bind(...bloco)
+      .all<{ id: string; recusa_numero: string | null; motivo_recusa: string | null }>();
+    for (const r of results ?? []) {
+      if (!mapa.has(r.id)) mapa.set(r.id, { numero: r.recusa_numero, motivo: r.motivo_recusa });
+    }
+  }
+  return mapa;
+}
+
+function lerIdsDoLote(v: unknown): { ok: true; ids: string[] } | { ok: false; erro: string } {
+  if (!Array.isArray(v) || v.length === 0) return { ok: false, erro: 'Selecione ao menos uma nota.' };
+  if (v.length > MAX_LOTE) return { ok: false, erro: `No máximo ${MAX_LOTE} notas por vez.` };
+  const ids = [...new Set(v.filter((x): x is string => typeof x === 'string' && x.trim() !== ''))];
+  if (ids.length === 0) return { ok: false, erro: 'Nenhuma nota válida na seleção.' };
+  return { ok: true, ids };
+}
+
+// POST /api/notas/:id/agendamento — { minutos } | { cancelar: true } — controle
+// da JANELA DE ARREPENDIMENTO (item 1) na linha da nota:
+//   cancelar  -> a nota fica parada esperando você (fluxo manual de sempre);
+//   minutos   -> (re)agenda pra daqui a N minutos ("me dá mais tempo").
+// "Enviar agora" não passa por aqui: é o enviar-whatsapp de sempre, que já
+// limpa o agendamento na transição.
+notasRouter.post('/:id/agendamento', async (c) => {
+  const id = c.req.param('id');
+  const usuario = c.get('usuario');
+  let corpo: { minutos?: unknown; cancelar?: unknown } = {};
+  try {
+    corpo = await c.req.json();
+  } catch {
+    return c.json({ ok: false, erro: 'Envie os dados em JSON.' }, 400);
+  }
+
+  const cancelar = corpo.cancelar === true;
+  let enviarEm: string | null = null;
+  if (!cancelar) {
+    const m = corpo.minutos;
+    if (typeof m !== 'number' || !Number.isInteger(m) || m < 1 || m > 1440) {
+      return c.json({ ok: false, erro: 'Informe os minutos (1 a 1440) ou cancelar: true.' }, 400);
+    }
+    enviarEm = new Date(Date.now() + m * 60 * 1000).toISOString();
+  }
+
+  // Só mexe em nota que ainda está esperando (o cron só olha 'recebida').
+  const r = await c.env.DB.prepare(
+    `UPDATE notas SET enviar_em = ?, atualizada_em = ?
+      WHERE id = ? AND status = 'recebida' AND descartada = 0`
+  )
+    .bind(enviarEm, new Date().toISOString(), id)
+    .run();
+  if (r.meta.changes !== 1) {
+    return c.json(
+      { ok: false, erro: 'Esta nota não está mais aguardando envio (já saiu, foi decidida ou está na lixeira).' },
+      409
+    );
+  }
+
+  await c.env.DB.prepare(
+    `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+     VALUES (?, ?, 'agendamento_alterado', ?, ?, ?, ?)`
+  )
+    .bind(
+      crypto.randomUUID(),
+      id,
+      JSON.stringify({ por: usuario.nome, cancelado: cancelar, enviar_em: enviarEm }),
+      c.req.header('cf-connecting-ip') ?? null,
+      c.req.header('user-agent') ?? null,
+      new Date().toISOString()
+    )
+    .run();
+
+  return c.json({ ok: true, enviar_em: enviarEm });
+});
+
+// POST /api/notas/plano-lote — { nota_ids, acao, destino? } → o PLANO.
+notasRouter.post('/plano-lote', async (c) => {
+  let corpo: { nota_ids?: unknown; acao?: unknown; destino?: unknown };
+  try {
+    corpo = await c.req.json();
+  } catch {
+    return c.json({ ok: false, erro: 'Envie os dados em JSON.' }, 400);
+  }
+  const lidos = lerIdsDoLote(corpo.nota_ids);
+  if (!lidos.ok) return c.json({ ok: false, erro: lidos.erro }, 400);
+  const acao = corpo.acao as AcaoLote;
+  if (!ACOES_LOTE.includes(acao)) return c.json({ ok: false, erro: 'Ação de lote desconhecida.' }, 400);
+
+  // Destino só importa na troca de aprovador; validado aqui pra o plano já
+  // dizer o nome certo (e não descobrir o erro só no aplicar).
+  let destinoNome: string | null = null;
+  const destino = typeof corpo.destino === 'string' ? corpo.destino.trim() : '';
+  if (acao === 'trocar_aprovador') {
+    if (destino === '') return c.json({ ok: false, erro: 'Escolha o aprovador de destino.' }, 400);
+    if (destino === 'estoque') {
+      destinoNome = 'Estoque (fila compartilhada)';
+    } else {
+      const g = await c.env.DB.prepare('SELECT nome FROM gestores WHERE id = ? AND ativo = 1')
+        .bind(destino)
+        .first<{ nome: string }>();
+      if (!g) return c.json({ ok: false, erro: 'Aprovador não encontrado ou inativo.' }, 400);
+      destinoNome = g.nome;
+    }
+  }
+
+  const linhas = await carregarLinhasDoLote(c.env.DB, lidos.ids);
+  const recusas =
+    acao === 'autorizar_admin' ? await recusasParecidasDoLote(c.env.DB, lidos.ids) : new Map();
+
+  const itens = linhas.map((n) => {
+    const avisos: string[] = [];
+    let bloqueio: string | null = null;
+
+    if (n.descartada === 1) bloqueio = 'Está na lixeira — recupere antes.';
+    else if (!STATUS_PERMITIDOS[acao].includes(n.status)) {
+      bloqueio =
+        n.status === 'enviada_financeiro'
+          ? 'Já foi ao financeiro.'
+          : n.status === 'autorizada'
+            ? 'Já está autorizada.'
+            : `Situação "${n.status}" não permite esta ação.`;
+    } else if (acao === 'trocar_aprovador' && n.guia_ativa) {
+      // Trocar destino de nota já em guia ativa não é bloqueio de integridade,
+      // mas merece aviso alto (a guia congelou valor e fornecedor).
+      avisos.push(`Está na guia de pagamento ${n.guia_ativa}.`);
+    }
+
+    if (n.fornecedor_estado === 'bloqueado') avisos.push('Fornecedor BLOQUEADO no cadastro.');
+    else if (n.fornecedor_estado === 'inativo') avisos.push('Fornecedor marcado como inativo.');
+
+    if (acao === 'autorizar_admin') {
+      if (n.guia_ativa) avisos.push(`Já está na guia ${n.guia_ativa}.`);
+      const r = recusas.get(n.id);
+      if (r) {
+        avisos.push(
+          `Parecida com a nota ${r.numero ?? 's/nº'} que JÁ FOI RECUSADA${r.motivo ? ` — "${r.motivo}"` : ''}.`
+        );
+      }
+      if (n.status === 'recusada') avisos.push('Esta nota foi recusada pelo aprovador.');
+    }
+
+    if (acao === 'trocar_aprovador') {
+      const jaEstaLa =
+        destino === 'estoque' ? n.rota_estoque === 1 : n.gestor_id === destino;
+      if (jaEstaLa && !bloqueio) bloqueio = 'Já está com este destino.';
+      if (n.status === 'enviada_gestor' && !bloqueio) {
+        avisos.push('Já enviada — o link atual será invalidado e ela volta pra "Recebida".');
+      }
+    }
+
+    return {
+      id: n.id,
+      numero: n.numero,
+      emitente_nome: n.emitente_nome,
+      valor: n.valor,
+      status: n.status,
+      gestor_nome: n.gestor_nome ?? (n.rota_estoque === 1 ? 'Estoque' : null),
+      ok: bloqueio === null,
+      bloqueio,
+      avisos,
+    };
+  });
+
+  // Id pedido que não existe mais no banco entra como bloqueado (honestidade:
+  // o plano tem que ter uma linha por nota selecionada).
+  const vistos = new Set(linhas.map((l) => l.id));
+  for (const id of lidos.ids) {
+    if (!vistos.has(id)) {
+      itens.push({
+        id,
+        numero: null,
+        emitente_nome: null,
+        valor: null,
+        status: 'inexistente',
+        gestor_nome: null,
+        ok: false,
+        bloqueio: 'Nota não encontrada (excluída?).',
+        avisos: [],
+      });
+    }
+  }
+
+  return c.json({
+    ok: true,
+    acao,
+    destino: destino || null,
+    destino_nome: destinoNome,
+    itens,
+    resumo: {
+      total: itens.length,
+      aplicaveis: itens.filter((i) => i.ok).length,
+      bloqueadas: itens.filter((i) => !i.ok).length,
+      com_aviso: itens.filter((i) => i.ok && i.avisos.length > 0).length,
+    },
+  });
+});
+
+// POST /api/notas/aplicar-lote — { acao, destino?, escopo?, observacao?,
+// itens: [{id, status}] } — executa o plano JÁ MOSTRADO. Cada item traz o
+// status que apareceu na tela; o UPDATE é guardado por ele.
+notasRouter.post('/aplicar-lote', async (c) => {
+  const usuario = c.get('usuario');
+  let corpo: {
+    acao?: unknown;
+    destino?: unknown;
+    escopo?: unknown;
+    observacao?: unknown;
+    itens?: unknown;
+  };
+  try {
+    corpo = await c.req.json();
+  } catch {
+    return c.json({ ok: false, erro: 'Envie os dados em JSON.' }, 400);
+  }
+  const acao = corpo.acao as AcaoLote;
+  if (!ACOES_LOTE.includes(acao)) return c.json({ ok: false, erro: 'Ação de lote desconhecida.' }, 400);
+
+  const brutos = Array.isArray(corpo.itens) ? corpo.itens : [];
+  if (brutos.length === 0) return c.json({ ok: false, erro: 'Nada pra aplicar.' }, 400);
+  if (brutos.length > MAX_LOTE) return c.json({ ok: false, erro: `No máximo ${MAX_LOTE} notas por vez.` }, 400);
+  const itens: { id: string; status: string }[] = [];
+  for (const b of brutos) {
+    const o = b as { id?: unknown; status?: unknown };
+    if (typeof o?.id !== 'string' || typeof o?.status !== 'string') {
+      return c.json({ ok: false, erro: 'Item inválido no plano (id/status).' }, 400);
+    }
+    itens.push({ id: o.id, status: o.status });
+  }
+
+  const agora = new Date().toISOString();
+  const aplicadas: string[] = [];
+  const divergentes: { id: string; motivo: string }[] = [];
+
+  if (acao === 'trocar_aprovador') {
+    const destino = typeof corpo.destino === 'string' ? corpo.destino.trim() : '';
+    if (destino === '') return c.json({ ok: false, erro: 'Escolha o aprovador de destino.' }, 400);
+    const paraEstoque = destino === 'estoque';
+    let ehManutencao = 0;
+    if (!paraEstoque) {
+      const g = await c.env.DB.prepare('SELECT tipo FROM gestores WHERE id = ? AND ativo = 1')
+        .bind(destino)
+        .first<{ tipo: string }>();
+      if (!g) return c.json({ ok: false, erro: 'Aprovador não encontrado ou inativo.' }, 400);
+      ehManutencao = g.tipo === 'manutencao' ? 1 : 0;
+    }
+
+    for (const item of itens) {
+      // Guardado pelo status DO PLANO: mudou no meio → não aplica.
+      const r = paraEstoque
+        ? await c.env.DB.prepare(
+            `UPDATE notas SET rota_estoque = 1, gestor_id = NULL, placa_ausente = 0,
+                    status = CASE WHEN status = 'enviada_gestor' THEN 'recebida' ELSE status END,
+                    motivo_roteamento = 'ROTA_ESTOQUE', motivo_roteamento_ref = NULL,
+                    atualizada_em = ?
+              WHERE id = ? AND status = ? AND descartada = 0`
+          )
+            .bind(agora, item.id, item.status)
+            .run()
+        : await c.env.DB.prepare(
+            `UPDATE notas
+                SET gestor_id = ?, rota_estoque = 0,
+                    placa_ausente = CASE WHEN placa IS NULL AND ? = 1
+                                          AND COALESCE((SELECT placa_dispensada FROM fornecedores WHERE cnpj = notas.emitente_cnpj), 0) = 0
+                                         THEN 1 ELSE 0 END,
+                    status = CASE WHEN status = 'enviada_gestor' THEN 'recebida' ELSE status END,
+                    motivo_roteamento = 'OVERRIDE_LOTE', motivo_roteamento_ref = NULL,
+                    atualizada_em = ?
+              WHERE id = ? AND status = ? AND descartada = 0`
+          )
+            .bind(destino, ehManutencao, agora, item.id, item.status)
+            .run();
+
+      if (r.meta.changes !== 1) {
+        divergentes.push({ id: item.id, motivo: 'mudou desde o plano — não foi alterada' });
+        continue;
+      }
+      aplicadas.push(item.id);
+      // Trocar destino mata o link antigo (ele dá acesso à FILA do gestor).
+      await c.env.DB.batch([
+        c.env.DB.prepare(
+          `UPDATE tokens SET status = 'invalidado' WHERE nota_id = ? AND status = 'ativo'`
+        ).bind(item.id),
+        c.env.DB.prepare(
+          `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+           VALUES (?, ?, 'nota_editada', ?, ?, ?, ?)`
+        ).bind(
+          crypto.randomUUID(),
+          item.id,
+          JSON.stringify({
+            origem: 'lote',
+            por: usuario.nome,
+            campo: paraEstoque ? 'rota_estoque' : 'gestor_id',
+            depois: paraEstoque ? 'estoque' : destino,
+          }),
+          c.req.header('cf-connecting-ip') ?? null,
+          c.req.header('user-agent') ?? null,
+          agora
+        ),
+      ]);
+    }
+
+    // Escopo "padrão": além das notas, grava o padrão dos fornecedores
+    // envolvidos (mesma distinção do 9.2, agora em massa).
+    let padroesDefinidos = 0;
+    if (corpo.escopo === 'padrao' && aplicadas.length > 0) {
+      const linhas = await carregarLinhasDoLote(c.env.DB, aplicadas);
+      const cnpjs = [...new Set(linhas.map((l) => l.emitente_cnpj).filter((x): x is string => !!x))];
+      for (const cnpj of cnpjs) {
+        const r = await c.env.DB.prepare(
+          `UPDATE fornecedores SET destinatario_id = ?, rota_estoque = ?, atualizado_em = ? WHERE cnpj = ?`
+        )
+          .bind(paraEstoque ? null : destino, paraEstoque ? 1 : 0, agora, cnpj)
+          .run();
+        padroesDefinidos += r.meta.changes ?? 0;
+      }
+      if (padroesDefinidos > 0) {
+        await c.env.DB.prepare(
+          `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+           VALUES (?, NULL, 'fornecedor_editado', ?, ?, ?, ?)`
+        ).bind(
+          crypto.randomUUID(),
+          JSON.stringify({
+            acao: 'padrao_definido_em_lote',
+            por: usuario.nome,
+            para: paraEstoque ? 'estoque' : destino,
+            fornecedores: padroesDefinidos,
+          }),
+          c.req.header('cf-connecting-ip') ?? null,
+          c.req.header('user-agent') ?? null,
+          agora
+        ).run();
+      }
+    }
+
+    return c.json({
+      ok: true,
+      acao,
+      aplicadas: aplicadas.length,
+      divergentes,
+      padroes_definidos: padroesDefinidos,
+    });
+  }
+
+  // --- autorizar_admin em lote ---
+  const observacao =
+    typeof corpo.observacao === 'string' && corpo.observacao.trim() !== ''
+      ? corpo.observacao.trim().slice(0, 500)
+      : null;
+
+  for (const item of itens) {
+    // Mesma transição da rota de nota única (inclusive o cuidado de NÃO gravar
+    // respondida_em/ressalva: SLA e score medem o GESTOR, não o admin), só que
+    // guardada TAMBÉM pelo status do plano.
+    const r = await c.env.DB.prepare(
+      `UPDATE notas SET status = 'autorizada', motivo_recusa = NULL, decisao_origem = 'admin',
+              decidido_por = ?, atualizada_em = ?
+        WHERE id = ? AND status = ? AND descartada = 0`
+    )
+      .bind(usuario.nome, agora, item.id, item.status)
+      .run();
+    if (r.meta.changes !== 1) {
+      divergentes.push({ id: item.id, motivo: 'mudou desde o plano — não foi autorizada' });
+      continue;
+    }
+    aplicadas.push(item.id);
+    const detalhes: Record<string, unknown> = { origem: 'admin', por: usuario.nome, lote: true };
+    if (observacao) detalhes.observacao = observacao;
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        `UPDATE tokens SET status = 'invalidado' WHERE nota_id = ? AND status = 'ativo'`
+      ).bind(item.id),
+      c.env.DB.prepare(
+        `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+         VALUES (?, ?, 'autorizada', ?, ?, ?, ?)`
+      ).bind(
+        crypto.randomUUID(),
+        item.id,
+        JSON.stringify(detalhes),
+        c.req.header('cf-connecting-ip') ?? null,
+        c.req.header('user-agent') ?? null,
+        agora
+      ),
+    ]);
+  }
+
+  return c.json({ ok: true, acao, aplicadas: aplicadas.length, divergentes });
+});
+
 notasRouter.post('/enviar-lote', async (c) => {
   if (!c.env.TOKEN_SECRET) {
     console.error('TOKEN_SECRET não configurado no Worker');
@@ -5010,9 +5656,12 @@ notasRouter.post('/enviar-lote', async (c) => {
     // gestor_id (sem recalcular placa_ausente — a exigência de placa segue o
     // fornecedor/nota, não a região do suplente).
     const setEstoque = marcarEstoque ? ', estoque = 1' : '';
+    // Item 3 — carimbo de proveniência: quando o destino MUDA aqui, o motivo
+    // antigo deixa de valer. Override do lote e delegação carimbam o seu.
     const cmdStatus = override
       ? c.env.DB.prepare(
-          `UPDATE notas SET status = 'enviada_gestor', gestor_id = ?, placa_ausente = ?, motivo_recusa = NULL, respondida_em = NULL${setEstoque}, atualizada_em = ?
+          `UPDATE notas SET status = 'enviada_gestor', gestor_id = ?, placa_ausente = ?, motivo_recusa = NULL, respondida_em = NULL${setEstoque},
+                  motivo_roteamento = 'OVERRIDE_LOTE', motivo_roteamento_ref = NULL, atualizada_em = ?
             WHERE id = ? AND status IN ('recebida', 'enviada_gestor', 'recusada')`
         ).bind(
           destinoId,
@@ -5026,9 +5675,10 @@ notasRouter.post('/enviar-lote', async (c) => {
         )
       : delegacao
         ? c.env.DB.prepare(
-            `UPDATE notas SET status = 'enviada_gestor', gestor_id = ?, motivo_recusa = NULL, respondida_em = NULL${setEstoque}, atualizada_em = ?
+            `UPDATE notas SET status = 'enviada_gestor', gestor_id = ?, motivo_recusa = NULL, respondida_em = NULL${setEstoque},
+                    motivo_roteamento = 'DELEGACAO', motivo_roteamento_ref = ?, atualizada_em = ?
               WHERE id = ? AND status IN ('recebida', 'enviada_gestor', 'recusada')`
-          ).bind(destinoId, agora, nota.id)
+          ).bind(destinoId, delegacao.suplente_nome, agora, nota.id)
         : c.env.DB.prepare(
             `UPDATE notas SET status = 'enviada_gestor', motivo_recusa = NULL, respondida_em = NULL${setEstoque}, atualizada_em = ?
               WHERE id = ? AND status IN ('recebida', 'enviada_gestor', 'recusada')`

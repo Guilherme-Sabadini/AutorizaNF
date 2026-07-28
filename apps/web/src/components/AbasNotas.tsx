@@ -7,7 +7,7 @@ import { NavLink } from 'react-router-dom'
 const ABAS = [
   { to: '/notas', label: 'Todas as notas' },
   { to: '/autorizados', label: 'Autorizados' },
-  { to: '/lixeira', label: '♻️ Lixeira' },
+  { to: '/lixeira', label: 'Lixeira' },
 ]
 
 export default function AbasNotas() {

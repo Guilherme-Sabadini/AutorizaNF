@@ -3,7 +3,17 @@
 // em quais modelos/placas já foi aplicada e os apelidos que cada fornecedor
 // usa (auditável: dá pra ver o que foi fundido e desfazer na tela Itens).
 import { Link, useParams } from 'react-router-dom'
-import { ArrowLeft, Barcode, SealCheck, Tag } from '@phosphor-icons/react'
+import {
+  ArrowLeft,
+  ArrowRight,
+  Barcode,
+  Receipt,
+  SealCheck,
+  Storefront,
+  Tag,
+  TrendUp,
+  Truck,
+} from '@phosphor-icons/react'
 import { useItemCusto } from '../hooks/queries'
 import { GraficoLinhaMeses } from '../components/GraficosCusto'
 
@@ -109,7 +119,7 @@ export default function ItemCusto() {
 
       {/* Série de preço */}
       <div className="card p-6">
-        <p className="text-sm font-semibold">📈 Preço mês a mês (mediana{resumo.unidade ? ` por ${resumo.unidade}` : ''})</p>
+        <p className="text-sm font-semibold"><TrendUp size={14} className="inline align-[-0.15em]" /> Preço mês a mês (mediana{resumo.unidade ? ` por ${resumo.unidade}` : ''})</p>
         <div className="mt-3">
           <GraficoLinhaMeses serie={serie} />
         </div>
@@ -117,7 +127,7 @@ export default function ItemCusto() {
 
       {/* Por fornecedor */}
       <div className="card p-6">
-        <p className="text-sm font-semibold">🏪 Por fornecedor (do mais barato ao mais caro)</p>
+        <p className="text-sm font-semibold"><Storefront size={14} className="inline align-[-0.15em]" /> Por fornecedor (do mais barato ao mais caro)</p>
         {fornecedores.length === 0 ? (
           <p className="mt-3 text-sm text-[var(--texto-2)]">Sem compras com preço nesta unidade.</p>
         ) : (
@@ -138,7 +148,7 @@ export default function ItemCusto() {
                     <td className="py-2 pr-4">{f.nome ?? f.raiz}</td>
                     <td className="py-2 pr-4 text-right tabular-nums font-medium">{reais(f.mediana)}</td>
                     <td className={`py-2 pr-4 text-right tabular-nums ${f.pct_vs_melhor > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
-                      {f.pct_vs_melhor > 0 ? `+${f.pct_vs_melhor}%` : 'melhor 🏆'}
+                      {f.pct_vs_melhor > 0 ? `+${f.pct_vs_melhor}%` : 'melhor '}
                     </td>
                     <td className="py-2 pr-4 text-right tabular-nums">{f.compras}</td>
                     <td className="py-2 text-right tabular-nums">{reais(f.ultimo_preco)} · {dataCurta(f.ultima_data)}</td>
@@ -153,9 +163,9 @@ export default function ItemCusto() {
       {/* Aplicação conhecida */}
       {modelos.length > 0 && (
         <div className="card p-6">
-          <p className="text-sm font-semibold">🚚 Onde essa peça já foi aplicada</p>
+          <p className="text-sm font-semibold"><Truck size={14} className="inline align-[-0.15em]" /> Onde essa peça já foi aplicada</p>
           <p className="mt-1 text-xs text-[var(--texto-2)]">
-            Aprendido do próprio histórico (nota → placa → modelo). É a base da comparação justa
+            Aprendido do próprio histórico (nota <ArrowRight size={13} className="inline align-[-0.15em]" /> placa <ArrowRight size={13} className="inline align-[-0.15em]" /> modelo). É a base da comparação justa
             por modelo.
           </p>
           <div className="mt-3 flex flex-wrap gap-2">
@@ -170,7 +180,7 @@ export default function ItemCusto() {
 
       {/* Todas as compras */}
       <div className="card p-6">
-        <p className="text-sm font-semibold">🧾 Todas as compras (mais recente primeiro)</p>
+        <p className="text-sm font-semibold"><Receipt size={14} className="inline align-[-0.15em]" /> Todas as compras (mais recente primeiro)</p>
         <div className="mt-3 overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
@@ -207,7 +217,7 @@ export default function ItemCusto() {
 
       {/* Apelidos */}
       <div className="card p-6">
-        <p className="text-sm font-semibold">🏷️ Como cada fornecedor escreve o nome</p>
+        <p className="text-sm font-semibold"><Tag size={14} className="inline align-[-0.15em]" /> Como cada fornecedor escreve o nome</p>
         <p className="mt-1 text-xs text-[var(--texto-2)]">
           As descrições cruas que apontam pra este item — dá pra auditar o que foi agrupado (e
           separar na tela Itens, se algo estiver errado).

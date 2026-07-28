@@ -6,15 +6,19 @@
 //      ENTÃO: aprovador/categoria/vencimento/estoque/auto-aprovação com TETO);
 //   4. Relatório do que foi auto-aprovado no período (freio 5).
 import {
+  CheckCircle,
+  Flask,
   Lightning,
   Package,
   Ruler,
+  Warning,
 } from '@phosphor-icons/react'
 import { useEffect, useState } from 'react'
 import SelectBonito from '../components/SelectBonito'
 import { toast } from 'sonner'
 import {
   alternarAtivaRegra,
+  backtestRegra,
   criarRegra,
   editarRegra,
   excluirRegra,
@@ -27,6 +31,7 @@ import {
   type Fornecedor,
   type RegraApi,
   type RegraCorpo,
+  type ResultadoBacktest,
 } from '../lib/api'
 import { useConfiguracoes, useGestores, useSalvarConfiguracoes } from '../hooks/queries'
 import { cnpj as fmtCnpj, dataHoraBr, dinheiro } from '../lib/formato'
@@ -123,6 +128,9 @@ export default function Regras() {
   const [relatorio, setRelatorio] = useState<AutoAprovadaItem[]>([])
   const [carregando, setCarregando] = useState(true)
   const [emAcao, setEmAcao] = useState(false)
+  // Item 4 — backtest do rascunho contra o histórico (só simulação)
+  const [testando, setTestando] = useState(false)
+  const [backtest, setBacktest] = useState<ResultadoBacktest | null>(null)
 
   // Form (null = fechado; ''= criando; id = editando)
   const [editandoId, setEditandoId] = useState<string | null>(null)
@@ -258,6 +266,22 @@ export default function Regras() {
       entao_estoque: form.entao_estoque ? 1 : 0,
       entao_auto_aprovar: form.entao_auto_aprovar ? 1 : 0,
       entao_auto_teto: autoTeto,
+    }
+  }
+
+  // Item 4 — simula a regra contra o histórico. Não grava nada; o resultado
+  // fica na tela até o admin mexer no formulário de novo.
+  async function testar() {
+    const corpo = montarCorpo()
+    if (!corpo) return
+    setTestando(true)
+    setBacktest(null)
+    try {
+      setBacktest(await backtestRegra(corpo))
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setTestando(false)
     }
   }
 
@@ -615,9 +639,96 @@ export default function Regras() {
             )}
           </div>
 
+          {/* Item 4 — BACKTEST: a regra deixa de nascer cega. Roda contra o
+              histórico JÁ DECIDIDO e mostra o efeito ANTES de salvar — com o
+              freio que faltava: "e dessas, N você recusou na época". */}
+          {backtest && (
+            <div
+              className={`mt-5 rounded-2xl border p-4 ${
+                backtest.auto_apesar_de_recusada > 0
+                  ? 'border-red-200 bg-red-50'
+                  : backtest.recusadas_na_epoca > 0
+                    ? 'border-amber-200 bg-amber-50'
+                    : 'border-[var(--separador)] bg-[var(--fundo-sutil)]'
+              }`}
+            >
+              <p className="text-sm font-semibold text-[var(--texto)]">
+                Teste contra os últimos {backtest.dias} dias ({backtest.analisadas} notas já
+                decididas)
+              </p>
+              <p className="mt-1 text-sm text-[var(--texto-medio)]">
+                Teria casado com <strong>{backtest.casadas}</strong> nota
+                {backtest.casadas === 1 ? '' : 's'} ({dinheiro(backtest.soma)})
+                {backtest.auto_aprovaria > 0 && (
+                  <>
+                    {' '}
+                    · auto-aprovaria <strong>{backtest.auto_aprovaria}</strong> (
+                    {dinheiro(backtest.soma_auto)})
+                  </>
+                )}
+              </p>
+              {backtest.recusadas_na_epoca > 0 ? (
+                <p
+                  className={`mt-2 text-sm font-semibold ${
+                    backtest.auto_apesar_de_recusada > 0 ? 'text-red-800' : 'text-amber-900'
+                  }`}
+                >
+                  <Warning size={14} weight="fill" className="mr-1 inline align-[-0.15em]" />
+                  E dessas, <strong>{backtest.recusadas_na_epoca}</strong> você RECUSOU na época
+                  {backtest.auto_apesar_de_recusada > 0 && (
+                    <>
+                      {' '}
+                      — e a regra teria AUTO-APROVADO {backtest.auto_apesar_de_recusada} delas
+                    </>
+                  )}
+                  .
+                </p>
+              ) : (
+                backtest.casadas > 0 && (
+                  <p className="mt-2 text-sm text-emerald-800">
+                    <CheckCircle size={14} weight="fill" className="mr-1 inline align-[-0.15em]" />
+                    Nenhuma das que casaram foi recusada por você no período.
+                  </p>
+                )
+              )}
+              {backtest.exemplos_recusadas.length > 0 && (
+                <ul className="mt-2 space-y-1 text-xs text-[var(--texto-2)]">
+                  {backtest.exemplos_recusadas.map((n) => (
+                    <li key={n.id}>
+                      • {n.emitente_nome ?? '(sem emitente)'} NF {n.numero ?? 's/nº'} ·{' '}
+                      {dinheiro(n.valor)}
+                      {n.motivo_recusa ? ` — “${n.motivo_recusa}”` : ''}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {backtest.casadas === 0 && (
+                <p className="mt-2 text-sm text-[var(--texto-2)]">
+                  Nenhuma nota do histórico casaria com estas condições — confira se elas não
+                  estão restritas demais.
+                </p>
+              )}
+            </div>
+          )}
+
           <div className="mt-5 flex flex-wrap items-center gap-3">
             <button type="button" onClick={salvar} disabled={emAcao} className="btn-primary px-6">
               {emAcao ? 'Salvando…' : 'Salvar regra'}
+            </button>
+            <button
+              type="button"
+              onClick={testar}
+              disabled={emAcao || testando}
+              title="Roda esta regra contra as notas já decididas — não altera nada"
+              className="rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] px-5 py-2 text-sm font-semibold text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil)] disabled:opacity-50"
+            >
+              {testando ? (
+                'Testando…'
+              ) : (
+                <>
+                  <Flask size={15} className="mr-1 inline align-[-0.15em]" /> Testar no histórico
+                </>
+              )}
             </button>
             <button
               type="button"
@@ -666,7 +777,7 @@ export default function Regras() {
                     )}
                     {r.entao_auto_aprovar === 1 && (
                       <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
-                        ⚡ auto até {r.entao_auto_teto !== null ? dinheiro(r.entao_auto_teto) : '?'}
+                        <Lightning size={11} weight="fill" className="inline align-[-0.1em]" /> auto até {r.entao_auto_teto !== null ? dinheiro(r.entao_auto_teto) : '?'}
                       </span>
                     )}
                   </p>

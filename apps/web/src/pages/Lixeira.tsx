@@ -9,14 +9,15 @@ import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
 import {
   ArrowCounterClockwise,
+  ArrowsLeftRight,
+  Buildings,
+  Check,
   DownloadSimple,
   FileX,
   GasPump,
   Prohibit,
   Recycle,
   Truck,
-  ArrowsLeftRight,
-  Buildings,
 } from '@phosphor-icons/react'
 import {
   caminhoXmlDescarte,
@@ -108,7 +109,7 @@ function CartaoDescarte({
             </span>
             {recuperado && (
               <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">
-                ✓ recuperada
+                <Check size={12} weight="bold" className="inline align-[-0.1em]" /> recuperada
               </span>
             )}
             {d.visto_vezes > 1 && (

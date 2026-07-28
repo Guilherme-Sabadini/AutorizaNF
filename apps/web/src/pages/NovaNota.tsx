@@ -1,5 +1,6 @@
 import {
   Buildings,
+  Check,
   Lightning,
   Package,
   Prohibit,
@@ -522,7 +523,7 @@ export default function NovaNota() {
       const { nota, auto_aprovada } = await criarNota({ arquivo, boleto, dados })
       if (auto_aprovada) {
         // Fase 4: dinheiro nunca é aprovado em silêncio — avisa em destaque
-        toast.success('⚡ Nota cadastrada e AUTO-APROVADA por regra — já está na fila a pagar.', {
+        toast.success(' Nota cadastrada e AUTO-APROVADA por regra — já está na fila a pagar.', {
           duration: 8000,
         })
       } else {
@@ -961,12 +962,12 @@ export default function NovaNota() {
             {/* De onde veio a sugestão automática */}
             {analise && analise.gestor_sugerido_id && analise.origem_sugestao === 'fornecedor' && (
               <p className="mt-2 text-xs text-blue-700">
-                ✓ Sugerido pelo histórico deste fornecedor.
+                <Check size={12} weight="bold" className="inline align-[-0.1em]" /> Sugerido pelo histórico deste fornecedor.
               </p>
             )}
             {analise && analise.gestor_sugerido_id && analise.origem_sugestao === 'filial' && (
               <p className="mt-2 text-xs text-blue-700">
-                ✓ Sugerido pelo histórico de outra unidade deste grupo (mesma
+                <Check size={12} weight="bold" className="inline align-[-0.1em]" /> Sugerido pelo histórico de outra unidade deste grupo (mesma
                 raiz de CNPJ).
               </p>
             )}
@@ -978,7 +979,7 @@ export default function NovaNota() {
             )}
             {analise && analise.gestor_sugerido_id && analise.origem_sugestao === 'regra' && (
               <p className="mt-2 text-xs text-blue-700">
-                ✓ Definido pela regra “{analise.regra_aplicada?.nome}” (tela Regras).
+                <Check size={12} weight="bold" className="inline align-[-0.1em]" /> Definido pela regra “{analise.regra_aplicada?.nome}” (tela Regras).
               </p>
             )}
             {analise && analise.gestor_sugerido_id === null && (
@@ -1008,7 +1009,7 @@ export default function NovaNota() {
                 }`}
                 opcoes={[
                   { valor: '', label: 'Selecione o destinatário…' },
-                  { valor: ROTA_ESTOQUE, label: '📦 Estoque (fila compartilhada)' },
+                  { valor: ROTA_ESTOQUE, label: 'Estoque (fila compartilhada)' },
                   ...gestores.map((g) => ({ valor: g.id, label: rotuloDestinatario(g) })),
                 ]}
               />
@@ -1065,10 +1066,10 @@ export default function NovaNota() {
                 {vencimentoOrigem && boletoVencimento && (
                   <p className="mt-1 text-xs text-blue-700">
                     {vencimentoOrigem === 'documento'
-                      ? '✓ Lido do próprio documento (duplicata/observação) — ajuste se precisar.'
+                      ? ' Lido do próprio documento (duplicata/observação) — ajuste se precisar.'
                       : vencimentoOrigem === 'regra'
-                        ? '✓ Sugerido por uma regra do motor (tela Regras) — ajuste se precisar.'
-                        : '✓ Sugerido pela condição de pagamento do fornecedor — ajuste se precisar.'}
+                        ? 'Sugerido por uma regra do motor (tela Regras) — ajuste se precisar.'
+                        : ' Sugerido pela condição de pagamento do fornecedor — ajuste se precisar.'}
                   </p>
                 )}
               </div>
@@ -1107,7 +1108,7 @@ export default function NovaNota() {
               />
               {categoriaSugerida && categoria === categoriaSugerida && (
                 <p className="mt-1 text-xs text-blue-700">
-                  ✓ Categoria padrão deste fornecedor — troque se precisar.
+                  <Check size={12} weight="bold" className="inline align-[-0.1em]" /> Categoria padrão deste fornecedor — troque se precisar.
                 </p>
               )}
               <p className="mt-1 text-xs text-[var(--texto-2)]">

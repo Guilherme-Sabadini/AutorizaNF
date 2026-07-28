@@ -1,4 +1,7 @@
 import {
+  ArrowRight,
+  Buildings,
+  FileText,
   MagnifyingGlass,
 } from '@phosphor-icons/react'
 import { useEffect, useRef, useState } from 'react'
@@ -126,10 +129,12 @@ export default function BuscaGlobal({
     }
   }
 
-  const ICONE: Record<Item['tipo'], string> = {
-    area: '➜',
-    nota: '📄',
-    fornecedor: '🏢',
+  // Ícone por tipo de resultado — componentes Phosphor (regra do projeto:
+  // nenhum emoji na interface).
+  const ICONE: Record<Item['tipo'], typeof FileText> = {
+    area: ArrowRight,
+    nota: FileText,
+    fornecedor: Buildings,
   }
 
   let indiceGlobal = -1
@@ -147,7 +152,10 @@ export default function BuscaGlobal({
         }`}
       >
         <span aria-hidden className="text-base">
-          {ICONE[item.tipo]}
+          {(() => {
+            const Icone = ICONE[item.tipo]
+            return <Icone size={16} className="text-[var(--texto-2)]" />
+          })()}
         </span>
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm font-medium text-[var(--texto)]">{item.rotulo}</span>
@@ -229,8 +237,8 @@ export default function BuscaGlobal({
         </div>
 
         <div className="flex items-center justify-between border-t border-[var(--separador)] px-4 py-2 text-xs text-[var(--texto-3)]">
-          <span>↑↓ navegar · Enter abrir · Esc fechar</span>
-          <span>⌘K / Ctrl+K</span>
+          <span>setas navegam · Enter abre · Esc fecha</span>
+          <span>Ctrl+K</span>
         </div>
       </div>
     </div>

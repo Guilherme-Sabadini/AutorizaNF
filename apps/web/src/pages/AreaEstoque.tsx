@@ -4,6 +4,7 @@
 // código de estoque (quando pedido) e AUTORIZAR (aprovador final → vai pro
 // financeiro) ou RECUSAR (com motivo). Operador+ também acessa pra conferir.
 import {
+  CaretUp,
   CheckCircle,
   FileText,
   Package,
@@ -275,7 +276,7 @@ function CartaoNota({
           {nota.emitente_nome ?? 'Nota'}
           {nota.numero ? ` · Nº ${nota.numero}` : ''}
         </span>
-        <span className="shrink-0 text-xs text-blue-600">Recolher ⌃</span>
+        <span className="shrink-0 text-xs text-blue-600">Recolher <CaretUp size={11} className="inline align-[-0.1em]" /></span>
       </button>
       <div className="p-4 sm:p-5">
         {nota.resumo_ia && (

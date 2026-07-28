@@ -13,6 +13,7 @@
 // pelo WhatsApp DO ADMIN (wa.me) até a C6 (Cloud API) chegar.
 import { Hono } from 'hono';
 import { lerConfiguracoes } from '../lib/configuracoes';
+import { NIVEL_POR_TIPO, type TipoAviso } from '../lib/avisos';
 import { montarLinkWhatsAppCobranca } from '../lib/notificacao';
 import { gerarToken, hashToken, VALIDADE_TOKEN_MS, normalizarBaseUrl } from '../lib/tokens';
 
@@ -25,6 +26,13 @@ type Bindings = {
 
 const mesaRouter = new Hono<{ Bindings: Bindings }>();
 
+/** Tipos de aviso que são LOG (item 6) — não contam como pendência na Mesa.
+ *  Derivado de lib/avisos.ts, que é a única fonte dos níveis. */
+const TIPOS_LOG_SQL = (Object.keys(NIVEL_POR_TIPO) as TipoAviso[])
+  .filter((t) => NIVEL_POR_TIPO[t] === 'log')
+  .map((t) => `'${t}'`)
+  .join(',');
+
 const DIA_MS = 24 * 60 * 60 * 1000;
 
 function idadeDias(iso: string | null): number {
@@ -33,6 +41,137 @@ function idadeDias(iso: string | null): number {
   if (!Number.isFinite(t)) return 0;
   return Math.max(0, Math.floor((Date.now() - t) / DIA_MS));
 }
+
+// ---------------------------------------------------------------------------
+// "ESTOU ESPERANDO" (item 2 do plano de automação) — o AGING DE APROVAÇÃO.
+//
+// O sistema já tinha o aging de PAGAMENTO (semáforo de vencimento). Faltava o
+// outro, que o setor documenta como o buraco clássico: "nota presa em
+// aprovação é invisível no aging até ser lançada". Aqui ela deixa de ser.
+//
+// Não é tela nova (a regra da casa é não criar terceira superfície): é o bloco
+// 2 da Mesa turbinado — mesma pergunta, agora com FAIXAS DE IDADE, a lista de
+// notas por aprovador e a régua do setor (70–80% deveria estar "em dia";
+// acima de 20% atrasado é bandeira vermelha).
+//
+// Idade = desde o ÚLTIMO LINK gerado (tokens.criado_em), o mesmo sinal que o
+// SLA e o aviso `sla_parada` usam — não `atualizada_em`, que muda a cada
+// edição boba. Sem token (nota que entrou na fila pela página fixa), cai em
+// atualizada_em.
+// ---------------------------------------------------------------------------
+
+/** Faixas do aging de aprovação (dias esperando resposta). */
+export const FAIXAS_ESPERA = [
+  { chave: 'em_dia', rotulo: '0–2 dias', ate: 2 },
+  { chave: 'atencao', rotulo: '3–7 dias', ate: 7 },
+  { chave: 'atrasado', rotulo: '8–15 dias', ate: 15 },
+  { chave: 'critico', rotulo: '15+ dias', ate: Infinity },
+] as const;
+
+export function faixaDaEspera(dias: number): (typeof FAIXAS_ESPERA)[number]['chave'] {
+  for (const f of FAIXAS_ESPERA) if (dias <= f.ate) return f.chave;
+  return 'critico';
+}
+
+// GET /api/mesa/esperando — o que saiu da minha mão, pra quem, desde quando.
+mesaRouter.get('/esperando', async (c) => {
+  const { results } = await c.env.DB.prepare(
+    `SELECT n.id, n.numero, n.emitente_nome, n.valor, n.gestor_id,
+            g.nome AS gestor_nome, g.tipo AS gestor_tipo, g.whatsapp AS gestor_whatsapp,
+            COALESCE((SELECT MAX(t.criado_em) FROM tokens t WHERE t.nota_id = n.id), n.atualizada_em)
+              AS esperando_desde
+       FROM notas n LEFT JOIN gestores g ON g.id = n.gestor_id
+      WHERE n.status = 'enviada_gestor' AND n.descartada = 0
+      ORDER BY esperando_desde ASC`
+  ).all<{
+    id: string;
+    numero: string | null;
+    emitente_nome: string | null;
+    valor: number | null;
+    gestor_id: string | null;
+    gestor_nome: string | null;
+    gestor_tipo: string | null;
+    gestor_whatsapp: string | null;
+    esperando_desde: string | null;
+  }>();
+
+  type Grupo = {
+    gestor_id: string | null;
+    gestor_nome: string | null;
+    gestor_tipo: string | null;
+    tem_whatsapp: boolean;
+    total: number;
+    soma: number;
+    dias_mais_antiga: number;
+    faixas: Record<string, number>;
+    notas: {
+      id: string;
+      numero: string | null;
+      emitente_nome: string | null;
+      valor: number | null;
+      dias: number;
+      faixa: string;
+    }[];
+  };
+
+  const grupos = new Map<string, Grupo>();
+  const totalFaixas: Record<string, number> = { em_dia: 0, atencao: 0, atrasado: 0, critico: 0 };
+  let total = 0;
+  let soma = 0;
+
+  for (const n of results ?? []) {
+    const dias = idadeDias(n.esperando_desde);
+    const faixa = faixaDaEspera(dias);
+    const chave = n.gestor_id ?? 'sem-aprovador';
+    const g = grupos.get(chave) ?? {
+      gestor_id: n.gestor_id,
+      gestor_nome: n.gestor_nome,
+      gestor_tipo: n.gestor_tipo,
+      tem_whatsapp: !!n.gestor_whatsapp,
+      total: 0,
+      soma: 0,
+      dias_mais_antiga: 0,
+      faixas: { em_dia: 0, atencao: 0, atrasado: 0, critico: 0 },
+      notas: [],
+    };
+    g.total++;
+    g.soma += n.valor ?? 0;
+    g.faixas[faixa]++;
+    g.dias_mais_antiga = Math.max(g.dias_mais_antiga, dias);
+    // Teto por aprovador: a lista é pra AGIR, não pra rolar sem fim.
+    if (g.notas.length < 25) {
+      g.notas.push({
+        id: n.id,
+        numero: n.numero,
+        emitente_nome: n.emitente_nome,
+        valor: n.valor,
+        dias,
+        faixa,
+      });
+    }
+    grupos.set(chave, g);
+    totalFaixas[faixa]++;
+    total++;
+    soma += n.valor ?? 0;
+  }
+
+  // Régua do setor (Medius/GEP): 70–80% deveria estar no bucket "em dia";
+  // mais de 20% atrasado (8+ dias) é bandeira vermelha.
+  const atrasadas = totalFaixas.atrasado + totalFaixas.critico;
+  const pctEmDia = total > 0 ? Math.round((totalFaixas.em_dia / total) * 100) : 100;
+  const pctAtrasado = total > 0 ? Math.round((atrasadas / total) * 100) : 0;
+
+  return c.json({
+    ok: true,
+    total,
+    soma,
+    faixas: totalFaixas,
+    pct_em_dia: pctEmDia,
+    pct_atrasado: pctAtrasado,
+    bandeira_vermelha: pctAtrasado > 20,
+    grupos: [...grupos.values()].sort((a, b) => b.dias_mais_antiga - a.dias_mais_antiga),
+  });
+});
 
 // GET /api/mesa — os 4 blocos numa viagem só ao banco.
 mesaRouter.get('/', async (c) => {
@@ -83,7 +222,12 @@ mesaRouter.get('/', async (c) => {
     c.env.DB.prepare(
       `SELECT COUNT(*) AS q FROM descartes_importacao WHERE status = 'descartado' AND revisavel = 1`
     ),
-    c.env.DB.prepare(`SELECT COUNT(*) AS q FROM avisos WHERE status = 'aberto'`),
+    // Item 6 (podar o sino): a Mesa conta só aviso que PEDE AÇÃO. Contar log
+    // ("o estoque autorizou") inflava o bloco com 71% de coisa sem ação.
+    c.env.DB.prepare(
+      `SELECT COUNT(*) AS q FROM avisos
+        WHERE status = 'aberto' AND tipo NOT IN (${TIPOS_LOG_SQL})`
+    ),
   ]);
 
   const config = await lerConfiguracoes(c.env.DB);

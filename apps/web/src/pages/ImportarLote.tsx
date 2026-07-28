@@ -3,6 +3,7 @@
 // arquivo, IA nas NFS-e) e POST /notas (cadastra). Concorrência limitada pra
 // não sobrecarregar a IA. Revisão em lista antes de confirmar em bloco.
 import {
+  Buildings,
   Package,
   Prohibit,
   Truck,
@@ -107,7 +108,7 @@ const STATUS_INFO: Record<StatusItem, { label: string; cor: string }> = {
   duplicada: { label: 'Já cadastrada', cor: 'bg-yellow-100 text-yellow-800' },
   erro: { label: 'Não lida', cor: 'bg-red-100 text-red-700' },
   cadastrando: { label: 'Salvando…', cor: 'bg-blue-100 text-blue-700' },
-  cadastrada: { label: 'Cadastrada ✓', cor: 'bg-green-600 text-white' },
+  cadastrada: { label: 'Cadastrada ', cor: 'bg-green-600 text-white' },
 }
 
 export default function ImportarLote() {
@@ -238,7 +239,7 @@ export default function ImportarLote() {
       atualizarItem(item.id, {
         status: 'cadastrada',
         // Fase 4: auto-aprovação nunca é silenciosa — o item mostra o selo
-        mensagem: auto_aprovada ? '⚡ AUTO-APROVADA por regra — já está na fila a pagar' : null,
+        mensagem: auto_aprovada ? 'AUTO-APROVADA por regra — já está na fila a pagar' : null,
       })
     } catch (e) {
       // Duplicata barrada no salvar (Etapa 1) vira "Já cadastrada" com o link
@@ -447,7 +448,7 @@ export default function ImportarLote() {
                     )}
                     {item.possivelFilial && item.status !== 'duplicada' && (
                       <p className="mt-0.5 text-xs text-blue-700">
-                        🏢 Possível filial de{' '}
+                        <Buildings size={13} className="inline align-[-0.15em]" /> Possível filial de{' '}
                         {item.possivelFilial.nome ?? cnpj(item.possivelFilial.cnpj)} — ao
                         cadastrar, esta unidade ganha cadastro próprio agrupado.
                       </p>
@@ -470,7 +471,7 @@ export default function ImportarLote() {
                       classeGatilho={`w-full sm:w-56 ${!item.gestorId ? 'border-amber-300' : ''}`}
                       opcoes={[
                         { valor: '', label: 'Escolher destinatário…' },
-                        { valor: ROTA_ESTOQUE, label: '📦 Estoque (fila compartilhada)' },
+                        { valor: ROTA_ESTOQUE, label: 'Estoque (fila compartilhada)' },
                         ...gestores.map((g) => ({ valor: g.id, label: rotuloDestinatario(g) })),
                       ]}
                     />

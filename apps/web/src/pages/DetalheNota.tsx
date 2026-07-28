@@ -1,6 +1,9 @@
 import {
   Alarm,
+  ArrowLeft,
+  ArrowRight,
   ArrowUUpLeft,
+  Check,
   CheckCircle,
   ClipboardText,
   DownloadSimple,
@@ -13,6 +16,7 @@ import {
   Prohibit,
   Receipt,
   Robot,
+  Signature,
   Sparkle,
   SpeakerHigh,
   Trash,
@@ -71,6 +75,7 @@ import {
   cnpj,
   dataBr,
   dataHoraBr,
+  decisorTexto,
   dinheiro,
   statusVisual,
   TIPO_LABEL,
@@ -404,7 +409,7 @@ function EditorDadosNota({
               gestores.length === 0
                 ? [{ valor: form.gestor_id, label: '(carregando…)' }]
                 : [
-                    { valor: ROTA_ESTOQUE, label: '📦 Estoque (fila compartilhada)' },
+                    { valor: ROTA_ESTOQUE, label: 'Estoque (fila compartilhada)' },
                     ...gestores.map((g) => ({ valor: g.id, label: g.nome })),
                   ]
             }
@@ -1048,6 +1053,10 @@ export default function DetalheNota() {
   // autorizada nem repassada ao financeiro (o backend impõe a mesma regra).
   const podeEditar = nota.status !== 'autorizada' && nota.status !== 'enviada_financeiro'
   const editando = form !== null
+  // Nota de rota de estoque é decidida na fila do Estoque — o backend BLOQUEIA
+  // mandá-la pro gestor (nota.rota_estoque OU fornecedor.rota_estoque), então o
+  // card de envio por WhatsApp aqui seria um botão que só dá erro.
+  const vaiProEstoque = Boolean(nota.rota_estoque || nota.fornecedor_rota_estoque)
 
   return (
     <div className="animate-fade-in space-y-6">
@@ -1055,7 +1064,7 @@ export default function DetalheNota() {
         to="/notas"
         className="inline-flex items-center gap-1 text-sm text-[var(--texto-2)] transition-colors hover:text-[var(--texto)]"
       >
-        ← Voltar para as notas
+        <ArrowLeft size={14} /> Voltar para as notas
       </Link>
 
       {/* Cabeçalho */}
@@ -1090,10 +1099,29 @@ export default function DetalheNota() {
                   <Package className="inline align-[-0.15em]" /> pede códigos
                 </span>
               )}
-              {nota.gestor_nome && (
-                <span className="rounded-full bg-[var(--fundo-sutil-2)] px-2.5 py-1 text-xs font-medium text-[var(--texto-medio)]">
-                  → {nota.gestor_nome}
+              {/* Destino da nota: a ROTA vence o nome do gestor (nota da fila
+                  do estoque é do estoque, mesmo que reste um gestor_id antigo
+                  na linha) — senão o chip dizia que o gestor era o aprovador. */}
+              {nota.rota_estoque || nota.fornecedor_rota_estoque ? (
+                <span
+                  className="rounded-full bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700"
+                  title="Esta nota vai pra fila compartilhada do Estoque, não pro gestor"
+                >
+                  <ArrowRight size={12} className="inline align-[-0.15em]" /> Estoque
                 </span>
+              ) : (
+                nota.gestor_nome && (
+                  <span
+                    className="rounded-full bg-[var(--fundo-sutil-2)] px-2.5 py-1 text-xs font-medium text-[var(--texto-medio)]"
+                    title={
+                      nota.porque_este_aprovador
+                        ? `Foi pro ${nota.gestor_nome} porque ${nota.porque_este_aprovador}`
+                        : undefined
+                    }
+                  >
+                    <ArrowRight size={12} className="inline align-[-0.15em]" /> {nota.gestor_nome}
+                  </span>
+                )
               )}
             </div>
             <h1 className="mt-3 text-xl font-semibold tracking-tight text-[var(--texto)]">
@@ -1116,6 +1144,30 @@ export default function DetalheNota() {
               )}
             </h1>
             <ResumoEditavel notaId={nota.id} resumo={nota.resumo_ia} />
+            {/* Item 3 — CARIMBO DE PROVENIÊNCIA: por que a nota foi pra esta
+                pessoa. Antes isso existia só no preview e evaporava — agora
+                fica na linha, e o admin não precisa adivinhar meses depois. */}
+            {nota.porque_este_aprovador &&
+              (nota.rota_estoque || nota.fornecedor_rota_estoque || nota.gestor_nome) && (
+              <p className="mt-2 text-sm text-[var(--texto-2)]">
+                <ArrowRight size={13} className="inline align-[-0.15em]" /> Foi pro{' '}
+                <strong className="text-[var(--texto-medio)]">
+                  {nota.rota_estoque || nota.fornecedor_rota_estoque ? 'Estoque' : nota.gestor_nome}
+                </strong>{' '}
+                porque {nota.porque_este_aprovador}
+              </p>
+            )}
+            {/* 9.1 — quem de fato decidiu, com nome (não só o canal técnico) */}
+            {(() => {
+              const quem = decisorTexto(nota.status, nota.decisao_origem, nota.decidido_por)
+              if (!quem) return null
+              return (
+                <p className="mt-2 text-sm text-[var(--texto-medio)]">
+                  <Signature size={13} className="inline align-[-0.15em]" /> {quem}
+                  {nota.respondida_em && ` · ${dataHoraBr(nota.respondida_em)}`}
+                </p>
+              )
+            })()}
           </div>
           <div className="text-right">
             {/* Com retenção (NFS-e), o número grande continua sendo o LÍQUIDO —
@@ -1156,8 +1208,29 @@ export default function DetalheNota() {
       {/* O Olho — custo: itens acima do preço justo aprendido (só NF-e tem itens) */}
       {nota.tipo === 'nfe' && <CardCustoNota notaId={nota.id} />}
 
+      {/* Nota da fila do Estoque: quem decide é o time do estoque. Mostrar aqui
+          "Enviar por WhatsApp" era mentira (o backend recusa o envio). */}
+      {vaiProEstoque &&
+        (nota.status === 'recebida' ||
+          nota.status === 'enviada_gestor' ||
+          nota.status === 'recusada') && (
+          <div className="card p-6">
+            <h2 className="text-sm font-semibold text-[var(--texto)]">Autorização</h2>
+            <p className="mt-2 text-sm text-[var(--texto-medio)]">
+              <Package size={14} className="mr-1 inline align-[-0.15em]" />
+              Esta nota está na <strong>fila do Estoque</strong> — quem confere e decide é o time
+              do estoque, na tela deles. Não vai pro gestor por WhatsApp.
+            </p>
+            <p className="mt-2 text-xs text-[var(--texto-2)]">
+              Pra mandar pro gestor, troque o aprovador desta nota na lista de Notas (ou tire a
+              rota de estoque do cadastro do fornecedor).
+            </p>
+          </div>
+        )}
+
       {/* Autorização via WhatsApp */}
-      {(nota.status === 'recebida' ||
+      {!vaiProEstoque &&
+        (nota.status === 'recebida' ||
         nota.status === 'enviada_gestor' ||
         nota.status === 'recusada') && (
         <div className="card p-6">
@@ -1277,7 +1350,11 @@ export default function DetalheNota() {
                       : 'bg-red-50 text-red-700'
                   }`}
                 >
-                  {linkFeedback.tipo === 'ok' ? '✅ ' : '⚠ '}
+                  {linkFeedback.tipo === 'ok' ? (
+                    <CheckCircle size={13} weight="fill" className="mr-1 inline align-[-0.15em]" />
+                  ) : (
+                    <Warning size={13} weight="fill" className="mr-1 inline align-[-0.15em]" />
+                  )}
                   {linkFeedback.texto}
                   {linkFeedback.link && (
                     <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -1314,7 +1391,13 @@ export default function DetalheNota() {
                   onClick={copiarLink}
                   className="shrink-0 rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] px-4 py-1.5 text-xs font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
                 >
-                  {linkCopiado ? 'Copiado ✓' : 'Copiar link'}
+                  {linkCopiado ? (
+                    <>
+                      Copiado <Check size={12} weight="bold" className="inline align-[-0.1em]" />
+                    </>
+                  ) : (
+                    'Copiar link'
+                  )}
                 </button>
               </div>
             </div>
@@ -1569,7 +1652,8 @@ export default function DetalheNota() {
                     : 'border-[var(--separador)] bg-[var(--fundo-elevado)] text-[var(--texto-medio)] hover:bg-[var(--fundo-sutil-2)]'
                 }`}
               >
-                📦 {nota.estoque ? 'Pede códigos ✓' : 'Pedir códigos'}
+                <Package size={13} className="inline align-[-0.15em]" />{' '}
+                {nota.estoque ? 'Pede códigos' : 'Pedir códigos'}
               </button>
             )}
             {!podeEditar && nota.estoque && (
@@ -2283,7 +2367,14 @@ export default function DetalheNota() {
             disabled={recuperar.isPending}
             className="btn-primary mt-4 px-5"
           >
-            {recuperar.isPending ? 'Recuperando…' : '↩️ Recuperar para a fila'}
+            {recuperar.isPending ? (
+                'Recuperando…'
+              ) : (
+                <>
+                  <ArrowUUpLeft size={14} className="mr-1 inline align-[-0.15em]" /> Recuperar para a
+                  fila
+                </>
+              )}
           </button>
         </div>
       ) : nota.status === 'recebida' ? (

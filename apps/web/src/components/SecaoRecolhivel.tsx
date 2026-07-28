@@ -40,7 +40,7 @@ export default function SecaoRecolhivel({
         <span className="text-sm font-medium text-[var(--texto-medio)]">{titulo}</span>
         {subtitulo && <span className="mt-0.5 block text-xs text-[var(--texto-2)]">{subtitulo}</span>}
       </span>
-      <span className="shrink-0 text-[var(--texto-3)]">{aberto ? '⌃' : '⌄'}</span>
+      <span className="shrink-0 text-[var(--texto-3)]">{aberto ? '' : ''}</span>
     </button>
   )
 

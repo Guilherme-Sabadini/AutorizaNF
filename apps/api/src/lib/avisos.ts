@@ -37,8 +37,84 @@ export type TipoAviso =
   | 'itens_nao_gravados'
   // Reforma do Custo (26/07/2026, migration 0059): item que sempre foi pro
   // mesmo modelo apareceu pra outro — placa errada, peça errada ou frota nova.
-  | 'aplicacao_divergente';
+  | 'aplicacao_divergente'
+  // Item 5 do plano de automação (27/07/2026, migration 0063): o aprovador
+  // disse "não é minha" — indicando o certo ou devolvendo pra triagem.
+  | 'nota_devolvida'
+  // Item 1 (27/07/2026, migration 0065): a janela de arrependimento venceu e
+  // as notas foram pro aprovador sozinhas — um aviso por rodada do cron.
+  | 'envio_agendado';
 export type SeveridadeAviso = 'info' | 'atencao';
+
+/**
+ * PODAR O SINO (item 6 do plano de automação, 28/07/2026) — inspiração: o HEY
+ * (Imbox / Feed / Paper Trail) e o "dark cockpit" da Airbus (só alarma o que
+ * exige ação).
+ *
+ * O diagnóstico em produção: 248 avisos abertos, **176 (71%) eram
+ * `estoque_acao` + `lote_concluido` + `resumo_descartes`** — todos marcados
+ * como lidos, NENHUM resolvido, porque não existe ação a tomar. É log de
+ * auditoria fantasiado de alerta, e afogava quem pede decisão. Um aviso que se
+ * aprende a ignorar é pior que nenhum, porque compra a sensação de cobertura.
+ *
+ * O NÍVEL é do TIPO (ortogonal à `severidade`, que é a cor de cada caso):
+ *   critico — dinheiro/fraude na mesa; abre a caixa e fica no topo;
+ *   atencao — pede decisão, entra na fila de resolver;
+ *   log     — histórico. Vai pra aba "Atividade" e NÃO conta como pendência
+ *             (não entra no badge do sino nem no bloco da Mesa).
+ */
+export type NivelAviso = 'critico' | 'atencao' | 'log';
+
+export const NIVEL_POR_TIPO: Record<TipoAviso, NivelAviso> = {
+  // Crítico: mexe com dinheiro saindo errado ou com vetor de fraude.
+  fornecedor_bloqueado: 'critico',
+  preco_acima_padrao: 'critico',
+  preco_acordado_furado: 'critico',
+  // Atenção: precisa da sua decisão, mas não é emergência.
+  duplicata: 'atencao',
+  filial: 'atencao',
+  nome_parecido: 'atencao',
+  divergencia: 'atencao',
+  fornecedor_novo: 'atencao',
+  sla_parada: 'atencao',
+  conta_recorrente: 'atencao',
+  recorrente_sem_nota: 'atencao',
+  troca_precipitada: 'atencao',
+  aplicacao_divergente: 'atencao',
+  itens_nao_gravados: 'atencao',
+  robo_mudo: 'atencao',
+  ingestao_atrasada: 'atencao',
+  nota_devolvida: 'atencao',
+  // Log: aconteceu, está registrado, não há o que decidir.
+  estoque_acao: 'log',
+  lote_concluido: 'log',
+  resumo_descartes: 'log',
+  envio_agendado: 'log',
+};
+
+/**
+ * Tipos que existem no CHECK do banco mas AINDA não são gerados pelo código
+ * (entraram nas migrations antes da feature). Ficam aqui pra já nascerem no
+ * nível certo se um dia forem ligados — o mapa acima é `Record<TipoAviso>` de
+ * propósito: tipo novo no código QUEBRA o build até ser classificado.
+ */
+const NIVEL_TIPOS_FUTUROS: Record<string, NivelAviso> = {
+  dado_pagamento_mudou: 'critico',
+  possivel_picote: 'critico',
+  quase_duplicata: 'atencao',
+  benford_suspeito: 'atencao',
+};
+
+/** Nível do tipo, com fallback seguro (tipo desconhecido entra como 'atencao',
+ *  nunca como log — melhor aparecer demais que desaparecer calado). */
+export function nivelDoAviso(tipo: string): NivelAviso {
+  return NIVEL_POR_TIPO[tipo as TipoAviso] ?? NIVEL_TIPOS_FUTUROS[tipo] ?? 'atencao';
+}
+
+/** Os tipos que CONTAM como pendência (badge do sino, bloco da Mesa). */
+export const TIPOS_QUE_PEDEM_ACAO = (Object.keys(NIVEL_POR_TIPO) as TipoAviso[]).filter(
+  (t) => NIVEL_POR_TIPO[t] !== 'log'
+);
 
 /** Uma linha da comparação lado a lado da tela de avisos */
 export interface ComparacaoCampo {
@@ -59,6 +135,11 @@ export interface PayloadAviso {
   rotulo_a?: string;
   rotulo_b?: string;
   comparacao?: ComparacaoCampo[];
+  // Item 5 — "não é minha": quem devolveu, pra quem, e o que escreveu
+  devolvida_por?: string;
+  destino_id?: string | null;
+  destino_nome?: string | null;
+  observacao?: string | null;
 }
 
 export async function criarAviso(
@@ -201,7 +282,7 @@ export async function gerarAvisosTrocaPrecipitada(db: D1Database, agora: Date): 
       await criarAviso(db, {
         tipo: 'troca_precipitada',
         severidade: 'atencao',
-        titulo: `🛡 EM GARANTIA: ${g.descricao} de novo na ${g.placa} em ${g.dias_entre} dias`,
+        titulo: `EM GARANTIA: ${g.descricao} de novo na ${g.placa} em ${g.dias_entre} dias`,
         descricao:
           `A garantia de ${g.categoria} é de ${g.garantia_dias} dias — ainda restavam ${g.restavam_dias}. ` +
           `Antes de pagar, acione a garantia da compra anterior (NF ${g.anterior.numero ?? '—'}).${sugestao}`,
@@ -591,17 +672,28 @@ export async function gerarAvisosIngestao(db: D1Database, agora: Date): Promise<
       .all<{ origem: string; cnpj: string; rodadas: number; bloqueios: number; ultima: string }>();
 
     for (const c of porCnpj ?? []) {
-      // fila atual = última rodada deste cnpj/origem
-      const fila = await db
+      // Duas últimas rodadas deste cnpj/origem: a atual dá a fila; a anterior
+      // (se também atrasada) prova que o atraso PERSISTE entre rodadas — pega
+      // trecho pequeno travado que o limiar de 100 NSUs deixava passar (foi o
+      // caso real da filial 0002 em 25-27/07: 426 NSUs comidos pelo KMM e 3
+      // rodadas 656, abaixo do gatilho antigo de 5).
+      const { results: ultimas2 } = await db
         .prepare(
-          `SELECT COALESCE(max_nsu, 0) - COALESCE(ultimo_nsu, 0) AS fila FROM robo_rodadas
-            WHERE origem = ? AND cnpj = ? ORDER BY criado_em DESC LIMIT 1`
+          `SELECT COALESCE(max_nsu, 0) - COALESCE(ultimo_nsu, 0) AS fila, criado_em
+             FROM robo_rodadas
+            WHERE origem = ? AND cnpj = ? ORDER BY criado_em DESC LIMIT 2`
         )
         .bind(c.origem, c.cnpj)
-        .first<{ fila: number }>();
-      const filaAtual = Math.max(0, Number(fila?.fila ?? 0));
-      const fome = c.rodadas >= 5 && c.bloqueios >= c.rodadas; // TODAS bloqueadas
-      const atrasada = filaAtual > FILA_ATRASADA_NSU;
+        .all<{ fila: number; criado_em: string }>();
+      const filaAtual = Math.max(0, Number(ultimas2?.[0]?.fila ?? 0));
+      const filaAnterior = Math.max(0, Number(ultimas2?.[1]?.fila ?? 0));
+      // fome: TODAS as rodadas de 48h bloqueadas (bastam 3 — o gatilho antigo
+      // de 5 deixou a filial 0002 passar batida quando um relatório falhou)
+      const fome = c.rodadas >= 3 && c.bloqueios >= c.rodadas;
+      // atrasada: fila grande AGORA, ou QUALQUER fila que sobreviveu de uma
+      // rodada pra outra (o robô drena/recupera no mesmo dia quando consegue —
+      // atraso que persiste é sinal de trecho preso na cota compartilhada)
+      const atrasada = filaAtual > FILA_ATRASADA_NSU || (filaAtual > 0 && filaAnterior > 0);
       if (!fome && !atrasada) continue;
       await criarAviso(db, {
         tipo: 'ingestao_atrasada',
@@ -610,8 +702,8 @@ export async function gerarAvisosIngestao(db: D1Database, agora: Date): Promise<
           ? `Filial ${c.cnpj.slice(8, 12)} sem conseguir baixar (656 em todas as ${c.rodadas} rodadas de 48h)`
           : `Filial ${c.cnpj.slice(8, 12)} com ~${filaAtual} documentos na fila da Receita`,
         descricao: fome
-          ? `O CNPJ ${c.cnpj} tomou "consumo indevido" em TODAS as rodadas das últimas 48h — outro sistema (KMM) deve estar consumindo a cota. As notas seguem na Receita por 90 dias; se persistir por vários dias, vale investigar.`
-          : `O CNPJ ${c.cnpj} está ~${filaAtual} NSUs atrás do fim da fila da Receita. O robô drena sozinho quando acha janela livre — este aviso é pra atraso não virar silêncio.`,
+          ? `O CNPJ ${c.cnpj} tomou "consumo indevido" em TODAS as rodadas das últimas 48h — outro sistema (KMM) deve estar consumindo a cota. O robô recupera o trecho sozinho (consNSU); se este aviso repetir amanhã, exporte os XMLs do período no KMM/e-CAC e use o importar-lote-zip.`
+          : `O CNPJ ${c.cnpj} está ~${filaAtual} NSUs atrás do fim da fila da Receita e o atraso persistiu entre rodadas. O robô recupera sozinho (consNSU); se este aviso repetir amanhã, exporte os XMLs do período no KMM/e-CAC e use o importar-lote-zip.`,
         chave: `ingestao:${c.origem}:${c.cnpj}:${dia}`,
       });
       criados++;

@@ -49,6 +49,8 @@ const TIPO_INFO: Record<TipoAviso, { label: string; Icone: typeof FileText }> = 
   recorrente_sem_nota: { label: 'Recorrente sem nota no mês', Icone: Buildings },
   itens_nao_gravados: { label: 'Itens fora do custo', Icone: FileText },
   aplicacao_divergente: { label: 'Peça fora da aplicação', Icone: Timer },
+  nota_devolvida: { label: 'Aprovador devolveu a nota', Icone: Timer },
+  envio_agendado: { label: 'Enviadas automaticamente', Icone: Timer },
 }
 
 // Comparação lado a lado, destacando em âmbar as linhas em que A ≠ B
@@ -114,7 +116,13 @@ function CartaoAviso({ aviso }: { aviso: Aviso }) {
 
   return (
     <div
-      className={`card p-5 ${aviso.severidade === 'atencao' && !arquivado ? 'border-l-4 border-l-amber-400' : ''}`}
+      className={`card p-5 ${
+        aviso.nivel === 'critico' && !arquivado
+          ? 'border-l-4 border-l-red-500'
+          : aviso.severidade === 'atencao' && !arquivado
+            ? 'border-l-4 border-l-amber-400'
+            : ''
+      }`}
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
@@ -225,7 +233,11 @@ export default function Avisos() {
   const POR_PAGINA = usePreferencias((s) => s.porPagina)
   const setPorPagina = usePreferencias((s) => s.setPorPagina)
   const qc = useQueryClient()
-  const { data, isLoading, isError, error } = useAvisos(arquivados, pagina, POR_PAGINA)
+  // Item 6 (podar o sino): duas abas — "Precisa de você" (crítico + atenção) e
+  // "Atividade" (log: o estoque autorizou, lote conferido, resumos). O log não
+  // é pendência: não entra no badge do sino nem no bloco da Mesa.
+  const [aba, setAba] = useState<'caixa' | 'log'>('caixa')
+  const { data, isLoading, isError, error } = useAvisos(arquivados, pagina, POR_PAGINA, aba)
   const marcarLidos = useMarcarAvisosLidos()
   const paginacao = data?.paginacao ?? null
 
@@ -244,10 +256,10 @@ export default function Avisos() {
   useEffect(() => {
     if (!paginacao || pagina >= paginacao.total_paginas) return
     void qc.prefetchQuery({
-      queryKey: chaves.avisos(arquivados, pagina + 1, POR_PAGINA),
-      queryFn: () => listarAvisos(arquivados, { pagina: pagina + 1, por_pagina: POR_PAGINA }),
+      queryKey: [...chaves.avisos(arquivados, pagina + 1, POR_PAGINA), aba],
+      queryFn: () => listarAvisos(arquivados, { pagina: pagina + 1, por_pagina: POR_PAGINA }, aba),
     })
-  }, [qc, arquivados, pagina, POR_PAGINA, paginacao])
+  }, [qc, arquivados, pagina, POR_PAGINA, paginacao, aba])
 
   const avisos = data?.avisos ?? []
 
@@ -257,8 +269,9 @@ export default function Avisos() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-[var(--texto)]">Avisos</h1>
           <p className="mt-1 text-sm text-[var(--texto-2)]">
-            Coisas que valem uma conferida — duplicatas, filiais, nomes parecidos e
-            divergências de cadastro.
+            {aba === 'caixa'
+              ? 'O que pede uma decisão sua — o resto virou histórico na aba Atividade.'
+              : 'Histórico do que aconteceu sozinho. Não precisa de ação; está aqui pra consulta.'}
           </p>
         </div>
         <label className="flex cursor-pointer items-center gap-2 text-sm text-[var(--texto-medio)]">
@@ -270,6 +283,40 @@ export default function Avisos() {
           />
           Mostrar arquivados
         </label>
+      </div>
+
+      {/* Item 6 — as duas abas. "Atividade" é só-leitura por natureza: nada ali
+          tem ação a tomar (é o que fazia o sino gritar 71% à toa). */}
+      <div className="flex gap-2">
+        {([
+          { chave: 'caixa' as const, rotulo: 'Precisa de você', extra: data?.nao_lidos ?? 0 },
+          { chave: 'log' as const, rotulo: 'Atividade', extra: data?.total_log ?? 0 },
+        ]).map((t) => (
+          <button
+            key={t.chave}
+            type="button"
+            onClick={() => {
+              setAba(t.chave)
+              setPagina(1)
+            }}
+            className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm font-semibold transition-colors ${
+              aba === t.chave
+                ? 'bg-blue-600 text-white'
+                : 'border border-[var(--separador)] bg-[var(--fundo-elevado)] text-[var(--texto-medio)] hover:bg-[var(--fundo-sutil)]'
+            }`}
+          >
+            {t.rotulo}
+            {t.extra > 0 && (
+              <span
+                className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                  aba === t.chave ? 'bg-white/25 text-white' : 'bg-[var(--fundo-sutil-2)] text-[var(--texto-2)]'
+                }`}
+              >
+                {t.extra}
+              </span>
+            )}
+          </button>
+        ))}
       </div>
 
       {isError && (
@@ -291,7 +338,9 @@ export default function Avisos() {
           <p className="mt-3 text-sm text-[var(--texto-2)]">
             {arquivados
               ? 'Nenhum aviso arquivado.'
-              : 'Nenhum aviso aberto — tudo em ordem por aqui.'}
+              : aba === 'log'
+                ? 'Nada registrado por aqui ainda.'
+                : 'Nenhum aviso esperando decisão — tudo em ordem.'}
           </p>
         </div>
       ) : (

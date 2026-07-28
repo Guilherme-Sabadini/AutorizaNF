@@ -13,6 +13,7 @@ import {
   Scissors,
   Sparkle,
   Tag,
+  TrendUp,
   Warning,
   X,
 } from '@phosphor-icons/react'
@@ -232,7 +233,7 @@ function AbaItens() {
                 title="Ficha do item — série de preço, fornecedores e aplicação"
                 className="shrink-0 rounded-full px-2 py-1 text-sm hover:bg-[var(--fundo-sutil-2)]"
               >
-                📈
+                <TrendUp size={14} className="inline align-[-0.15em]" />
               </Link>
             </div>
           ))}
@@ -509,7 +510,7 @@ function AbaCategorizar() {
       ) : (
         <div className="card p-6 text-center text-sm text-[var(--texto-2)]">
           {modo === 'nao_confirmados'
-            ? 'Tudo categorizado neste filtro. 🎉 Troque pra "Todos" pra revisar.'
+            ? 'Tudo categorizado neste filtro. Troque pra "Todos" pra revisar.'
             : 'Nenhum item pra essa busca.'}
         </div>
       )}

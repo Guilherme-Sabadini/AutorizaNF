@@ -19,7 +19,9 @@ import lembretesRouter from './routes/lembretes';
 import postitsRouter from './routes/postits';
 import publicoRouter from './routes/publico';
 import aprovadorRouter from './routes/aprovador';
-import importarRouter from './routes/importar';
+import importarRouter, { ingestorDfe } from './routes/importar';
+import { executarRodadaDfe } from './lib/dfe-robo';
+import { enviarAgendados } from './lib/janela-envio';
 import descartesRouter from './routes/descartes';
 import mesaRouter from './routes/mesa';
 import adminRouter from './routes/admin';
@@ -58,6 +60,8 @@ type Bindings = {
   SESSION_SECRET: string;
   /** Chave da importação automática de XML — `npx wrangler secret put INGEST_API_KEY` */
   INGEST_API_KEY?: string;
+  /** Certificado A1 (mTLS) do robô de NF-e na nuvem — [[mtls_certificates]] no wrangler.toml */
+  SEFAZ_CERT?: { fetch: (url: string, init?: RequestInit) => Promise<Response> };
 };
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
@@ -209,10 +213,45 @@ app.onError((erro, c) => {
 export default {
   fetch: app.fetch,
   scheduled(
-    _evento: unknown,
+    evento: unknown,
     env: Bindings,
     ctx: { waitUntil(promessa: Promise<unknown>): void }
   ) {
+    // Robô de NF-e na nuvem (27/07/2026): o cron HORÁRIO ("23 * * * *") roda a
+    // distribuição DFe e SÓ ela — o pacote diário continua exclusivo das
+    // 03:00. Minuto :23 de propósito: o KMM tende a consultar na hora cheia,
+    // e desencontrar os horários reduz o 656 da cota compartilhada.
+    const padraoCron = (evento as { cron?: string })?.cron ?? '';
+    // Item 1 — JANELA DE ARREPENDIMENTO: a cada 10 min, manda pro aprovador o
+    // que venceu a janela. Rodada curtíssima (1 SELECT quando não há nada).
+    if (padraoCron === '*/10 * * * *') {
+      ctx.waitUntil(
+        enviarAgendados(env)
+          .then((r) => {
+            if (r.enviadas > 0) console.log('Janela: ' + r.enviadas + ' nota(s) enviadas ao aprovador');
+          })
+          .catch((erro) => {
+            console.error('Janela de arrependimento falhou:', erro);
+          })
+      );
+      return;
+    }
+    if (padraoCron !== '0 3 * * *') {
+      ctx.waitUntil(
+        executarRodadaDfe(env, ingestorDfe(env, (p) => ctx.waitUntil(p)))
+          .then((resumos) => {
+            if (resumos.length > 0)
+              console.log(
+                'Rodada DFe:',
+                resumos.map((r) => `${r.cnpj.slice(8, 12)}:${r.recebidos}r/${r.ingeridas}i${r.bloqueado_656 ? ' 656' : ''}`).join(' ')
+              );
+          })
+          .catch((erro) => {
+            console.error('Rodada DFe falhou:', erro);
+          })
+      );
+      return;
+    }
     ctx.waitUntil(
       limparRegistrosAntigos(env.DB).catch((erro) => {
         console.error('Limpeza periódica falhou:', erro);

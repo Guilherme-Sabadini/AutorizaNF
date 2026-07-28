@@ -127,7 +127,7 @@ export default function VeiculoDetalhe() {
                     data.variacao_pct > 0 ? 'text-red-600' : 'text-green-600'
                   }`}
                 >
-                  {data.variacao_pct > 0 ? '▲' : '▼'} {Math.abs(data.variacao_pct)}% vs período
+                  {data.variacao_pct > 0 ? '' : ''} {Math.abs(data.variacao_pct)}% vs período
                   anterior
                 </span>
               ) : (

@@ -2210,6 +2210,967 @@ aceita localhost:3000, localhost:5173 e *.autorizanf.pages.dev).
     `node -e "...execSync('git show HEAD:arquivo',{encoding:'buffer'})..."` e
     refiz tudo com a ferramenta de edição. **Nunca reescrever arquivo-fonte
     por PowerShell** — usar Edit/Write.
+- [x] **Automação do aprovador — item 9.1: rastreabilidade honesta de QUEM
+  decidiu** *(27/07/2026 — NO AR; migration **0061** aplicada e registrada no
+  remoto ANTES do deploy; API + web)*. 1ª fatia do
+  `IDEIAS_AUTOMACAO_2026-07-27.md` (ordem sugerida lá: 9.1 → 9.2/9.3 → 9.4 →
+  "não é minha" → janela de arrependimento → "estou esperando").
+  - **O furo:** `decisao_origem` (0042) só dizia o CANAL
+    (gestor/pagina_aprovador/admin/estoque/auto). "Aprovada pelo estoque" não
+    dizia QUEM do estoque; "admin" não dizia qual usuário. O nome existia solto
+    em `eventos_auditoria.detalhes.por` (só no estoque) e sumia no resto.
+  - **`notas.decidido_por`** (0061) = NOME de quem decidiu, **congelado na hora**
+    (renomear o gestor depois não reescreve a história). Gravado nos **5**
+    caminhos: magic link (`publico.ts` → nome do gestor), página fixa
+    (`aprovador.ts` → nome do gestor), fila do estoque (`estoque.ts` → usuário
+    logado), `autorizar-admin` (usuário logado) e auto-aprovação (nome da
+    REGRA). O `reabrir` limpa junto com `decisao_origem`. Os eventos de
+    auditoria agora sempre levam `origem` + `por` (antes só o estoque levava).
+  - **Backfill** (dentro da migration, 3 passadas): `detalhes.por` do evento →
+    `regra_nome` pra auto → nome do gestor da nota pros canais de aprovador.
+    Em produção nomeou **343 notas**; decisão antiga de admin fica sem nome
+    (null) e a tela cai em "Autorizada — direto no sistema".
+  - **Telas:** `decisorTexto()` em `lib/formato.ts` monta a frase ("Autorizada
+    por Sassa (link do WhatsApp)", "Autorizada pelo Estoque — Thales",
+    "Autorizada automaticamente pela regra X"). Aparece no **detalhe** (linha
+    ✍️ abaixo do resumo, com a data quando há `respondida_em`) e na **lista**
+    (nome embaixo do badge + tooltip; ⚡ quando foi regra).
+  - **Nota de projeto:** `notasRouter` passou a ser tipado com `Variables` (o
+    `c.get('usuario')` não compilava sem isso).
+  - **Validado:** tsc limpo (API+web), 17/17 suítes, `deploy.ps1` completo;
+    **e2e local** (wrangler dev + curl) nos 4 caminhos humanos — admin ("Dono
+    do Sistema"), página do aprovador, magic link, estoque ("Thales do
+    Estoque") — mais o `reabrir` zerando os dois campos; **no navegador**
+    (preview local): lista e detalhe com as frases certas, console limpo,
+    `.env.local` temporário APAGADO e conferido. Produção: 0061 registrada,
+    health/DB 200 (9 gestores).
+  - ⚠️ **ARMADILHA NOVA DE DEPLOY (vale pra sempre):** estamos na branch
+    **`reforma-custo-mapa`**, e `wrangler pages deploy` usa a branch do git —
+    o site foi pro **PREVIEW** (`reforma-custo-mapa.autorizanf.pages.dev`) e
+    `autorizanf.pages.dev` **continuou no bundle velho**. O `deploy.ps1` NÃO
+    passa `--branch`. Fora da `main`, publicar o site com:
+    `npx wrangler pages deploy dist --project-name=autorizanf --branch=main
+    --commit-dirty=true` e CONFERIR comparando o `src="/assets/index-*.js"` do
+    `dist/index.html` com o do site (a 1ª leitura pode vir do cache da CDN —
+    reconsultar). A API (`wrangler deploy`) não tem esse problema.
+- [x] **Notas sumidas da filial 0002 (25-26/07) — diagnóstico + recuperação
+  automática por consNSU** *(27/07/2026 — RESOLVIDO; robô local + API no ar)*.
+  O Guilherme reportou 7 NF-e que não chegaram (BLK TINTAS 2403, PSV FREIOS
+  7396, RAIZEN 2802970, WOGEL 385216/385212, EBAZAR 23274110/23274115), todas
+  da filial 0002 (07063949000260).
+  - **Causa raiz (provada nos logs + robo_rodadas):** a cota de distribuição
+    DFe é COMPARTILHADA com o KMM. O KMM consumiu os NSUs 476790–477215 da
+    0002; o ponteiro da Receita avançou e o distNSU do robô (parado em 476789)
+    passou a tomar **656 "Consumo Indevido" pra sempre** — o próprio 656
+    devolve o ponteiro do servidor (`ultNSU 477215`), mas o robô só sabia
+    "tentar do mesmo ponto na próxima rodada", que nunca destravaria. A filial
+    ficou 2 dias sem baixar. O alarme antigo não pegou: "fome" exigia 5
+    rodadas 656 em 48h (houve 3, um relatório falhou) e a fila só era visível
+    com `max_nsu`, que o robô não enviava no 656.
+  - **Correção em 3 camadas** (garantia de não repetir):
+    1. **Robô se recupera sozinho** (`C:\Users\Usuario\NFe-Downloader\
+       baixar-nfe.ps1`): 656 com ponteiro à frente grava o ALVO em
+       `recuperar-<cnpj>.txt`; a rodada seguinte busca o trecho **NSU a NSU
+       via consNSU** (re-entrega documento já consumido por outro sistema —
+       é o mecanismo oficial pra isso), avançando a marca; 137 = NSU pulado.
+       **Limite de 20 consNSU/hora por CNPJ (medido ao vivo: a 21ª tomou
+       656)** → recupera 20 e para LIMPO, sem 656; enquanto há trecho
+       pendente o distNSU da filial é adiado. Todo 656 grava
+       `bloqueado-ate-<cnpj>.txt` (+65min) e o CNPJ é pulado dentro da
+       janela — rodada manual não renova mais o bloqueio da SEFAZ.
+       Refactor: processamento de docZip virou `Processar-Docs` (usado pelo
+       distNSU e pelo consNSU). Tarefa agendada mudou de **2h pra 1h**
+       (cota de 20/hora renova por hora; as travas tornam 1h seguro).
+    2. **Robô reporta o ponteiro do servidor**: o `ultNSU` do 656 entra no
+       `max_nsu` do relatório da rodada → o sistema enxerga o atraso real.
+    3. **Alarme afiado** (`gerarAvisosIngestao` em avisos.ts): "fome" caiu de
+       5 pra **3** rodadas 656; e fila **de qualquer tamanho que persiste
+       entre duas rodadas** agora alerta (antes só >100 NSUs); o texto do
+       aviso ensina o plano B (KMM/e-CAC + importar-lote-zip).
+  - **Resultado:** na primeira execução a recuperação trouxe 20 NSUs e **6
+    das 7 notas entraram na hora** (confirmado em produção, status
+    `recebida`); a RAIZEN 2802970 está no restante do trecho e entra sozinha
+    nas rodadas horárias. Deploy só da API (web não mudou), 17/17 suítes.
+  - **Regra que fica:** o 656 nunca "come" nota — mas trecho consumido pelo
+    KMM SÓ volta por consNSU (ou KMM/e-CAC manual). O sino avisa se a
+    recuperação travar; aviso repetido no dia seguinte = exportar do KMM.
+- [~] **Robô de NF-e NA NUVEM — construído, testado e ADORMECIDO** *(27/07/2026;
+  migration **0062** aplicada nos dois bancos — no remoto foi criada à mão, o
+  migrar.ps1 crashou de novo)*: tentativa de tirar o robô do notebook (que
+  desligado de dia = nota não entra). O motor COMPLETO está no Worker:
+  - **`lib/dfe-robo.ts`**: distDFe SOAP 1.2 + mTLS, mesmas regras do robô
+    local (656/bloqueio 65min/alvo de recuperação/consNSU máx 20/hora/nunca
+    adotar NSU de 656 como marca), orçamentos por rodada (90 chamadas SEFAZ,
+    40 ingestões — o resto continua na hora seguinte), ingestão via
+    `processarXmlImportado` (callback `ingestorDfe` em importar.ts, sem import
+    circular), relatório nas MESMAS `robo_rodadas`/`nsu_ledger` (alarmes do
+    sino intactos). Estado na tabela **`dfe_estado`** (0062) — **tabela
+    vazia/ativo=0 = robô desligado**. Suíte `testa-dfe.ts` (26 casos; npm
+    test = 18 suítes). Cron **"23 * * * *"** no wrangler.toml (`:23` pra
+    desencontrar do KMM) — o scheduled() do index.ts desvia por
+    `evento.cron`; a rodada também dispara por
+    `POST /api/importar/rodada-dfe` (chave INGEST) e há diagnóstico em
+    `GET /api/importar/teste-sefaz`.
+  - **Certificado A1 no Cloudflare**: binding `SEFAZ_CERT`
+    ([[mtls_certificates]], id `3e106c3a-...`), exportado DIRETO do
+    repositório do Windows (o da filial 0002, 06/10/2025–06/10/2026, era
+    `AllowPlaintextExport` — não precisou de senha; qualquer cert da raiz
+    07063949 baixa todas as filiais). ⚠️ **VENCE 06/10/2026** — renovar com
+    `scripts/subir-certificado.ps1` (pergunta a senha na tela) e trocar o id
+    no toml. O pfx da MATRIZ (17/03/2027) NÃO existe no disco e a chave
+    instalada é não-exportável.
+  - **POR QUE ADORMECIDO:** a SEFAZ/Serpro **bloqueia os IPs de saída do
+    Cloudflare no nível de conexão** — 520 com E sem mTLS
+    (`teste-sefaz`), enquanto o notebook recebe HTTP normal (403 sem cert).
+    Não há contorno dentro do Workers. Opções mapeadas: robô no servidor da
+    empresa (existe um sempre ligado: `bluedb.blue.local`, 172.28.100.10) ou
+    relay na AWS região SP. **Decisão do Guilherme (27/07): continuar no
+    notebook.** O corte foi revertido na hora: tarefa local religada,
+    `dfe_estado.ativo=0` (o cron horário roda e não faz nada — 1 SELECT).
+  - **Pra REVIVER um dia:** resolver a saída de IP (servidor da empresa ou
+    relay), desligar a tarefa local, semear `dfe_estado` com os
+    `ultimo-nsu-*.txt`/`recuperar-*.txt` do notebook (ativo=1) e disparar
+    `/rodada-dfe` pra validar. NUNCA rodar os dois consumidores juntos.
+- [x] **Automação do aprovador — itens 9.2 + 9.3: dois seletores por linha +
+  selos de confiança** *(27/07/2026 — NO AR; SEM migration; API + web)*. 2ª
+  fatia do `IDEIAS_AUTOMACAO_2026-07-27.md` — mata o "ficar mudando aprovador
+  por aprovador antes de mandar a nota" (o gargalo medido: mediana de 2 dias
+  entre a nota entrar e o Guilherme enviar).
+  - **A ambiguidade que existia:** o sistema só aprende o destinatário na
+    PRIMEIRA nota do fornecedor (COALESCE de 10/07, pra desvio pontual não
+    reprogramar o padrão) e mudar o padrão de verdade obrigava a abrir a ficha
+    do fornecedor. Agora a intenção é explícita NA LINHA.
+  - **`components/CelulaAprovador.tsx`** (coluna Aprovador da tela Notas):
+    1º seletor = **só esta nota** (PUT `/api/notas/:id`, reusa toda a máquina
+    existente: exclusividade com rota de estoque, invalidação de token, revert
+    pra 'recebida', recálculo de placa_ausente); 2º seletor = **padrão do
+    fornecedor** (escondido atrás de um link pra não poluir a tabela).
+    Nota já decidida/paga vira leitura pura. Opção "📦 Estoque (fila
+    compartilhada)" nos dois (sentinela `__estoque__`).
+  - **Selos (9.3)**, com a regra pura em `seloDaNota()`: **✅ verde** = o
+    aprovador da nota é o padrão FORMAL declarado (`fornecedores.destinatario_id`);
+    **🔵 azul** = não é declarado, mas é o padrão OBSERVADO (maioria do
+    histórico) — o tooltip conta as notas e o link vira "🔵 virar padrão do
+    fornecedor?". `GET /api/notas` passou a devolver `fornecedor_id`,
+    `fornecedor_destinatario_id/_nome` (JOIN novo `gp`) e
+    `historico_gestor_id/_nome/historico_notas` — este último vem de
+    **`padroesObservados()`** (notas.ts): UMA consulta agregada sobre os CNPJs
+    da PÁGINA (blocos de 50 pelo teto de parâmetros do D1), contando só nota
+    DECIDIDA e não descartada, e só declara maioria com **2+ notas e sem
+    empate** (selo em cima de coincidência seria pior que selo nenhum).
+  - **Rota nova `POST /api/fornecedores/padrao-por-cnpj`** (o 2º seletor):
+    define o padrão pelo CNPJ da nota e **cria a ficha do fornecedor se não
+    existir** (na tela de notas o admin não deveria precisar saber se o CNPJ
+    já tem cadastro); aceita gestor ativo ou `'estoque'`; auditado.
+  - **Refactor que evita divergência:** a regra "trocar o padrão puxa junto as
+    notas 'recebida' do fornecedor" (pedido de 20/07) saiu de dentro do
+    `PUT /fornecedores/:id` e virou **`propagarPadraoParaNotas()`** exportada —
+    as duas portas chamam o mesmo código.
+  - **Validado:** tsc limpo (API+web), 18/18 suítes, `deploy.ps1` completo;
+    **e2e local** (curl): padrão em CNPJ SEM cadastro cria a ficha e propaga
+    (1 nota), troca pontual muda a nota e **deixa o padrão intacto** (a prova
+    da distinção), destino `estoque` liga rota_estoque e zera destinatário,
+    400 em aprovador inexistente e CNPJ torto, 401 sem sessão; **no navegador**
+    (preview local): ✅ nas notas com padrão formal, 🔵 + "virar padrão?" no
+    caso de maioria observada (THERMO, 3 notas), troca pela UI gravou no banco
+    com o padrão preservado, 2º seletor gravou o padrão, toasts explicando o
+    efeito de cada um, console limpo, `.env.local` APAGADO e conferido.
+  - **Próximo da fila (do mesmo documento):** 9.4 (ações em LOTE com o modal
+    mostrando os bloqueios por linha), depois o botão "não é minha" com
+    redirecionamento pelo próprio aprovador.
+- [x] **Automação do aprovador — item 9.4: ações em LOTE com "plano
+  consumível"** *(27/07/2026 — NO AR; SEM migration; API + web)*. 3ª fatia do
+  `IDEIAS_AUTOMACAO_2026-07-27.md`. Fecha o pedido "quero selecionar várias e
+  aplicar as ações de uma vez" com o requisito que veio junto: **ação em lote
+  não pode esconder alerta**.
+  - **Duas rotas, no espírito do `terraform plan`:**
+    `POST /api/notas/plano-lote` {nota_ids, acao, destino?} MOSTRA o que vai
+    acontecer linha a linha, e `POST /api/notas/aplicar-lote` EXECUTA o que
+    foi mostrado. Ações: **`trocar_aprovador`** (destino = gestor ativo ou
+    `'estoque'`) e **`autorizar_admin`** (observação opcional). Teto de 100
+    notas por vez.
+  - **A trava que dá sentido ao "consumível":** cada item volta pro servidor
+    com o **status que apareceu na tela**, e todo UPDATE é guardado por ele
+    (`WHERE id = ? AND status = ? AND descartada = 0`). Nota que mudou entre o
+    plano e o clique (o gestor respondeu, alguém editou) **não é alterada** e
+    volta em `divergentes`. Provado no e2e: sabotei uma nota entre as duas
+    chamadas → "3 aplicadas, 1 divergente".
+  - **O plano é honesto:** toda nota selecionada vira uma linha — as
+    aplicáveis com seus **avisos** (fornecedor bloqueado/inativo, recusa
+    parecida pela regra do C3, guia ativa, "já enviada: o link será
+    invalidado") e as **bloqueadas com o motivo** (na lixeira, já autorizada,
+    já foi ao financeiro, já está com este destino, nota inexistente). Id que
+    sumiu do banco também aparece — nada some em silêncio.
+  - **Performance:** as notas do lote vêm em blocos de 50 (teto de parâmetros
+    do D1) e a "recusa parecida" do lote inteiro sai em **uma consulta**
+    (self-join com a mesma regra ±5% do C3), em vez de uma por nota.
+  - **Escopo pontual × padrão também no lote** (mesma distinção do 9.2):
+    radio no modal — "só estas notas" ou "virar o padrão do fornecedor" (aí
+    grava `destinatario_id`/`rota_estoque` de cada CNPJ envolvido, auditado
+    como `padrao_definido_em_lote`).
+  - **Integra o 9.1:** a autorização em lote grava `decidido_por` (nome do
+    usuário) e, como a rota de nota única, **não** grava respondida_em/ressalva
+    (SLA e score medem o gestor, não o admin). Troca de destino invalida os
+    tokens ativos e volta `enviada_gestor` → `recebida`.
+  - **Front:** `components/ModalPlanoLote.tsx` (placar vão mudar / com aviso /
+    bloqueadas, lista com os avisos em âmbar, bloqueadas com motivo, botão
+    "Aplicar em N notas" desabilitado quando N=0) + dois controles novos na
+    barra de seleção da tela Notas ("↔ Trocar aprovador de todas…" e "✅
+    Autorizar direto").
+  - **Validado:** tsc limpo (API+web), 18/18 suítes, bundle limpo; **e2e local
+    por curl** (plano com bloqueio "já está com este destino", avisos de
+    fornecedor bloqueado e de recusa parecida, aplicar com divergência
+    provada, autorização em lote gravando decisao_origem/decidido_por com
+    respondida_em NULL, escopo padrão gravando 2 fornecedores) e **no
+    navegador** (modal com 1 aplicável + 3 bloqueadas, aplicar → toast e badge
+    "Autorizada direto · ✍️ Dono do Sistema" na lista; troca em lote com
+    escopo padrão gravando nota E fornecedor; console limpo; `.env.local`
+    APAGADO e conferido). Deploy API + Pages (site com `--branch=main`,
+    bundle conferido), health 200, rota nova 401 sem sessão.
+  - **Próximo da fila:** o botão **"não é minha"** na página do aprovador (com
+    a melhoria: o próprio aprovador indica o correto e a nota vai por link, ou
+    "Sem conhecimento" devolve pra triagem), depois a **janela de
+    arrependimento** de 30 min e a lista **"estou esperando"**.
+- [x] **Automação do aprovador — item 5: "NÃO É MINHA" (devolução com
+  redirecionamento pelo próprio aprovador)** *(27/07/2026 — NO AR; migration
+  **0063** aplicada e registrada no remoto ANTES do deploy; API + web)*. 4ª
+  fatia do `IDEIAS_AUTOMACAO_2026-07-27.md`, com a melhoria que o Guilherme
+  pediu.
+  - **O buraco:** nota que caía na fila do aprovador errado não tinha saída
+    DENTRO do sistema — ele ligava pro escritório ou, pior, **RECUSAVA**. Em
+    produção, **3 das 9 recusas** eram isso ("Não foi minha autorização",
+    "autorização foi com Rh", "NÃO É SOLICITAÇÃO DA MANUTENÇÃO"): recusa de
+    roteamento, não de mérito — que sujava o histórico e o score do
+    fornecedor.
+  - **Como ficou** (nas DUAS superfícies: magic link `/a/` e página fixa
+    `/p/`): link discreto **"Esta nota não é minha"** → pergunta *"De quem é
+    esta nota?"* → botões grandes com o nome de cada aprovador ativo (**"É do
+    Fulano"** → a nota vai DIRETO pra fila dele, sem passar pelo Guilherme) +
+    campo de observação opcional + **"Não sei de quem é — devolver pro
+    escritório"** (volta pra triagem: fica SEM aprovador, some das filas).
+  - **`lib/devolucao.ts`** é o único dono da regra (as duas rotas públicas
+    chamam): valida dono/status/descartada, transição **atômica** guardada por
+    status E gestor_id, `status → 'recebida'` nos dois casos (com destino, o
+    novo aprovador já enxerga na página fixa dele; sem destino, some das
+    filas), **invalida os tokens ativos** (o link antigo dá acesso à FILA de
+    quem devolveu), evento `nota_devolvida` na trilha e **aviso no sino**
+    (tipo novo, migration 0063 — recria `avisos` com o CHECK estendido, 5ª vez,
+    baseada na 0059 que era a mais recente). Severidade: `info` quando há
+    destino, **`atencao`** no "sem conhecimento" (aí precisa de você).
+  - **Guardas testadas:** nota que não é da fila dele → 404; devolver pra si
+    mesmo → 400; destino inexistente/inativo → 400; token inválido → 404. A
+    lista de aprovadores vai pela `/fila` já filtrada (ativos, menos ele) e só
+    com id+nome — a página é pública.
+  - **Validado:** tsc limpo (API+web), 18/18 suítes; **e2e local por curl**
+    (redirecionar: gestor_id trocou, token invalidado, aviso e evento
+    corretos; sem conhecimento: gestor_id NULL + aviso 'atencao'; as 4
+    guardas) e **no navegador em viewport de celular** (375px): fluxo completo
+    nas duas páginas, botões de 52px, toast "Encaminhada pro X — obrigado!",
+    a nota some da fila, console limpo, `.env.local` APAGADO e conferido.
+    Deploy API + Pages (site com `--branch=main`, bundle conferido), health
+    200.
+  - **Restam do plano** (`IDEIAS_AUTOMACAO_2026-07-27.md`): janela de
+    arrependimento de 30 min (item 1), lista "estou esperando" (2), carimbo de
+    proveniência (3), backtest de regra (4), modo triagem card-único (8 —
+    explicar antes de construir) e os itens 9–14 de menor porte. O item 7
+    (congelar dado bancário) foi **recusado** pelo Guilherme.
+- [x] **Automação do aprovador — item 1: JANELA DE ARREPENDIMENTO** *(27/07/2026
+  — NO AR mas **DESLIGADA** por padrão; migrations **0064** e **0065**
+  aplicadas e registradas no remoto ANTES do deploy; API + web)*. 5ª fatia do
+  `IDEIAS_AUTOMACAO_2026-07-27.md` — ataca o gargalo medido (nota espera
+  mediana de 2 dias na mesa do admin; o aprovador decide em 29 min).
+  - **Como funciona:** com a janela ligada (N minutos), toda nota nova **com
+    aprovador definido** nasce agendada (`notas.enviar_em`, migration 0064).
+    Na lista aparece o chip **"⏱ vai pro Fulano em 28 min · ✕"**; o cron novo
+    (**"*/10 * * * *"**) manda o que venceu. Cancelar é 1 clique — e é de
+    propósito: **cada cancelamento é a medição do erro do roteamento**
+    automático, em produção e com risco zero (shadow mode com valor entregue).
+  - **Desvio consciente da ideia original:** ela falava num status novo
+    (`agendada_para_envio`). Aqui a nota continua **'recebida'** + a coluna
+    `enviar_em` — status novo exigiria recriar `notas` (CHECK) e revisar TODO
+    filtro de status do sistema, sem ganho: "recebida com enviar_em" já diz
+    tudo e a nota segue editável/selecionável como qualquer outra.
+  - **Limite honesto:** "enviar" aqui é **colocar na fila** (status
+    `enviada_gestor` + magic link novo, com delegação aplicada igual ao envio
+    manual), não disparar WhatsApp — não existe API de WhatsApp server-side
+    neste sistema. Quem usa a página fixa `/p/` já vê na hora; pros demais, o
+    sino traz o resumo (**aviso `envio_agendado`**, migration 0065, UM por
+    rodada) e o admin manda a mensagem quando quiser.
+  - **O que NUNCA entra na janela:** nota sem aprovador, de rota de estoque,
+    de fornecedor bloqueado/inativo, ou já auto-aprovada por regra.
+  - **Travas:** o UPDATE do cron é guardado por `status='recebida' AND
+    enviar_em IS NOT NULL AND descartada=0` — nota respondida/enviada/cancelada
+    no meio da janela simplesmente não casa (provado no e2e: nota autorizada
+    antes do cron ficou intacta). O cron também faz uma limpeza barata por
+    rodada (zera `enviar_em` de quem saiu de 'recebida'), pro chip não mentir.
+    `POST /api/notas/:id/agendamento` {minutos|cancelar} controla nota a nota
+    (auditado `agendamento_alterado`).
+  - **Configuração:** `janela_envio_min` (0–1440; **0 = desligada, o padrão**)
+    na seção nova "Envio automático ao aprovador" das Configurações, com o
+    texto explicando o efeito. **Em produção nasce desligada** — ligar é
+    decisão do Guilherme, igual ao kill switch da auto-aprovação.
+  - **Validado:** tsc limpo (API+web), 18/18 suítes; **e2e local** (wrangler
+    dev `--test-scheduled`): nota nova nasceu agendada, cron antes do prazo não
+    mandou, cron depois do prazo mandou (status/token/aviso conferidos), a
+    trava segurou a nota decidida no meio, cancelar/reagendar/400 na rota; **no
+    navegador**: chip com contagem regressiva, ✕ cancelando com toast e o chip
+    sumindo, seção nova das Configurações, console limpo, `.env.local` APAGADO
+    e conferido. Produção: migrations conferidas, API+Pages no ar, health 200,
+    0 notas agendadas e janela desligada.
+  - **Como usar:** Configurações → "Envio automático ao aprovador" → coloque
+    30 (minutos) → salve. Acompanhe alguns dias: se você não cancelar nada em
+    ~60 notas, o roteamento está provado e dá pra encurtar a janela.
+- [x] **Automação do aprovador — item 2: "ESTOU ESPERANDO" (aging de
+  aprovação)** *(27/07/2026 — NO AR; SEM migration; API + web)*. 6ª fatia do
+  `IDEIAS_AUTOMACAO_2026-07-27.md`.
+  - **O buraco que fecha:** o sistema já tinha o aging de PAGAMENTO (semáforo
+    de vencimento). O de APROVAÇÃO não existia — e é o ponto cego clássico do
+    setor ("nota presa em aprovação é invisível até ser lançada"). O sino
+    avisava nota parada; ninguém dava a LISTA pra cobrar de uma vez.
+  - **Onde vive:** é o **bloco 2 da Mesa** turbinado, não tela nova (a regra
+    da casa é não criar terceira superfície competindo com Mesa e sino). O
+    antigo `LinhaAprovador` foi substituído por `components/BlocoEsperando.tsx`.
+  - **`GET /api/mesa/esperando`** (rota nova): agrupa as `enviada_gestor` por
+    aprovador com **faixas de idade 0–2 / 3–7 / 8–15 / 15+ dias**, a lista das
+    notas (teto de 25 por aprovador) e o resumo global. **Idade = desde o
+    ÚLTIMO LINK** (`MAX(tokens.criado_em)`, com fallback em `atualizada_em`) —
+    o mesmo sinal do SLA e do aviso `sla_parada`, não `atualizada_em`, que muda
+    a cada edição boba.
+  - **A régua escrita ao lado do número** (só 25% dos profissionais de AP
+    conhecem a própria meta): "40% respondendo em até 2 dias *(a régua do setor
+    é 70–80%)* · 40% parado há 8+ dias 🚩 *acima dos 20% aceitáveis*". A
+    bandeira vermelha acende com `pct_atrasado > 20`.
+  - **Ações por aprovador:** barra proporcional das faixas, expandir pra ver
+    cada nota com sua idade (chip 29d/9d/4d/hoje, cor por faixa), **🔔 Cobrar**
+    (o que já existia) e **✅ Assumir** — que reusa o **plano consumível do
+    9.4**: mostra o plano das notas daquele aprovador e autoriza no seu nome
+    (com `decidido_por`, sem sujar SLA/score).
+  - **Correção de cache junto:** `useAplicarLote` não invalidava `['mesa']`, e
+    o bloco ficava desatualizado depois do Assumir (pego na verificação pela
+    UI, não no código).
+  - **Validado:** tsc limpo (API+web), 18/18 suítes; **e2e local** com notas
+    semeadas em 4 faixas (1d/5d/10d/30d): a rota classificou certo
+    (2 em dia / 1 atenção / 1 atrasado / 1 crítico), bandeira acendeu em 40% e
+    apagou depois; **no navegador**: barra + régua + expandir com as idades,
+    "Assumir" abrindo o plano com as 4 notas e aplicando ("4 nota(s)
+    autorizada(s) por você"), bloco atualizando pra 1 nota / 100% em dia,
+    console limpo, `.env.local` APAGADO e conferido. Deploy API+Pages (site com
+    `--branch=main`), health 200, rota nova 401 sem sessão.
+  - **Restam do plano:** 3 (carimbo de proveniência), 4 (backtest de regra),
+    6 (podar o sino — não citado nas decisões), 8 (modo triagem card-único —
+    explicar antes) e os itens 9–14 de menor porte.
+- [x] **Automação do aprovador — item 3: CARIMBO DE PROVENIÊNCIA** *(27/07/2026
+  — NO AR; migration **0066**; API + web)*. 7ª fatia do
+  `IDEIAS_AUTOMACAO_2026-07-27.md`.
+  - **O buraco:** a origem da sugestão de aprovador (`origem_sugestao`) existia
+    só na resposta do preview e **evaporava** no cadastro — depois ninguém
+    sabia dizer por que a nota foi pra aquela pessoa. Com o roteamento ficando
+    automático (janela, selos, lote, regras), isso virou dívida.
+  - **`notas.motivo_roteamento` + `motivo_roteamento_ref`** (0066) — a
+    proveniência MATERIALIZADA na linha (lição do Salesforce: "não confie no
+    log"), no espírito do CODEOWNERS e do `reason` tipado do LaunchDarkly.
+    Vocabulário em `lib/roteamento.ts`: PADRAO_FORNECEDOR · HISTORICO · FILIAL ·
+    POR_UF · REGRA (ref = nome da regra) · MANUAL · OVERRIDE_LOTE · DELEGACAO
+    (ref = suplente) · DEVOLVIDA (ref = quem devolveu) · ROTA_ESTOQUE.
+  - **Carimbado nos 8 caminhos:** cadastro manual (`POST /notas` — o servidor
+    **recalcula** o sugerido e compara com o que veio, em vez de confiar no
+    navegador: bateu = aquele é o motivo, não bateu = MANUAL), importação DFe,
+    `PUT /:id`, envio com delegação, envio em lote com override, `aplicar-lote`
+    (9.4), propagação do padrão do fornecedor e devolução ("não é minha").
+    Todo caminho que MUDA o destino reescreve o motivo — senão ele viraria
+    mentira no instante seguinte.
+  - **Na tela:** frase pronta em português no detalhe — **"➜ Foi pro Gestor
+    Norte porque Aprovador Teste F1 devolveu dizendo que não era dele"** — e
+    tooltip na coluna Aprovador da lista. `frasePorque()` traduz o motivo cru;
+    nota antiga (sem carimbo) simplesmente não mostra a linha.
+  - **Validado:** tsc limpo (API+web), 18/18 suítes; **e2e local** com os 5
+    caminhos principais provados no banco (PADRAO_FORNECEDOR no cadastro →
+    MANUAL no PUT → OVERRIDE_LOTE no envio em lote → DEVOLVIDA na devolução;
+    e POR_UF num fornecedor novo de PR), **no navegador** o selo com a frase
+    certa, console limpo, `.env.local` APAGADO e conferido. Migration 0066
+    aplicada e registrada no remoto ANTES do deploy; API+Pages no ar, health
+    200.
+  - **Não feito (declarado):** a "tela DevTools" do item 3 (mostrar as 4
+    fontes candidatas com a vencedora destacada e as perdedoras riscadas) e a
+    pergunta inversa ("todas as notas que foram pro Rover POR CAUSA da regra
+    7") — a coluna já sustenta as duas; falta a tela/filtro.
+- [x] **Automação do aprovador — item 4: BACKTEST DE REGRA** *(27/07/2026 — NO
+  AR; SEM migration; API + web)*. 8ª fatia do
+  `IDEIAS_AUTOMACAO_2026-07-27.md`.
+  - **O buraco:** a regra nascia CEGA — você escrevia, salvava e descobria o
+    efeito na próxima nota (e, se ela auto-aprova, descobria no dinheiro).
+    Inspiração: **Stripe Radar**, que roda a regra contra meses de cobranças
+    reais antes de ativar.
+  - **`POST /api/regras/backtest`** (mesmo corpo do POST /regras, sem salvar
+    NADA): roda o rascunho contra as notas **já decididas** (180 dias por
+    padrão, teto de 2000) usando o **mesmo `regraCasa`/`podeAutoAprovar` da
+    produção — nada reimplementado. Responde: casadas (qtd + R$),
+    auto-aprovaria (qtd + R$) e **o freio que faltava ao lado do kill switch:
+    quantas dessas você RECUSOU na época** (+ quantas a regra teria
+    auto-aprovado APESAR da recusa, com os motivos originais).
+  - **Freios simulados:** teto sobre valor E boleto, fornecedor
+    bloqueado/inativo. O kill switch global e a "recusa parecida" ficam de
+    fora e o número é declarado como TETO do que aconteceria — não promete
+    exatidão que não tem.
+  - **Na tela Regras:** botão **"🧪 Testar no histórico"** ao lado de Salvar;
+    o painel fica **vermelho** quando a regra auto-aprovaria nota que você
+    recusou, **âmbar** quando só casou com recusada, neutro quando limpo, e
+    avisa quando a regra não casa com nada ("confira se não está restrita
+    demais").
+  - **Validado:** tsc limpo (API+web), 18/18 suítes; **e2e local** com dados
+    reais — regra ampla (≤ R$ 5.000 com auto): 22 casadas / R$ 11.733,56 e o
+    alerta **"2 você RECUSOU na época — e a regra teria AUTO-APROVADO as 2"**
+    com os motivos ("servico nao autorizado", "Nota duplicada, valor não
+    confere"); regra restritiva → 0 casos; sem condição → 400; sem sessão →
+    401. **No navegador**: painel vermelho com a lista, console limpo,
+    `.env.local` APAGADO e conferido. Deploy API+Pages, health
+    200.
+  - **Não feito (do mesmo item 4):** placar por regra com "quantas foram
+    reabertas depois" (falso positivo medido) e histórico de quem editou o
+    predicado — o relatório de auto-aprovadas dos últimos 30 dias já existe.
+- [x] **Automação do aprovador — item 13: LINTER DO ROTEAMENTO** *(27/07/2026 —
+  NO AR; SEM migration; API + web)*. 9ª fatia do
+  `IDEIAS_AUTOMACAO_2026-07-27.md` — inspiração: os "errors" do CODEOWNERS do
+  GitHub (apontam dono inexistente em vez de falhar calado).
+  - **Por que:** a auditoria de 26/07 achou **à mão** fornecedor com rota de
+    estoque E destinatário, e nota enviada sem token ativo. Configuração
+    incoerente não pode depender de auditoria manual — vira erro visível.
+  - **`GET /api/configuracoes/linter-roteamento`** (só LEITURA, nenhum conserto
+    automático — cada caso pede decisão humana). Confere: regra ativa apontando
+    pra aprovador inativo/excluído (alta) ou categoria que não existe mais; UF
+    **órfã** (nenhum gestor de manutenção atende — alta) e UF duplicada; UFs
+    ilegíveis no cadastro do gestor; fornecedor com **rota de estoque E
+    destinatário** ao mesmo tempo; fornecedor apontando pra aprovador inativo
+    (alta); delegação vigente com suplente inativo; e nota `enviada_gestor`
+    **sem link ativo**. Cada achado explica o IMPACTO ("nota de AC entra sem
+    aprovador sugerido e fica parada na sua triagem") e traz o link pra
+    resolver.
+  - **Onde aparece:** card recolhível **"Saúde do roteamento"** nas
+    Configurações **e** um chip **"🔧 Saúde do roteamento · N"** no bloco "Pra
+    revisar" da Mesa (vermelho quando há severidade alta) — um linter que
+    ninguém visita é o mesmo silêncio.
+  - **Validado:** tsc limpo (API+web), 18/18 suítes; e2e local — no estado
+    limpo devolve 0; com 3 problemas semeados de propósito (UF removida do
+    gestor Norte, fornecedor com rota+destinatário, nota sem token) acusou os
+    3 com as severidades certas; **no navegador** o chip na Mesa (3) e o card
+    listando os problemas com "Ir resolver ›", console limpo, `.env.local`
+    APAGADO e conferido. Deploy API+Pages, health 200, rota 401 sem sessão.
+  - ⚠️ O banco LOCAL ficou com esses 3 problemas semeados (produção intacta —
+    o linter em produção roda contra o dado real).
+- [x] **Automação do aprovador — item 8: MODO TRIAGEM (card único + teclado)**
+  *(28/07/2026 — NO AR; SEM migration; SÓ frontend, nenhuma rota nova)*. 10ª e
+  última fatia aprovada do `IDEIAS_AUTOMACAO_2026-07-27.md` — explicada ao
+  Guilherme ANTES de construir, como ele pediu.
+  - **Por que existe (não é estética):** num estudo com médicos, a chance de
+    prescrever antibiótico desnecessário subiu ~26% do começo ao fim do turno —
+    a nota nº 90 de uma rajada é decidida com um cérebro pior que a nº 5, e a
+    tabela longa favorece o clique no automático. O sistema já resolvia isso
+    **pro gestor** (uma nota por tela, botão grande, avanço automático); quem
+    ficava na lista longa era o admin, justo onde a rajada cobra mais caro.
+  - **`pages/Triagem.tsx`** (rota `/triagem`, lazy — chunk de 3 KB gz): UMA
+    nota por tela com o contexto que decide (valor grande, tipo, placa, "pede
+    códigos", aprovador de destino com o **selo ✅/🔵 do 9.3** e o **carimbo de
+    proveniência do item 3** — "vai pro Gestor Sul porque é o gestor de
+    manutenção da UF PR"), contador "Nota X de Y" e o número de decisões da
+    sessão.
+  - **Teclado (o coração):** `A` autoriza direto · `E` manda pro aprovador ·
+    `T` troca o aprovador · `→`/espaço pula · `←` volta · `Esc` fecha o
+    seletor. Ignora as teclas quando o foco está num campo de texto.
+  - **PAUSA SUGERIDA a cada 60 decisões** — é o ponto do estudo, não enfeite:
+    tela cheia explicando que rajada erra mais no fim, com "Continuar mesmo
+    assim" e "Voltar pra Mesa".
+  - **Decisão de implementação (corrigida no teste pela UI):** o `E` usa o
+    **envio normal** (`enviar-whatsapp`) e não o "adicionar ao link" — a página
+    fixa `/p/` **recusa gestor de manutenção** (Norte/Sul), que é a maioria. O
+    WhatsApp **não abre sozinho** (roubaria o foco e mataria o fluxo de
+    teclado): o toast traz o botão "Abrir WhatsApp" pra quem quiser avisar
+    agora.
+  - **Entrada:** botão **"⚡ Triar uma por uma"** no bloco "Esperando VOCÊ" da
+    Mesa, ao lado do "Ver todas na lista".
+  - **Validado:** tsc limpo (API+web), build com o chunk isolado e bundle sem
+    localhost; **no navegador** os 5 atalhos provados um a um (→ e ← navegando,
+    `E` enviando e a fila caindo de 5 pra 4 com o toast + ação, `A`
+    autorizando "no seu nome", `T` abrindo o seletor e a troca gravando),
+    console limpo, `.env.local` APAGADO e conferido. Deploy só do site (a API
+    não mudou), site 200 com o bundle novo.
+- [x] **Automação do aprovador — item 6: PODAR O SINO (3 níveis + aba
+  Atividade)** *(28/07/2026 — NO AR; SEM migration; API + web)*. Autorizado pelo
+  Guilherme nesta sessão (era o único item aprovado que faltava decidir).
+  - **O diagnóstico, medido em produção:** 248 avisos abertos, dos quais
+    **176 (71%) eram `estoque_acao` + `lote_concluido` + `resumo_descartes`** —
+    quase todos marcados como lidos, **nenhum resolvido**, porque não há ação a
+    tomar. Log de auditoria fantasiado de alerta, afogando quem pede decisão.
+    Um aviso que se aprende a ignorar é pior que nenhum: compra a sensação de
+    cobertura.
+  - **3 níveis por TIPO** (ortogonal à `severidade`, que é a cor do caso), em
+    `lib/avisos.ts` → `NIVEL_POR_TIPO` como **`Record<TipoAviso, NivelAviso>`**
+    de propósito: **tipo novo quebra o build** até ser classificado.
+    `critico` = dinheiro/fraude (fornecedor bloqueado, preço acima do padrão,
+    acima do combinado) · `atencao` = pede decisão (duplicata, filial, SLA,
+    devolvida, robô mudo, ingestão atrasada…) · `log` = histórico
+    (estoque_acao, lote_concluido, resumo_descartes, envio_agendado).
+    `nivelDoAviso()` tem fallback **'atencao'** (nunca log) e um mapa separado
+    pros 4 tipos que existem só no CHECK do banco.
+  - **O que mudou no comportamento:** o **badge do sino** e o bloco "Pra
+    revisar" da **Mesa** contam SÓ o que pede ação (o log deixou de ser
+    pendência); `GET /api/avisos` aceita **`?nivel=caixa|log|todos`** (padrão
+    caixa), devolve o `nivel` de cada aviso + `total_log`, e ordena **crítico
+    sempre no topo**.
+  - **Na tela Avisos:** duas abas — **"Precisa de você"** (crítico + atenção,
+    com o contador de não-lidos) e **"Atividade"** (o log, com o total) — e
+    borda **vermelha** nos críticos. O texto do cabeçalho muda por aba.
+  - **Nada foi apagado nem arquivado em massa:** os 176 avisos de log seguem
+    lá, na aba Atividade, com histórico intacto — mudou só a LEITURA. Efeito
+    imediato em produção: a caixa foi de **248 → 72**.
+  - **Validado:** tsc limpo (API+web), 18/18 suítes; e2e local (contador 17,
+    caixa 23 com os 2 críticos primeiro, aba log com 3) e **no navegador** as
+    duas abas com os textos e o crítico abrindo a lista, console limpo,
+    `.env.local` APAGADO e conferido. Deploy API+Pages, health 200.
+- [x] **ÍCONES: só Phosphor, zero emoji na interface** *(28/07/2026 — NO AR;
+  SEM migration; API + web. Regra que o Guilherme reafirmou: "o combinado é
+  usarmos phosphor icons pra todo o sistema")*: varredura completa do frontend
+  — **25 arquivos** trocados, ~55 emoji diferentes mapeados pra componentes
+  `@phosphor-icons/react`.
+  - **A regra que vale de agora em diante:** ícone na interface é SEMPRE
+    componente Phosphor (`<Package size={14} />`), nunca emoji no texto. Emoji
+    dentro de string (label de `<option>`/`SelectBonito`, toast, rótulo em
+    array de config) **não pode virar componente** — nesses casos o emoji foi
+    REMOVIDO e o rótulo virou texto puro; onde o emoji ficava em JSX, virou
+    componente com `size` + `className="inline align-[-0.15em]"` (alinha com
+    a linha do texto).
+  - **Onde ainda cabe emoji, de propósito:** a **mensagem do WhatsApp**
+    (`lib/notificacao.ts`) — o WhatsApp não renderiza componente React, e o
+    emoji ali ajuda o gestor a bater o olho. Só isso.
+  - **Também limpo no backend** (texto que vira aviso no sino, e portanto
+    aparece na interface): o título do aviso de garantia perdeu o `🛡` e o do
+    aviso de devolução trocou `→` por "para".
+  - **Ícones restaurados onde o emoji carregava significado** (não bastava
+    apagar): chips de causa do PPV (mercado `TrendUp` / volume `Package` /
+    fornecedor `Storefront` / negociar `Question`), consolidação regional
+    (`PuzzlePiece`/`Warning`/`Scales`), direção do gasto (`TrendUp`/
+    `TrendDown`), nível da oportunidade regional (`MapPin` cidade /
+    `MapTrifold` estado) e os tipos da busca global ⌘K (`ArrowRight` área /
+    `FileText` nota / `Buildings` fornecedor). O `Tile` do Custo passou a
+    aceitar `React.ReactNode` no valor pra caber o ícone.
+  - **Ferramenta usada** (fica documentada porque a mesma armadilha volta):
+    script de sweep com heurística "emoji dentro de string × emoji em JSX" +
+    merge automático no bloco de import do Phosphor. ⚠️ A 1ª versão colapsava
+    a INDENTAÇÃO (o `replace(/  +/g,' ')` comia o recuo do arquivo) — 9
+    arquivos precisaram ser restaurados de backup. O jeito certo é separar o
+    recuo do corpo da linha antes de normalizar espaço. Depois do sweep sobra
+    lixo de "string que começa com espaço" (`' Lixeira'`, `' Estoque (fila
+    compartilhada)'`) — varri e corrigi 13 casos assim.
+  - **Validado:** varredura final = **0 emoji** fora de comentário em TODO o
+    `apps/web/src` e em `apps/api/src` (exceto o WhatsApp); `tsc` limpo
+    (API+web), **18/18 suítes**, build limpo (bundle → workers.dev, sem
+    localhost); **no navegador** (preview local): 14 rotas do admin + as
+    lentes do Custo + a página do gestor (`/a/`) + a página fixa do aprovador
+    (`/p/`, viewport 375px) — todas sem emoji, ícones com tamanho real
+    (11–20px medidos por `getBoundingClientRect`), console limpo em aba nova;
+    `.env.local` APAGADO e conferido antes do build. Deploy API + Pages
+    (`--branch=main`), bundle novo conferido no ar (`index-DaFHbDrw.js`),
+    health 200.
+  - **Bug PRÉ-EXISTENTE encontrado de passagem (NÃO é do sweep — provei
+    stashando as mudanças):** URL que não casa nenhuma rota (ex.: `/a-pagar`,
+    que virou `/autorizados`) dá **tela branca + "Maximum update depth
+    exceeded" em loop** no console. Falta uma rota `*` no `App.tsx`. Não
+    mexi (fora do escopo do pedido) — fica anotado pro Guilherme decidir.
+- [x] **MAPA — rodada 2 (o Guilherme disse "bugado e feio"; agora com OLHO)**
+  *(28/07/2026 — NO AR; SEM migration; só frontend)*. A 1ª rodada foi feita às
+  cegas (o painel do navegador não compõe quadro nesta sessão) e o resultado
+  tinha defeito de verdade. Duas ferramentas resolveram a cegueira — e ficam
+  documentadas porque valem pra QUALQUER trabalho visual futuro:
+  - **(A) Rasterizador próprio** `scratchpad/render-mapa*.mjs`: lê o asset,
+    preenche os estados por varredura de linha (3× supersampling + cobertura
+    fracionária = antialias), desenha borda/bolha/halo e escreve um **PNG na
+    mão** (zlib + blocos IHDR/IDAT/IEND). Eu abro o PNG com o Read e VEJO o
+    mapa. Foi assim que achei o DF virado retângulo e o Nordeste serrilhado.
+  - **(B) Chrome de verdade + proxy de uma porta**: o Chrome da extensão
+    recusa `localhost`/`127.0.0.1`, mas aceita o **IP da LAN**. Como a API só
+    libera CORS pra `localhost:3000`, subi `scratchpad/proxy-preview.mjs`
+    (`10.3.3.12:4000` → `/api` no wrangler 8787, resto no vite 3100): app e API
+    na MESMA origem, zero CORS, sessão injetada no localStorage e **print de
+    tela real**. Para julgar dado de produção sem tocar no banco, instrumentei
+    `window.fetch` no navegador pra devolver a distribuição real (16 UFs, SC =
+    82%) — só no cliente, nada gravado.
+  - **Defeitos consertados (todos vistos, não deduzidos):**
+    1. **DF era um retângulo de 19 pontos** e o Nordeste serrilhado: a
+       simplificação usava 0,35px pra todo mundo. Agora a tolerância é
+       **proporcional ao tamanho do anel** (0,05–0,35px) — DF foi pra 45
+       pontos, AL 89→139, SE 73→125, PB 207→268 (asset 98→102 KB, nada).
+    2. **"Sem gasto" era quase igual ao degrau mais claro** — em produção 11
+       dos 27 estados não têm gasto, então o mapa era um borrão cinza-azulado.
+       Agora "sem gasto" é **cinza neutro quente + hachura diagonal** (padrão
+       SVG), impossível de confundir com faixa de valor.
+    3. **Bordas brancas de 1px em cada lado da divisa** somavam 2px e davam
+       aspecto de quebra-cabeça. Viraram **fio escuro translúcido de 0,7px**
+       (`--mapa-linha`) com junta arredondada.
+    4. **Escala mentia sobre magnitude:** no quantil, TO (R$ 41 mil) ficava da
+       MESMA cor que SC (R$ 3,7 mi). Para dinheiro agora são **faixas por
+       ordem de grandeza** (cada degrau = 10× o anterior): SC sozinho no topo,
+       SP um abaixo. Contagem (notas/fornecedores) segue quantil.
+    5. **Sigla em estado sem dado era ruído** — agora só estado COM gasto
+       ganha sigla (e ainda passa pelo teste de caber em pixel + não colidir).
+    6. **Rótulo da legenda colidia** ("até R$ 100R$ 100"): virou barra
+       contínua com marca **na divisa**, "R$" dito uma vez no título
+       ("GASTO NO PERÍODO (R$)") e marcas curtas (1 mil · 10 mil · 100 mil · 1 mi).
+    7. **Bolha marrom-suja** sobre estado navy: virou **anel** (miolo 24% +
+       aro forte + halo claro por fora), sem o pontinho central que fazia
+       parecer alvo de tiro.
+    8. **Tooltip do estado anterior ficava preso na tela** ao clicar em outro
+       (agora `setDica(null)` na seleção) e o vizinho apagado subiu de 0,28
+       pra 0,42 (a 0,28 o país desaparecia em volta do estado escolhido).
+    9. **Sombra suave** sob o país (drop-shadow no `<g>`, conferido no
+       computed style) + **teto de 520px** de altura: mapa e legenda passaram
+       a caber na mesma tela (antes a legenda ficava abaixo da dobra).
+  - **Validado com PRINT** (claro e escuro, dado local e dado com a forma da
+    produção): mapa, hover com tooltip, clique com zoom no estado + painel de
+    fornecedores, "voltar pro Brasil", legenda sem colisão. `tsc` limpo,
+    build limpo, deploy Pages `--branch=main` com o bundle novo conferido no
+    ar. ⚠️ Uma substituição por script chegou a **duplicar o MapaBrasil.tsx**
+    (dois `export default`) — consertado e conferido; a lição fica: edição em
+    massa por regex neste arquivo precisa de conferência de contagem depois.
+- [x] **Tabela de Notas voltou a ser fina** *(28/07/2026 — NO AR; SEM
+  migration; SÓ frontend — reclamação do Guilherme: "as notas estão muito
+  grossas e grandes")*: a linha da tela Notas tinha ido de **53px pra 73–97px**.
+  **Não era o Phosphor** (medi com o sweep stashado): eram as duas colunas
+  novas do plano de automação, cada uma empilhando um 2º elemento:
+  - **Aprovador (9.2/9.3):** o `SelectBonito` é `h-11` (44px — alvo de toque,
+    certo em formulário, grosso em lista) e embaixo dele havia o link "trocar
+    padrão do fornecedor" numa 2ª linha. Agora: `SelectBonito` ganhou a prop
+    **`compacto`** (32px, `text-xs`, popover em `top-9`) e o link virou um
+    **ícone `Buildings`** ao lado (tooltip explica; **azul** quando o selo é
+    'observado', que é o convite pra promover a padrão). Ao clicar, o 2º
+    seletor **substitui** o 1º na mesma linha (com ✕ pra voltar) em vez de
+    empilhar.
+  - **Situação (9.1):** o nome de quem decidiu estava num `<p>` abaixo do
+    badge; virou a MESMA linha (`badge · ✍️ nome`, com `truncate` em 8rem e o
+    nome inteiro no tooltip).
+  - **Densidade:** as 27 células da tabela foram de `py-3.5` pra **`py-2.5`**.
+  - **Resultado medido:** linha comum **45px**, linha com o seletor de
+    aprovador **53px** (antes 73/97) — a lista ficou mais fina que era ANTES
+    da coluna de aprovador existir. Cabeçalho 41px.
+  - Validado: `tsc` limpo, build limpo (bundle sem localhost); no navegador
+    medi as alturas antes/depois, abri e fechei o 2º seletor (linha fica em
+    53px nos dois estados), console limpo em aba nova; deploy só do site
+    (`--branch=main`), bundle novo conferido no ar.
+  - **Regra que fica:** controle de formulário (44px) NÃO entra em linha de
+    tabela sem a variante `compacto`, e coluna de lista mostra UMA linha —
+    informação secundária vai pra tooltip ou pra um ícone, nunca pra uma 2ª
+    linha (multiplica por N linhas e engrossa a tela toda).
+- [x] **Nota de estoque não mostra mais um gestor como aprovador** *(28/07/2026
+  — NO AR; SEM migration; API + web + correção de 16 linhas em produção.
+  Relato do Guilherme: "mesmo que um fornecedor tenha ido pro estoque e
+  autorizado pelo estoque está aparecendo como se fosse o Sassa, parece que o
+  Sassa está passando por cima do aprovador padrão")*:
+  - **Diagnóstico (dado de produção, não teoria):** 16 notas tinham
+    `rota_estoque=1` **E** `gestor_id` preenchido ao mesmo tempo — 13 com
+    `gestor-sul` (Sassa) e 3 com Gustavo Bugança. Todas as 16 foram decididas
+    pelo ESTOQUE ("Thales - Estoque"), mas a coluna Aprovador exibia
+    `gestor_nome` e parecia que o gestor tinha decidido. **Ninguém passou por
+    cima de ninguém** — era exibição em cima de dado incoerente.
+  - **Causa raiz — a exclusividade não valia na ENTRADA.** O sistema declara
+    que rota de estoque e aprovador de gestor são exclusivos (o `PUT /notas/:id`,
+    o `aplicar-lote` e o `PUT /fornecedores/:id` fazem `gestor_id = NULL` ao
+    ligar a rota), mas os **dois caminhos de criação** não:
+    - **`importar.ts` (robô DFe):** quando o fornecedor tinha rota de estoque,
+      só o MOTIVO era reescrito pra `ROTA_ESTOQUE`; o `gestorId` resolvido pela
+      cadeia (fornecedor > filial > regra > **UF**) continuava sendo gravado —
+      e é a UF que trazia o Sassa (gestor de manutenção do Sul).
+    - **`POST /notas` (cadastro/lote):** aceitava `rota_estoque: true` junto com
+      um `gestor_id` e gravava os dois. Agora o servidor DECIDE pela política
+      do fornecedor (`rotaEstoqueFinal = querRotaEstoque || politica.rota_estoque === 1`)
+      e zera gestor/`gestorEhManutencao` — não confia no que o navegador mandou.
+      Também: fornecedor de rota de estoque **não aprende gestor** no
+      `memorizarFornecedor` (senão a ficha ficaria com os dois).
+  - **A tela deixou de mentir mesmo com dado torto:** a ROTA vence o nome do
+    gestor na coluna Aprovador (`CelulaAprovador`, leitura e seletor), no chip
+    do cabeçalho do detalhe e na frase "Foi pro X porque…". E o critério é o
+    MESMO da fila do estoque: `nota.rota_estoque` **OU**
+    `fornecedor.rota_estoque` — havia outras **18 notas** antigas (flag da nota
+    = 0, fornecedor marcado depois) que a fila do estoque pega pelo "ou" e que
+    mostravam o gestor; 4 delas já decididas pelo estoque.
+  - **Bônus honesto:** no detalhe de nota de estoque, o card "Autorização"
+    deixou de oferecer "Enviar por WhatsApp"/"Adicionar ao link" (o backend
+    RECUSA enviar nota de estoque ao gestor desde a Fatia 2 — era botão que só
+    dava erro) e explica que quem decide é o time do estoque, com o caminho pra
+    mudar (trocar o aprovador na lista ou tirar a rota do fornecedor).
+  - **Produção:** as 16 notas foram corrigidas (`gestor_id = NULL` +
+    `motivo_roteamento = 'ROTA_ESTOQUE'`), com backup dos valores antigos antes
+    do UPDATE. Nenhuma estava em fila de gestor (0 `enviada_gestor`), então
+    nada de link/PIN foi afetado. Invariante conferida depois: **0 notas com os
+    dois**, 82 notas de estoque, 556 notas no total. Fornecedores já estavam
+    limpos (0 com rota+destinatário — a auditoria de 26/07 tinha arrumado o
+    único caso).
+  - **Validado:** tsc limpo (API+web), 18/18 suítes; **e2e local** nos DOIS
+    caminhos de entrada — cadastro manual mandando `gestor_id: gestor-sul` de
+    propósito → nota nasceu com `gestor_id NULL`, `rota_estoque=1`,
+    `ROTA_ESTOQUE`; importação DFe do mesmo fornecedor → idem
+    (`gestor_sugerido: null`); **no navegador**: a coluna mostra "Estoque" nos
+    3 casos (nota marcada, fornecedor marcado, nota já decidida), o detalhe
+    mostra "→ Estoque" + a explicação da fila, e uma nota de gestor segue
+    normal (chip do gestor + "Reenviar por WhatsApp") — sem regressão; console
+    limpo, `.env.local` APAGADO e conferido. Deploy API + Pages
+    (`--branch=main`, bundle novo conferido no ar), health 200.
+- [x] **MAPA DO BRASIL 2.0 — mapa bonito, fluido e honesto** *(28/07/2026 — NO
+  AR; SEM migration; SÓ frontend. Pedido do Guilherme: "faça um mapa bem
+  melhor, veja inspirações… empresas gigantes")*. Pesquisa que embasou cada
+  peça: **Datawrapper** (blog da reforma dos mapas deles e o guia de paleta pra
+  choropleth), **Flannery** (escala perceptual de símbolo proporcional) e o
+  parâmetro oficial de projeção do **IBGE** pro Brasil.
+  - **Projeção trocada pra ALBERS CÔNICA EQUIVALENTE** (lon_0 -54, lat_0 -12,
+    paralelos-padrão -2 e -22, SIRGAS 2000 — o que o IBGE usa). A anterior era
+    equiretangular linear: o país saía esticado no leste-oeste e o Sul
+    achatado. Agora a silhueta é a que todo mundo reconhece e área de estado
+    fica comparável (é projeção equivalente). O asset foi **reprojetado a
+    partir do próprio asset antigo** (a equiretangular é reversível) — nenhum
+    download novo. Script `apps/web/scripts/gera-mapa-albers.mjs` (fica no
+    repo; ⚠️ a entrada dele é o asset ANTIGO, não a saída Albers).
+  - **Malha 2,7× mais leve:** ilhota irrelevante descartada (SP tinha 60 anéis,
+    quase todos lixo de 1px → 1) + **Douglas–Peucker** com tolerância medida em
+    PIXEL do viewBox (0,35px). Asset caiu de **264 KB → 98 KB**, 8.314 pontos.
+  - **Cor em DEGRAUS por QUANTIL** (5 classes) em vez de alpha contínuo: o olho
+    não distingue tom próximo, e gasto é dado concentrado (corte linear jogava
+    26 estados na mesma faixa clara). Estado sem gasto tem cor PRÓPRIA
+    (`--mapa-vazio`) — "sem dado" não pode ler como "gastei pouco". Tokens
+    `--mapa-1..5`/`--mapa-vazio`/`--mapa-bolha`/`--mapa-foco` no `index.css`
+    com **segundo mapa no escuro** (no escuro o degrau cresce pro CLARO).
+  - **Legenda que filtra:** passar o mouse num degrau apaga os estados das
+    outras faixas (o "highlighting on hover" do Datawrapper). Provado no
+    navegador: hover no 5º degrau deixou 1 estado aceso e 26 em 0,28.
+  - **Bolha com compensação de Flannery** (expoente **0,5716**, não 0,5): o
+    olho subestima círculo grande. Bolha grande desenhada primeiro (a pequena
+    nunca fica escondida), raio ÷ zoom pra manter tamanho de TELA constante.
+  - **Zoom no estado** com transição de mola (`--mola`) via **atributo**
+    `transform` num `<g>` (atributo vale em qualquer motor; o navegador moderno
+    ainda anima pela transição CSS) — nada de animar viewBox/width/height.
+    Controles no canto inferior direito, **44×44** (DESIGN.md §4), com
+    "voltar pro Brasil". Traço com `vector-effect` pra não engordar no zoom.
+  - **Rótulo com mecanismo de colocação de verdade:** a sigla só entra se
+    couber em **pixel de tela** (≥28×15px reais — daí ela sumir no celular) e
+    se **não colidir** com sigla já colocada, em colocação gulosa do estado
+    maior pro menor. Fonte fixa em 12,5px reais (calculada de
+    `larguraTela/1000` via ResizeObserver), então não encolhe no celular nem
+    incha no monitor grande. No celular caiu de 26 pra 21 siglas, **0 colisão**
+    (antes PB×PE se sobrepunham).
+  - **Tooltip próprio** seguindo o ponteiro (o `<title>` nativo do SVG demora
+    ~1s e não estiliza), virando de lado perto da borda; `<title>` mantido pro
+    leitor de tela + `tabIndex`/Enter em cada estado.
+  - **Seletor de métrica** (Gasto · Notas · Fornecedores) recolorindo mapa,
+    legenda e bolha; **painel** reformado: sem seleção mostra "Onde está o
+    dinheiro" (top 12 estados com barra proporcional), com seleção mostra os
+    fornecedores da UF ordenados pelo ranking regional, com troféu no 1º,
+    barra de participação, município e link pra ficha.
+  - **Perf:** `MapaBrasil` virou **lazy** dentro do Custo — a lente do mapa
+    (125 KB / 47 KB gz) só baixa quando é aberta; o chunk do Custo caiu de
+    **291 KB → 164 KB** (85 → 38,6 KB gz).
+  - **Validado (sem poder ver pixel — o painel do navegador não compõe quadro
+    nesta sessão, então medi tudo):** 10/10 capitais caem DENTRO do estado
+    certo (prova de que projeção e malha falam a mesma língua); silhueta
+    conferida por rasterização ASCII 78×40 (Brasil reconhecível: bico de RR/AP,
+    ombro do Nordeste, ponta de PB, cauda do Sul); toda bolha cai no estado do
+    seu município (Chapecó→SC, Curitiba→PR, São Paulo→SP); rótulos sem colisão
+    no celular (309px) e no desktop; zoom aplica/desfaz o transform e o raio da
+    bolha compensa; tooltip com o texto certo; legenda apagando as outras
+    faixas; tokens do mapa resolvendo nos DOIS temas; `tsc` limpo; build limpo
+    (bundle → workers.dev, sem localhost); deploy Pages `--branch=main` com o
+    bundle novo conferido no ar. **O julgamento visual ("ficou bonito?") fica
+    com o Guilherme:** Custo → Fornecedores → Mapa do Brasil.
+- [x] **MAPA 3.0 — o mapa refeito com base em PESQUISA (workflow multi-agente)**
+  *(28/07/2026 — NO AR; SEM migration; só frontend)*. O Guilherme pediu pesquisa
+  grande com workflow e vários agentes antes de mexer: 6 frentes × (pesquisa +
+  verificação) + síntese + crítica. O journal fica em
+  `subagents/workflows/wf_1a6cee45-733/journal.jsonl`.
+  - **O DIAGNÓSTICO que mudou o desenho** (convergiu em 3 frentes independentes):
+    o mapa não era feio por acaso — ele **pintava um valor ABSOLUTO**. Régua do
+    **Financial Times** (Visual Vocabulary, Spatial): choropleth = "rate/ratio",
+    símbolo proporcional = "count/magnitude". **Datawrapper**: "Choropleth maps
+    work best for relative data… If you want to map absolute data, consider a
+    symbol map instead." Gasto em R$ é magnitude e o nosso é concentrado (SC =
+    82%) → cor jamais daria conta. **Correção:** a BOLHA carrega o R$ e a cor
+    ganhou modo de TAXA ("Como você compra" = ranking regional médio da UF,
+    ponderado por gasto, calculado no cliente a partir dos pontos que a rota já
+    devolve — sem mexer na API).
+  - **Quebras naturais** (k-médias 1D determinística, ideia do Jenks, ~30 linhas
+    sem dependência) no lugar das faixas por ordem de grandeza: em distribuição
+    enviesada a régua manual engana — com quebra natural, TO (R$ 41 mil) para de
+    ficar da mesma cor que SC (R$ 3,7 mi).
+  - **Números de produto, não chute** (Apache Superset *Country Map*, nosso gêmeo
+    técnico — SVG a partir de GeoJSON local, "does not rely on any third-party
+    map services"): vizinho apagado **0.3** (era 0.42 no olhômetro); traço
+    **0.6px → 1.5px** no selecionado (peso, não outra cor); zoom manual travado
+    em **4×**; e **arrasto de 5px cancela o clique** — que a gente NÃO tinha e
+    era bug latente no celular (swipe virava seleção de estado).
+  - **Cor sem olhômetro:** rampa **ColorBrewer "Blues" 5 classes**
+    (#eff3ff #bdd7e7 #6baed6 #3182bd #08519c), ranking em **Okabe-Ito** (segura
+    pra daltonismo), **fundo bege #fff1e5** (o papel do FT — nem Economist nem FT
+    põem mapa em branco puro) e **fio de divisa branco fino** (padrão Economist),
+    que é o conserto de verdade do "aspecto de quebra-cabeça".
+  - **Voo do zoom** com a margem **0.9** do exemplo oficial do d3 e **duração
+    derivada do tamanho do salto** (320–750 ms), curva `emphasized decelerate` do
+    Material 3 — sem overshoot, porque mola em elemento grande dá náusea.
+  - **Sombra desligada DURANTE o voo:** blur é convolução; o artigo do Chrome
+    mediu quadros de ~90 ms num Moto G4 animando com sombra. Volta no fim.
+  - **VISÃO "BLOCOS"** (tile grid map): a grade publicada do **geofacet**
+    (`br_states_grid1`, MIT), com o Sul **empilhado** (PR→SC→RS) porque na grade
+    original SC fica ao lado do PR e SC é justamente o estado que concentra o
+    gasto. Novo asset `lib/mapa-blocos.ts` (~700 bytes). Existe porque no mapa
+    real, em 375px, só ~21 das 27 siglas cabem e AL/SE/DF nunca cabem — no bloco
+    todo estado tem a MESMA área, cabe sigla + valor e o alvo de toque é
+    uniforme. Fundamentação do trade-off: Barreto, Esperança & Kosminsky
+    (InfoDesign 2018) provaram que nenhum arranjo preserva ao mesmo tempo
+    vizinhança, distância uniforme e forma do país — quadrado troca vizinhança
+    por legibilidade, e a sigla dentro da célula é o que resolve.
+  - **Localização de cada fornecedor** (o pedido literal): bolha por município
+    com **leque determinístico** quando há mais de um fornecedor na mesma cidade
+    (antes um escondia o outro), e **nome da cidade ao lado de cada bolha** com o
+    estado aberto. Bolha = anel sólido com halo claro por fora (padrão de
+    impresso: ponto de cidade do Economist tem contorno branco alinhado por fora)
+    — a versão translúcida da mesma família de azul desaparecia sobre o estado
+    escuro (vi no print).
+  - **Barra ordenada com destaque cruzado** (recurso que o Datawrapper lançou pra
+    legenda): passar o mouse na lista acende o estado no mapa e vice-versa — é o
+    que mostra que o líder é 7,6× o segundo, coisa que cor nenhuma mostra. E o
+    cabeçalho declara a concentração ("SC concentra 84%").
+  - **Legenda virou instrumento:** barra contínua + marca na divisa + **quantos
+    estados caem em cada faixa** ("7 UFs · 4 UFs · 3 UFs · 1 UF · 1 UF").
+  - **Teclado no contrato do Highcharts:** UM Tab entra no mapa, **setas** andam
+    entre estados **ordenados por gasto**, Enter abre, Esc volta — antes eram 27
+    paradas de Tab. E a dica **ANCORA** no foco por teclado com "Esc fecha"
+    (WCAG 1.4.13: dica que só segue o mouse nunca é alcançável).
+  - **Ferramentas de verificação que ficam** (valem pra qualquer trabalho visual
+    futuro): `scratchpad/render-mapa*.mjs` (rasterizador próprio que gera PNG do
+    mapa pra eu VER) e `scratchpad/proxy-preview.mjs` (proxy de uma porta —
+    `10.3.3.12:4000` serve app+API na mesma origem, sem CORS, e o Chrome tira
+    print de verdade; o Chrome da extensão recusa `localhost` mas aceita o IP da
+    LAN). Pra julgar com dado de produção sem tocar no banco, instrumentei
+    `window.fetch` no navegador com a distribuição real.
+  - **Validado com PRINT**, claro e escuro, dado local e dado com a forma da
+    produção: mapa, blocos, modo "como você compra", hover com tooltip, clique
+    com voo + nome das cidades, "voltar pro Brasil", legenda sem colisão. `tsc`
+    limpo, build limpo (mapa é chunk lazy de 52 KB gz), deploy Pages
+    `--branch=main` com bundle novo conferido no ar, health 200.
+  - **Correção logo em seguida (28/07, no ar):** o Guilherme viu os fornecedores
+    da MESMA cidade desenhados num ANEL (leque) — virava um padrão feio de
+    círculos e escondia o município. Troquei por **uma bolha por CIDADE** (mapa
+    de símbolo de verdade): agrego os `pontos` por município, área ∝ R$ gasto
+    ali (Flannery), **nome da cidade escrito ao lado** (todas com o estado
+    aberto; as maiores sem colidir na visão Brasil) e o clique abre a lista dos
+    fornecedores dela no painel. Provado no navegador com 71 fornecedores
+    semeados em 13 cidades (o cenário que gerava os anéis) → 13 bolhas limpas,
+    nomes legíveis, zero anel; e o voo pro estado mostrando as cidades dele.
+- [x] **MAPA 4.0 — mapa interativo DE VERDADE (Leaflet + base CARTO)**
+  *(28/07/2026 — NO AR; SEM migration; só frontend; dep nova `leaflet` + tipos)*.
+  O Guilherme foi claro: "quero os fornecedores exatamente localizados como um
+  Google Maps, zoom o quanto quiser, e um mapa bonito como site de empresa de
+  luxo". Isso encerra o SVG desenhado à mão — e a regra antiga de "sem serviço
+  externo" foi **explicitamente revogada por ele** pra ter base cartográfica
+  real. `components/MapaFornecedores.tsx` substituiu o `MapaBrasil.tsx` (SVG
+  Albers) na lente do mapa; os arquivos antigos (`MapaBrasil.tsx`,
+  `mapa-blocos.ts`, `mapa-brasil.ts`) foram **apagados** — sem referência.
+  - **Base CARTO** (Positron no claro / Dark Matter no escuro — o estilo
+    minimalista dos dashboards premium), tiles `basemaps.cartocdn.com` (sem
+    chave; atribuição CARTO/OSM no canto, exigência de licença). Precisa de
+    internet em runtime — o app já é online, então tudo bem.
+  - **Leaflet, não MapLibre.** Tentei MapLibre GL v6 primeiro; o render loop
+    **travava no dev do Vite** (pedia só 4 tiles e não pintava — provável bug
+    do worker WebGL na v6). Troquei por **Leaflet 1.9** (sem WebGL, sem worker,
+    à prova de bala): raster tiles, `circleMarker`, `flyTo`, zoom fracionário
+    (`zoomSnap: 0.25`) = sensação de "aproximar o quanto quiser". ⚠️ Ao instalar
+    o leaflet o Vite dev **falhou o import lazy até re-otimizar a dep** — tive
+    que matar e reiniciar o `vite` (limpar `node_modules/.vite`); em produção
+    o build já resolve isso.
+  - **Uma bolha por CIDADE**, no ponto geográfico exato (lat/lng do município da
+    NF-e), área ∝ R$ gasto (Flannery), navy no claro / âmbar no escuro, halo
+    branco por fora, nome da cidade escrito ao lado (divIcon com text-shadow),
+    tooltip no hover, clique → voo até a cidade + painel lista os fornecedores
+    dela (link pra ficha, chip de ranking).
+  - **LIMITE HONESTO documentado na própria tela:** a NF-e dá a localização por
+    MUNICÍPIO, não o endereço da rua — então a bolha fica no ponto da cidade,
+    não na esquina. Sobre o mapa real dá pra ver a cidade, separar uma da outra
+    e ampliar à vontade.
+  - **Tema:** MutationObserver no `data-theme` troca os tiles (setUrl) e recolore
+    as bolhas via estado React (`temaEscuro`), redesenhando a camada.
+  - **Validado no Chrome real** (o proxy `10.3.3.12:4000` + sessão + `window.fetch`
+    instrumentado com a distribuição de produção): base CARTO carregando (30
+    tiles), 13 cidades = 13 bolhas limpas com nomes, **zero anel**, clique
+    voando pra cidade, painel listando fornecedores, e o **escuro** com Dark
+    Matter + bolhas âmbar. `tsc` limpo, build limpo (chunk lazy
+    MapaFornecedores 47 KB gz + 6 KB gz de CSS), deploy Pages `--branch=main`
+    com bundle novo conferido no ar, health 200.
+  - **Restam ideias** (pesquisa, não feitas): endereço exato exigiria geocodificar
+    o logradouro da NF-e (temos só o município); clustering quando muitas cidades
+    (hoje some no zoom, aceitável); cartograma Dorling como formato alternativo.
+- [x] **MAPA 5.0 — mancha de calor + bolhas, tudo pintado por nós em canvas**
+  *(28/07/2026; SÓ frontend, SEM migration. Pedido do Guilherme: "mapa MUITO
+  BONITO E FLUIDO, que não bugue ao abrir, sem essas bolas de fornecedor feias,
+  e que dê pra mexer como se fosse a 240 fps")*. Decisões dele nesta rodada:
+  **mancha de calor de longe + pinos ao aproximar**, base minimalista
+  claro/escuro, abre enquadrando o Brasil, painel do lado.
+  - **Como ficou:** o Leaflet passou a cuidar SÓ da base (CARTO Positron/Dark
+    Matter) e do gesto. Todo o resto é pintado por nós em **duas telas de
+    canvas** dentro do `overlayPane`: uma da mancha de calor e outra das
+    bolhas+nomes. Longe = mancha (onde o dinheiro se concentra); perto = uma
+    bolha por CIDADE com nome e valor. A troca é contínua, comandada pelo zoom
+    (mancha some entre 6,2 e 8,6; bolha entra entre 5 e 6,9).
+  - **Por que canvas:** antes cada cidade era um `circleMarker` SVG + um
+    marcador de HTML pro nome — dezenas de elementos que o navegador
+    recalculava a cada gesto. Agora o desenho é uma passada de pintura.
+    **Medido na banca de teste:** passe da mancha **3,3 ms** (e só roda quando
+    o mapa PARA), passe das bolhas **0,38 ms por quadro** (o que anima no
+    hover) — contra 4,2 ms de orçamento a 240 fps. **Arrastando não roda JS
+    nenhum:** as telas moram no painel do Leaflet, que a placa de vídeo desloca
+    inteiro (por isso o listener é `moveend`, NUNCA `move` — repintar por
+    quadro de arrasto era o que travaria tudo).
+  - **3 BUGS REAIS achados olhando o navegador (não deduzindo):**
+    1. **Mapa branco ao abrir** — a animação de "aparecer" dos quadradinhos do
+       Leaflet roda em quadro de animação; com a aba em SEGUNDO PLANO enquanto
+       o mapa carrega, o navegador congela os quadros e os tiles ficam presos
+       em `opacity: 0.22` PARA SEMPRE. Era esse o "buga ao abrir". Corrigido
+       com `fadeAnimation: false` + repintura no `visibilitychange`.
+    2. **Mapa preto ao trocar de tema** — `tileLayer.setUrl()` chama o
+       `redraw()` do Leaflet, que remonta os endereços com `_tileZoom` **sem
+       arredondar**; com o zoom contínuo (`zoomSnap: 0`) isso pede
+       `.../dark_all/**8.5**/127/209.png`, que dá 404. Corrigido TROCANDO a
+       camada (a nova entra, a velha sai quando carrega) em vez de trocar a
+       URL — camada nova nasce com zoom inteiro.
+    3. **Faixa branca embaixo do mapa** — a grade estica as duas colunas pela
+       mais alta, e o mapa tinha altura fixa; a legenda flutuante caía fora
+       dele. Card virou `flex` e o mapa `flex-1`.
+  - **O `setTimeout(60ms)` que existia pra "ajustar o tamanho" virou
+    `ResizeObserver`** (cria o mapa só quando o card TEM tamanho e refaz a cada
+    mudança) — conferido em 418px de largura: telas de canvas redimensionaram
+    junto (568px = 418×1,36).
+  - **Bolha bonita, sem cara de bola:** sombra de contato (descola do mapa),
+    brilho da cor só no hover/selecionada, miolo em degradê de vidro, halo
+    claro por fora (padrão de impresso) e anel nítido; a **selecionada vira cor
+    cheia**. Sem pontinho central (a lição de 28/07: parecia alvo de tiro).
+    Tamanho por **Flannery** (`0,5716`). No ESCURO a pintura é quase opaca e
+    clara de propósito — cor translúcida sobre preto vira BARRO (vi acontecer).
+  - **Paleta da mancha** (escolha do Guilherme): azul pálido → azul-marinho da
+    marca → **violeta** → rosa → âmbar no pico. A subida passa POR DENTRO do
+    roxo porque azul→âmbar em linha reta dá **marrom sujo** (foi a 1ª versão,
+    feia). Queda do pincel é RÁPIDA (núcleo quente pequeno, halo largo e frio);
+    com queda lenta o topo da paleta se espalha e a mancha vira bolha de lava
+    (foi a 2ª versão, também feia).
+  - **Miudezas:** balão de informação é NOSSO (HTML com a tipografia e a sombra
+    do DESIGN.md, seguindo o ponteiro e virando de lado na borda), controles
+    de 44px em vidro fosco, nomes com colocação gulosa sem colisão (maior
+    primeiro) e valor junto a partir do zoom 7,6, `flyTo` de 0,85s,
+    `maxBounds` pra não se perder do outro lado do mundo, e
+    `prefers-reduced-motion` respeitado (sem cascata de entrada, sem voo).
+  - **Validado** numa banca de teste isolada (`mapa-teste.html` +
+    `src/mapa-teste.tsx`, sem login e sem API, com dados na forma da produção —
+    SC concentrando ~82%), aberta no Chrome de verdade pelo IP da LAN: claro,
+    escuro, hover com balão, clique voando pra cidade, volta pro Brasil,
+    largura de celular (418px) e as medições de tempo acima. **Banca APAGADA**
+    depois. `tsc` limpo e `deploy.ps1 -Web -Validar` OK (bundle sem localhost;
+    o mapa é chunk lazy de 54 KB gz — só baixa quem abre a lente).
+  - ⚠️ **PENDENTE: publicar o site.** O `wrangler pages deploy` foi bloqueado
+    pela trava de permissão da sessão. Rodar na raiz:
+    `cd apps\web` e
+    `npx wrangler pages deploy dist --project-name=autorizanf --branch=main --commit-dirty=true`
+    (o `dist` já está buildado e conferido). A API não mudou.
 - [ ] **Depois:** repositório GitHub + CI/CD (ainda não criado — só git
   local).
 

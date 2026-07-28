@@ -1,5 +1,7 @@
 import {
+  ArrowUp,
   ClipboardText,
+  Eye,
 } from '@phosphor-icons/react'
 import { useState } from 'react'
 import { toast } from 'sonner'
@@ -54,7 +56,13 @@ function LinhaAchado({ a }: { a: AchadoCusto }) {
             degrau ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-700'
           }`}
         >
-          {degrau ? '⬆ degrau' : 'pico'}
+          {degrau ? (
+            <>
+              <ArrowUp size={11} weight="bold" className="inline align-[-0.1em]" /> degrau
+            </>
+          ) : (
+            'pico'
+          )}
         </span>
       </div>
 
@@ -74,7 +82,7 @@ function LinhaAchado({ a }: { a: AchadoCusto }) {
         onClick={() => setAberto((v) => !v)}
         className="mt-3 text-sm font-medium text-blue-700 hover:underline"
       >
-        {aberto ? 'Ocultar contestação' : '✍️ Ver contestação pro fornecedor'}
+        {aberto ? 'Ocultar contestação' : 'Ver contestação pro fornecedor'}
       </button>
       {aberto && (
         <div className="mt-2">
@@ -108,7 +116,9 @@ export default function CardCustoNota({ notaId }: { notaId: string }) {
   return (
     <div className="card p-6">
       <div className="mb-1 flex items-center justify-between gap-2">
-        <h2 className="text-lg font-semibold text-[var(--texto)]">👁️ O Olho — custo</h2>
+        <h2 className="flex items-center gap-2 text-lg font-semibold text-[var(--texto)]">
+          <Eye size={20} /> O Olho — custo
+        </h2>
         <span className="rounded-full bg-red-100 px-2.5 py-1 text-xs font-semibold text-red-700">
           {data.achados.length} {data.achados.length === 1 ? 'item acima' : 'itens acima'} do normal
         </span>

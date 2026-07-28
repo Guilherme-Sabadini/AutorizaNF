@@ -107,7 +107,7 @@ export default function CategorizarGasto() {
 
       {lista.length === 0 ? (
         <div className="card p-6 text-center text-sm text-[var(--texto-2)]">
-          {soPendentes ? 'Todo o gasto já está classificado. 👏' : 'Nenhum fornecedor com nota.'}
+          {soPendentes ? 'Todo o gasto já está classificado. ' : 'Nenhum fornecedor com nota.'}
         </div>
       ) : (
         <div className="card divide-y divide-[var(--separador)] overflow-hidden p-0">

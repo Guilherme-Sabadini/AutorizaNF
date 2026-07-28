@@ -4,7 +4,7 @@
 // decisão pura (qual regra casa) vive em lib/regras.ts, testada à parte.
 import { Hono } from 'hono';
 import { normalizarCnpj } from '../lib/cnpj';
-import type { Regra } from '../lib/regras';
+import { regraCasa, podeAutoAprovar, type Regra } from '../lib/regras';
 
 type Bindings = { DB: D1Database };
 
@@ -302,6 +302,154 @@ regrasRouter.delete('/:id', async (c) => {
     eventoAuditoria(c, 'regra_excluida', { regra_id: id, regra: atual }, agora),
   ]);
   return c.json({ ok: true });
+});
+
+// ---------------------------------------------------------------------------
+// BACKTEST DA REGRA (item 4 do plano de automação) — inspiração: Stripe Radar,
+// que roda a regra contra meses de cobranças REAIS antes de você ativar.
+//
+// Hoje a regra nasce CEGA: você escreve, salva e descobre o efeito na próxima
+// nota — e se ela auto-aprova, descobre no dinheiro. Aqui o rascunho roda
+// contra o histórico JÁ DECIDIDO e responde antes: com quantas teria casado,
+// quanto em R$, quantas teria auto-aprovado — e, o freio que faltava ao lado
+// do kill switch: **quantas dessas você RECUSOU na época**.
+//
+// É simulação pura: não grava nada, não muda nota nenhuma.
+// ---------------------------------------------------------------------------
+
+// POST /api/regras/backtest — mesmo corpo do POST /regras (rascunho, sem id).
+regrasRouter.post('/backtest', async (c) => {
+  let corpo: Record<string, unknown>;
+  try {
+    corpo = (await c.req.json()) as Record<string, unknown>;
+  } catch {
+    return c.json({ ok: false, erro: 'Envie os dados em JSON.' }, 400);
+  }
+  const v = await validarRegra(c.env.DB, corpo);
+  if (!v.ok) return c.json({ ok: false, erro: v.erro }, 400);
+
+  // Janela: 180 dias por padrão (o Radar usa 6 meses), teto de 2000 notas.
+  const diasBruto = Number(c.req.query('dias') ?? '180');
+  const dias = Number.isInteger(diasBruto) && diasBruto >= 7 && diasBruto <= 730 ? diasBruto : 180;
+  const corte = new Date(Date.now() - dias * 24 * 60 * 60 * 1000).toISOString();
+
+  const { results } = await c.env.DB.prepare(
+    `SELECT n.id, n.numero, n.emitente_nome, n.emitente_cnpj, n.categoria, n.valor,
+            n.boleto_valor, n.natureza_operacao, n.itens_json, n.status, n.motivo_recusa,
+            n.criada_em, f.estado AS fornecedor_estado
+       FROM notas n LEFT JOIN fornecedores f ON f.cnpj = n.emitente_cnpj
+      WHERE n.descartada = 0 AND n.criada_em >= ?
+        AND n.status IN ('autorizada', 'recusada', 'enviada_financeiro')
+      ORDER BY n.criada_em DESC LIMIT 2000`
+  )
+    .bind(corte)
+    .all<{
+      id: string;
+      numero: string | null;
+      emitente_nome: string | null;
+      emitente_cnpj: string | null;
+      categoria: string | null;
+      valor: number | null;
+      boleto_valor: number | null;
+      natureza_operacao: string | null;
+      itens_json: string | null;
+      status: string;
+      motivo_recusa: string | null;
+      criada_em: string;
+      fornecedor_estado: string | null;
+    }>();
+
+  // A regra do backtest é um rascunho: id/ativa fictícios só pra rodar o motor
+  // PURO (o mesmo `regraCasa` da produção — sem reimplementar a regra aqui).
+  const rascunho: Regra = { ...v.regra, id: 'rascunho', ativa: 1 };
+
+  const casadas: {
+    id: string;
+    numero: string | null;
+    emitente_nome: string | null;
+    valor: number | null;
+    status: string;
+    motivo_recusa: string | null;
+    auto: boolean;
+    /** por que a auto-aprovação NÃO teria acontecido nesta nota */
+    auto_barrada: string | null;
+  }[] = [];
+
+  for (const n of results ?? []) {
+    const descricao = [
+      n.natureza_operacao ?? '',
+      ...(() => {
+        try {
+          const itens = JSON.parse(n.itens_json ?? '[]');
+          return Array.isArray(itens)
+            ? itens.map((i: { descricao?: unknown }) => String(i?.descricao ?? ''))
+            : [];
+        } catch {
+          return [];
+        }
+      })(),
+    ].join(' ');
+
+    if (
+      !regraCasa(rascunho, {
+        cnpj14: normalizarCnpj(n.emitente_cnpj),
+        categoria: n.categoria,
+        valor: n.valor,
+        descricao,
+      })
+    ) {
+      continue;
+    }
+
+    // Teria auto-aprovado? Aplica os MESMOS freios da produção que dá pra
+    // simular sem estado (teto sobre valor E boleto; fornecedor bloqueado/
+    // inativo). O kill switch global e a recusa parecida ficam de fora e são
+    // declarados na resposta — o número aqui é o TETO do que aconteceria.
+    let autoBarrada: string | null = null;
+    if (v.regra.entao_auto_aprovar !== 1) {
+      autoBarrada = 'a regra não liga a auto-aprovação';
+    } else if (!podeAutoAprovar(rascunho, n.valor)) {
+      autoBarrada = 'valor acima do teto (ou nota sem valor)';
+    } else if (
+      n.boleto_valor !== null &&
+      v.regra.entao_auto_teto !== null &&
+      n.boleto_valor > v.regra.entao_auto_teto
+    ) {
+      autoBarrada = 'boleto acima do teto';
+    } else if (n.fornecedor_estado === 'bloqueado' || n.fornecedor_estado === 'inativo') {
+      autoBarrada = `fornecedor ${n.fornecedor_estado}`;
+    }
+
+    casadas.push({
+      id: n.id,
+      numero: n.numero,
+      emitente_nome: n.emitente_nome,
+      valor: n.valor,
+      status: n.status,
+      motivo_recusa: n.motivo_recusa,
+      auto: autoBarrada === null,
+      auto_barrada: autoBarrada,
+    });
+  }
+
+  const recusadas = casadas.filter((x) => x.status === 'recusada');
+  const autoRecusadas = recusadas.filter((x) => x.auto);
+
+  return c.json({
+    ok: true,
+    dias,
+    analisadas: (results ?? []).length,
+    casadas: casadas.length,
+    soma: casadas.reduce((s, x) => s + (x.valor ?? 0), 0),
+    auto_aprovaria: casadas.filter((x) => x.auto).length,
+    soma_auto: casadas.filter((x) => x.auto).reduce((s, x) => s + (x.valor ?? 0), 0),
+    // O FREIO: dessas, quantas você recusou na época (e quantas a regra teria
+    // auto-aprovado apesar da sua recusa — o caso que mais dói).
+    recusadas_na_epoca: recusadas.length,
+    auto_apesar_de_recusada: autoRecusadas.length,
+    exemplos_recusadas: recusadas.slice(0, 5),
+    exemplos: casadas.slice(0, 8),
+  });
 });
 
 // GET /api/regras/relatorio?dias=30 — o que foi AUTO-aprovado no período

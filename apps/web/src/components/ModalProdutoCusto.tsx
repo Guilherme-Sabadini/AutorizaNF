@@ -5,6 +5,7 @@
 // fora do padrão que quase sempre vêm de erro de quantidade na nota, então o
 // sistema não usa elas na comparação (mas mostra, pra você conferir).
 import {
+  ArrowRight,
   X,
 } from '@phosphor-icons/react'
 import { useEffect } from 'react'
@@ -70,7 +71,7 @@ function FaixaAnalise({ analise, unidade }: { analise: Analise; unidade: string 
     <div className={`mt-3 rounded-2xl border p-4 text-sm ${cores}`}>
       <p className="font-medium">{frase}</p>
       <p className="mt-1 text-xs opacity-80">
-        Preço de referência {reaisUn(analise.baseline, unidade)} → agora{' '}
+        Preço de referência {reaisUn(analise.baseline, unidade)} <ArrowRight size={13} className="inline align-[-0.15em]" /> agora{' '}
         <strong>{reaisUn(analise.atual, unidade)}</strong>
       </p>
     </div>

@@ -22,8 +22,20 @@ bucket_name = "autorizanf-files"
 [ai]
 binding = "AI"
 
+# Certificado A1 (e-CNPJ da raiz 07063949) pro robô de NF-e na nuvem falar com
+# a SEFAZ (mTLS). Subido em 27/07/2026 via scripts/subir-certificado.ps1 /
+# export do repositório do Windows — filial 0002, VENCE EM 06/10/2026.
+# Pra trocar (renovação): subir o novo (mesmo script) e atualizar o id aqui.
+[[mtls_certificates]]
+binding = "SEFAZ_CERT"
+certificate_id = "3e106c3a-af0a-4108-8861-a6aed3efe006"
+
 # Limpeza diária (03:00 UTC = 00:00 em Brasília): sessões admin vencidas,
 # tokens antigos de notas finalizadas (preservando o que o SLA usa),
 # contadores de tentativas de PIN/senha e cache de análises — ver lib/limpeza.ts
 [triggers]
-crons = ["0 3 * * *"]
+# "0 3 * * *"  = pacote diário (limpeza + alarmes do sino)
+# "23 * * * *" = robô de NF-e na nuvem (distribuição DFe) — minuto :23 de
+#                propósito, pra desencontrar do KMM (que consulta na hora cheia)
+# "*/10 * * * *" = janela de arrependimento (item 1): manda o que venceu
+crons = ["0 3 * * *", "23 * * * *", "*/10 * * * *"]

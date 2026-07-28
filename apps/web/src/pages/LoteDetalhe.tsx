@@ -2,6 +2,8 @@
 // autorizou / recusou / autorizou com ressalva, com os motivos. Aberto ao
 // clicar na notificação do sino.
 import {
+  ArrowLeft,
+  ArrowRight,
   CheckCircle,
   Hourglass,
   XCircle,
@@ -13,14 +15,14 @@ import { dataHoraBr, dinheiro } from '../lib/formato'
 import { useTitulo } from '../lib/titulo'
 
 const DECISAO_INFO: Record<DecisaoLote, { label: string; cor: string; emoji: string }> = {
-  autorizada: { label: 'Autorizada', cor: 'bg-green-100 text-green-700', emoji: '✅' },
+  autorizada: { label: 'Autorizada', cor: 'bg-green-100 text-green-700', emoji: '' },
   autorizada_com_ressalva: {
     label: 'Autorizada com ressalva',
     cor: 'bg-amber-100 text-amber-800',
-    emoji: '📝',
+    emoji: '',
   },
-  recusada: { label: 'Recusada', cor: 'bg-red-100 text-red-700', emoji: '❌' },
-  pendente: { label: 'Ainda pendente', cor: 'bg-[var(--fundo-sutil-2)] text-[var(--texto-medio)]', emoji: '⏳' },
+  recusada: { label: 'Recusada', cor: 'bg-red-100 text-red-700', emoji: '' },
+  pendente: { label: 'Ainda pendente', cor: 'bg-[var(--fundo-sutil-2)] text-[var(--texto-medio)]', emoji: '' },
 }
 
 export default function LoteDetalhe() {
@@ -56,7 +58,7 @@ export default function LoteDetalhe() {
     return (
       <div className="animate-fade-in space-y-4">
         <Link to="/avisos" className="text-sm font-medium text-blue-600 hover:underline">
-          ← Voltar aos avisos
+          <ArrowLeft size={13} className="inline align-[-0.15em]" /> Voltar aos avisos
         </Link>
         <div className="rounded-3xl border border-red-100 bg-red-50 p-5 text-sm text-red-700">
           {erro ?? 'Lote não encontrado.'}
@@ -75,7 +77,7 @@ export default function LoteDetalhe() {
     <div className="animate-fade-in space-y-6">
       <div>
         <Link to="/avisos" className="text-sm font-medium text-blue-600 hover:underline">
-          ← Voltar aos avisos
+          <ArrowLeft size={13} className="inline align-[-0.15em]" /> Voltar aos avisos
         </Link>
         <h1 className="mt-2 text-2xl font-semibold tracking-tight text-[var(--texto)]">
           Lote conferido por {lote.gestor_nome ?? 'gestor'}
@@ -137,7 +139,7 @@ export default function LoteDetalhe() {
                   to={`/notas/${n.id}`}
                   className="text-sm font-medium text-blue-600 hover:underline"
                 >
-                  Abrir nota →
+                  Abrir nota <ArrowRight size={13} className="inline align-[-0.15em]" />
                 </Link>
               </div>
             </div>

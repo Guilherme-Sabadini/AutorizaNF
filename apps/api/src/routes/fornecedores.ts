@@ -403,6 +403,189 @@ const COLUNAS_PAGAMENTO = [
 // massa mata a triagem repetida — 213/247 fornecedores estavam sem padrão e
 // cada nota deles exigia decisão humana de roteamento de novo e de novo.
 // Registrada ANTES de /:id (rota estática tem prioridade).
+/**
+ * Pedido do Guilherme (20/07/2026): ao DEFINIR/TROCAR o aprovador padrão do
+ * fornecedor, as notas dele que ainda estão 'recebida' (nem enviadas ao
+ * aprovador) passam pro novo padrão AUTOMATICAMENTE. Só 'recebida' — nota já
+ * enviada/decidida fica como está.
+ *
+ * Extraído em 27/07/2026 (item 9.2) pra ser o ÚNICO lugar dessa regra: o
+ * `PUT /:id` (ficha do fornecedor) e o `POST /padrao-por-cnpj` (2º seletor da
+ * tela de notas) chamam este helper — não podem divergir.
+ * Devolve quantas notas mudaram de destino.
+ */
+export async function propagarPadraoParaNotas(
+  db: D1Database,
+  opts: {
+    fornecedorId: string;
+    cnpj: string;
+    paraEstoque: boolean;
+    novoGestor: string | null;
+    dispensada: boolean;
+    ip: string | null;
+    userAgent: string | null;
+  }
+): Promise<number> {
+  const { fornecedorId, cnpj, paraEstoque, novoGestor } = opts;
+  const dispensada = opts.dispensada ? 1 : 0;
+  const agora = new Date().toISOString();
+  let notasAtualizadas = 0;
+
+  if (paraEstoque) {
+    const r = await db
+      .prepare(
+        `UPDATE notas SET rota_estoque = 1, gestor_id = NULL, placa_ausente = 0,
+                motivo_roteamento = 'ROTA_ESTOQUE', motivo_roteamento_ref = NULL, atualizada_em = ?
+         WHERE emitente_cnpj = ? AND status = 'recebida' AND rota_estoque = 0`
+      )
+      .bind(agora, cnpj)
+      .run();
+    notasAtualizadas = r.meta.changes ?? 0;
+  } else if (novoGestor) {
+    const g = await db
+      .prepare('SELECT tipo FROM gestores WHERE id = ?')
+      .bind(novoGestor)
+      .first<{ tipo: string }>();
+    const ehManutencao = g?.tipo === 'manutencao' ? 1 : 0;
+    const r = await db
+      .prepare(
+        `UPDATE notas
+           SET gestor_id = ?, rota_estoque = 0,
+               placa_ausente = CASE WHEN placa IS NULL AND ? = 1 AND ? = 0 THEN 1 ELSE 0 END,
+               motivo_roteamento = 'PADRAO_FORNECEDOR', motivo_roteamento_ref = NULL,
+               atualizada_em = ?
+         WHERE emitente_cnpj = ? AND status = 'recebida'
+           AND (gestor_id IS NOT ? OR rota_estoque = 1)`
+      )
+      .bind(novoGestor, ehManutencao, dispensada, agora, cnpj, novoGestor)
+      .run();
+    notasAtualizadas = r.meta.changes ?? 0;
+  }
+
+  if (notasAtualizadas > 0) {
+    await db
+      .prepare(
+        `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+         VALUES (?, NULL, 'notas_reatribuidas_padrao', ?, ?, ?, ?)`
+      )
+      .bind(
+        crypto.randomUUID(),
+        JSON.stringify({
+          fornecedor_id: fornecedorId,
+          cnpj,
+          para: paraEstoque ? 'estoque' : novoGestor,
+          quantidade: notasAtualizadas,
+        }),
+        opts.ip,
+        opts.userAgent,
+        agora
+      )
+      .run();
+  }
+  return notasAtualizadas;
+}
+
+/**
+ * 9.2 — o 2º seletor da tela de notas ("aprovador PADRÃO"): define o padrão do
+ * fornecedor a partir do CNPJ da nota, CRIANDO o cadastro se ele ainda não
+ * existir (na tela de notas o admin não deveria precisar saber se o CNPJ já
+ * tem ficha). Aceita `destino` = id de gestor ATIVO ou 'estoque'.
+ * Propaga pras notas 'recebida' pelo helper acima (a nota da tela, se ainda
+ * não foi enviada, muda junto — é o efeito esperado de "vira o padrão").
+ */
+fornecedoresRouter.post('/padrao-por-cnpj', async (c) => {
+  let corpo: { cnpj?: unknown; nome?: unknown; destino?: unknown };
+  try {
+    corpo = await c.req.json();
+  } catch {
+    return c.json({ ok: false, erro: 'Envie os dados em JSON.' }, 400);
+  }
+  const cnpj = normalizarCnpj(typeof corpo.cnpj === 'string' ? corpo.cnpj : '');
+  if (!cnpj || cnpj.length !== 14) {
+    return c.json({ ok: false, erro: 'CNPJ do fornecedor inválido.' }, 400);
+  }
+  const destino = typeof corpo.destino === 'string' ? corpo.destino.trim() : '';
+  if (destino === '') {
+    return c.json({ ok: false, erro: 'Informe o aprovador padrão (destino).' }, 400);
+  }
+  const paraEstoque = destino === 'estoque';
+  if (!paraEstoque) {
+    const g = await c.env.DB.prepare('SELECT id FROM gestores WHERE id = ? AND ativo = 1')
+      .bind(destino)
+      .first<{ id: string }>();
+    if (!g) return c.json({ ok: false, erro: 'Aprovador não encontrado ou inativo.' }, 400);
+  }
+
+  const agora = new Date().toISOString();
+  let fornecedor = await c.env.DB.prepare(
+    'SELECT id, nome, placa_dispensada FROM fornecedores WHERE cnpj = ?'
+  )
+    .bind(cnpj)
+    .first<{ id: string; nome: string; placa_dispensada: number }>();
+
+  if (!fornecedor) {
+    // CNPJ sem ficha: cria agora, com o nome que veio da nota.
+    const nome =
+      typeof corpo.nome === 'string' && corpo.nome.trim() !== ''
+        ? corpo.nome.trim().slice(0, 160)
+        : `Fornecedor ${cnpj}`;
+    const novoId = crypto.randomUUID();
+    await c.env.DB.prepare(
+      `INSERT INTO fornecedores (id, cnpj, nome, destinatario_id, rota_estoque, criado_em, atualizado_em)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(cnpj) DO NOTHING`
+    )
+      .bind(novoId, cnpj, nome, paraEstoque ? null : destino, paraEstoque ? 1 : 0, agora, agora)
+      .run();
+    fornecedor = await c.env.DB.prepare(
+      'SELECT id, nome, placa_dispensada FROM fornecedores WHERE cnpj = ?'
+    )
+      .bind(cnpj)
+      .first<{ id: string; nome: string; placa_dispensada: number }>();
+    if (!fornecedor) return c.json({ ok: false, erro: 'Não consegui criar o cadastro do fornecedor.' }, 500);
+  } else {
+    await c.env.DB.prepare(
+      `UPDATE fornecedores SET destinatario_id = ?, rota_estoque = ?, atualizado_em = ? WHERE id = ?`
+    )
+      .bind(paraEstoque ? null : destino, paraEstoque ? 1 : 0, agora, fornecedor.id)
+      .run();
+  }
+
+  await c.env.DB.prepare(
+    `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+     VALUES (?, NULL, 'fornecedor_editado', ?, ?, ?, ?)`
+  )
+    .bind(
+      crypto.randomUUID(),
+      JSON.stringify({
+        acao: 'padrao_definido_na_tela_de_notas',
+        fornecedor_id: fornecedor.id,
+        cnpj,
+        para: paraEstoque ? 'estoque' : destino,
+      }),
+      c.req.header('cf-connecting-ip') ?? null,
+      c.req.header('user-agent') ?? null,
+      agora
+    )
+    .run();
+
+  const notasAtualizadas = await propagarPadraoParaNotas(c.env.DB, {
+    fornecedorId: fornecedor.id,
+    cnpj,
+    paraEstoque,
+    novoGestor: paraEstoque ? null : destino,
+    dispensada: fornecedor.placa_dispensada === 1,
+    ip: c.req.header('cf-connecting-ip') ?? null,
+    userAgent: c.req.header('user-agent') ?? null,
+  });
+
+  return c.json({
+    ok: true,
+    fornecedor_id: fornecedor.id,
+    notas_atualizadas: notasAtualizadas,
+  });
+});
+
 fornecedoresRouter.get('/sugestoes-padrao', async (c) => {
   const { results } = await c.env.DB.prepare(
     `SELECT f.id AS fornecedor_id, f.nome, f.apelido, f.cnpj,
@@ -747,49 +930,16 @@ fornecedoresRouter.put('/:id', async (c) => {
   let notasAtualizadas = 0;
   const mudouDestino = 'destinatario_id' in depois || 'rota_estoque' in depois;
   if (mudouDestino) {
-    const paraEstoque = depois.rota_estoque === 1;
-    const novoGestor = paraEstoque ? null : ((depois.destinatario_id as string | null) ?? null);
-    const dispensada =
-      ('placa_dispensada' in depois ? depois.placa_dispensada : atual.placa_dispensada) === 1 ? 1 : 0;
-    const agora2 = new Date().toISOString();
-    if (paraEstoque) {
-      const r = await c.env.DB.prepare(
-        `UPDATE notas SET rota_estoque = 1, gestor_id = NULL, placa_ausente = 0, atualizada_em = ?
-         WHERE emitente_cnpj = ? AND status = 'recebida' AND rota_estoque = 0`
-      ).bind(agora2, atual.cnpj).run();
-      notasAtualizadas = r.meta.changes ?? 0;
-    } else if (novoGestor) {
-      const g = await c.env.DB.prepare('SELECT tipo FROM gestores WHERE id = ?')
-        .bind(novoGestor)
-        .first<{ tipo: string }>();
-      const ehManutencao = g?.tipo === 'manutencao' ? 1 : 0;
-      const r = await c.env.DB.prepare(
-        `UPDATE notas
-           SET gestor_id = ?, rota_estoque = 0,
-               placa_ausente = CASE WHEN placa IS NULL AND ? = 1 AND ? = 0 THEN 1 ELSE 0 END,
-               atualizada_em = ?
-         WHERE emitente_cnpj = ? AND status = 'recebida'
-           AND (gestor_id IS NOT ? OR rota_estoque = 1)`
-      ).bind(novoGestor, ehManutencao, dispensada, agora2, atual.cnpj, novoGestor).run();
-      notasAtualizadas = r.meta.changes ?? 0;
-    }
-    if (notasAtualizadas > 0) {
-      await c.env.DB.prepare(
-        `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
-         VALUES (?, NULL, 'notas_reatribuidas_padrao', ?, ?, ?, ?)`
-      ).bind(
-        crypto.randomUUID(),
-        JSON.stringify({
-          fornecedor_id: id,
-          cnpj: atual.cnpj,
-          para: paraEstoque ? 'estoque' : novoGestor,
-          quantidade: notasAtualizadas,
-        }),
-        c.req.header('cf-connecting-ip') ?? null,
-        c.req.header('user-agent') ?? null,
-        agora2
-      ).run();
-    }
+    notasAtualizadas = await propagarPadraoParaNotas(c.env.DB, {
+      fornecedorId: id,
+      cnpj: atual.cnpj,
+      paraEstoque: depois.rota_estoque === 1,
+      novoGestor: depois.rota_estoque === 1 ? null : ((depois.destinatario_id as string | null) ?? null),
+      dispensada:
+        ('placa_dispensada' in depois ? depois.placa_dispensada : atual.placa_dispensada) === 1,
+      ip: c.req.header('cf-connecting-ip') ?? null,
+      userAgent: c.req.header('user-agent') ?? null,
+    });
   }
 
   const salvo = await buscarFornecedorCompleto(c.env.DB, id);

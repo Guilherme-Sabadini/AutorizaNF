@@ -8,6 +8,9 @@
 // ESTE componente — não crie <select> cru nem popover ad-hoc. Os tokens de
 // raio/sombra/espaçamento vivem SÓ aqui (uma vez), então mudar o visual de
 // todos os dropdowns é mexer neste arquivo.
+import {
+  Check,
+} from '@phosphor-icons/react'
 import { useEffect, useRef, useState } from 'react'
 
 export interface OpcaoSelect {
@@ -22,6 +25,7 @@ export default function SelectBonito({
   rotulo,
   classeGatilho,
   desabilitado,
+  compacto,
 }: {
   valor: string
   opcoes: OpcaoSelect[]
@@ -32,6 +36,9 @@ export default function SelectBonito({
   classeGatilho?: string
   /** trava o gatilho (ex.: enquanto salva) — mesmo papel do `disabled` do <select> */
   desabilitado?: boolean
+  /** gatilho baixinho (32px) pra caber DENTRO de linha de tabela sem engordá-la
+   *  — o padrão de 44px é alvo de toque, certo em formulário, grosso em lista. */
+  compacto?: boolean
 }) {
   const [aberto, setAberto] = useState(false)
   const [focada, setFocada] = useState(-1)
@@ -81,9 +88,9 @@ export default function SelectBonito({
         aria-label={rotulo}
         aria-haspopup="listbox"
         aria-expanded={aberto}
-        className={`flex h-11 items-center justify-between gap-2 rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] px-4 text-sm text-[var(--texto-medio)] shadow-sm outline-none transition-colors hover:border-blue-300 focus:border-blue-400 focus:ring-2 focus:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-50 ${
-          classeGatilho ?? ''
-        }`}
+        className={`flex items-center justify-between gap-2 rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] text-[var(--texto-medio)] shadow-sm outline-none transition-colors hover:border-blue-300 focus:border-blue-400 focus:ring-2 focus:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-50 ${
+          compacto ? 'h-8 px-3 text-xs' : 'h-11 px-4 text-sm'
+        } ${classeGatilho ?? ''}`}
       >
         <span className="truncate">{selecionada?.label ?? rotulo}</span>
         <svg
@@ -105,7 +112,9 @@ export default function SelectBonito({
           role="listbox"
           aria-label={rotulo}
           style={{ borderRadius: 'var(--raio-cartao)', boxShadow: 'var(--sombra-2)' }}
-          className="animate-sheet-in absolute left-0 top-12 z-30 max-h-72 w-max min-w-full overflow-y-auto border border-[var(--separador)] bg-[var(--fundo-elevado)]/95 p-1.5 backdrop-blur"
+          className={`animate-sheet-in absolute left-0 z-30 max-h-72 w-max min-w-full overflow-y-auto border border-[var(--separador)] bg-[var(--fundo-elevado)]/95 p-1.5 backdrop-blur ${
+            compacto ? 'top-9' : 'top-12'
+          }`}
         >
           {opcoes.map((opcao, i) => {
             const ativa = opcao.valor === valor
@@ -129,7 +138,7 @@ export default function SelectBonito({
                 }`}
               >
                 <span className="whitespace-nowrap">{opcao.label}</span>
-                {ativa && <span aria-hidden>✓</span>}
+                {ativa && <span aria-hidden><Check size={12} weight="bold" className="inline align-[-0.1em]" /></span>}
               </button>
             )
           })}

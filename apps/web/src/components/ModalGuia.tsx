@@ -2,6 +2,10 @@
 // seleção já validada (1+ notas AUTORIZADAS do MESMO fornecedor). Único input
 // obrigatório: o vencimento (sugere hoje + 7 dias). Se o fornecedor não tem
 // Pix/conta no cadastro, abre o preenchimento manual com a opção de salvar.
+import {
+  DownloadSimple,
+  Receipt,
+} from '@phosphor-icons/react'
 import { useEffect, useMemo, useState } from 'react'
 import SelectBonito from './SelectBonito'
 import { toast } from 'sonner'
@@ -159,7 +163,7 @@ export default function ModalGuia({
         {guia ? (
           // ---- Sucesso: baixar o PDF ----
           <div className="text-center">
-            <p className="text-5xl">🧾</p>
+            <p className="text-5xl"><Receipt size={14} className="inline align-[-0.15em]" /></p>
             <h2 className="mt-3 text-lg font-semibold tracking-tight text-[var(--texto)]">
               Guia {guia.numero} gerada!
             </h2>
@@ -181,7 +185,14 @@ export default function ModalGuia({
               disabled={baixando}
               className="btn-primary mt-5 w-full"
             >
-              {baixando ? 'Baixando…' : `⬇️ Baixar ${guia.numero}.pdf`}
+              {baixando ? (
+              'Baixando…'
+            ) : (
+              <>
+                <DownloadSimple size={15} className="mr-1 inline align-[-0.15em]" /> Baixar{' '}
+                {guia.numero}.pdf
+              </>
+            )}
             </button>
             <button
               type="button"
@@ -352,7 +363,7 @@ export default function ModalGuia({
                 disabled={gerar.isPending || carregandoFornecedor}
                 className="btn-primary flex-1"
               >
-                {gerar.isPending ? 'Gerando…' : '🧾 Gerar guia'}
+                {gerar.isPending ? 'Gerando…' : 'Gerar guia'}
               </button>
             </div>
           </>

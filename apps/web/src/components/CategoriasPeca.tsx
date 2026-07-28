@@ -5,6 +5,9 @@
 // costumam servir entre anos da mesma geração; motor, injeção e câmbio são
 // específicos por ano. O sistema SUGERE a categoria pela palavra-chave que
 // aparece na descrição da peça — e aqui você CONFIRMA/ajusta essa tabela.
+import {
+  ShieldCheck,
+} from '@phosphor-icons/react'
 import { useState } from 'react'
 import type { CategoriaPeca, DadosCategoriaPeca } from '../lib/api'
 import {
@@ -120,7 +123,7 @@ function Formulario({ inicial, salvando, erro, onSalvar, onCancelar }: Formulari
         </label>
 
         <label className="block">
-          <span className="text-xs font-medium text-[var(--texto-medio)]">🛡 Garantia (dias) — opcional</span>
+          <span className="text-xs font-medium text-[var(--texto-medio)]"><ShieldCheck size={14} weight="fill" className="inline align-[-0.15em]" /> Garantia (dias) — opcional</span>
           <input
             className="campo mt-1"
             value={garantia}
@@ -261,7 +264,7 @@ function Cartao({
           )}
           {categoria.garantia_dias != null && (
             <span className="rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-semibold text-emerald-700">
-              🛡 garantia {categoria.garantia_dias} dias
+              <ShieldCheck size={14} weight="fill" className="inline align-[-0.15em]" /> garantia {categoria.garantia_dias} dias
             </span>
           )}
         </div>

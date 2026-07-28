@@ -19,6 +19,7 @@ import { buscarRecusaSemelhante } from '../lib/alertas';
 import { verificarLotesConcluidos } from '../lib/lote';
 import { arrayBufferParaBase64 } from '../lib/ia-extracao';
 import { coletarArquivos, primeiroTexto, salvarAnexos } from '../lib/anexos';
+import { devolverNota, aprovadoresParaIndicar } from '../lib/devolucao';
 
 type Bindings = {
   DB: D1Database;
@@ -464,7 +465,52 @@ publicoRouter.post('/:token/fila', async (c) => {
     nota_link_id: linha.nota_id,
     acesso_arquivos: acessoArquivos,
     pendentes,
+    // Item 5: pra quem ele pode redirecionar uma nota que não é dele.
+    aprovadores: linha.gestor_id ? await aprovadoresParaIndicar(c.env.DB, linha.gestor_id) : [],
   });
+});
+
+// POST /api/publico/:token/nao-e-minha — { pin?, nota_id, destino?, observacao? }
+// Item 5: o aprovador devolve a nota mal roteada DENTRO do sistema. Com
+// `destino` (id de aprovador ativo) a nota vai direto pra fila dele; sem
+// destino ("Sem conhecimento"), volta pra triagem do admin. A regra toda mora
+// em lib/devolucao.ts — a página fixa /p/ usa a mesma.
+publicoRouter.post('/:token/nao-e-minha', async (c) => {
+  const linha = await resolverToken(c.env, c.req.param('token'));
+  if (!linha) return c.json({ ok: false, erro: 'Este link não é válido.' }, 404);
+
+  const situacao = situacaoDoToken(linha);
+  if (situacao !== 'ativa') {
+    return c.json({ ok: false, erro: 'Este link não está mais ativo.', situacao }, 409);
+  }
+
+  let corpo: { pin?: unknown; nota_id?: unknown; destino?: unknown; observacao?: unknown } = {};
+  try {
+    corpo = await c.req.json();
+  } catch {
+    return c.json({ ok: false, erro: 'Envie os dados em JSON.' }, 400);
+  }
+  const erroPin = await validarPinComBloqueio(c, linha, corpo.pin);
+  if (erroPin) return erroPin;
+
+  const notaId = typeof corpo.nota_id === 'string' ? corpo.nota_id : '';
+  if (!notaId) return c.json({ ok: false, erro: 'Informe a nota.' }, 400);
+  if (!linha.gestor_id) return c.json({ ok: false, erro: 'Link sem aprovador.' }, 400);
+
+  const r = await devolverNota(c.env.DB, {
+    notaId,
+    gestorId: linha.gestor_id,
+    gestorNome: linha.gestor_nome ?? 'aprovador',
+    destinoGestorId: typeof corpo.destino === 'string' && corpo.destino.trim() !== ''
+      ? corpo.destino.trim()
+      : null,
+    observacao: typeof corpo.observacao === 'string' ? corpo.observacao : null,
+    origem: 'magic_link',
+    ip: c.req.header('cf-connecting-ip') ?? null,
+    userAgent: c.req.header('user-agent') ?? null,
+  });
+  if (!r.ok) return c.json({ ok: false, erro: r.erro }, r.http);
+  return c.json({ ok: true, nota_id: notaId, destino_nome: r.destino_nome, sem_conhecimento: r.sem_conhecimento });
 });
 
 // POST /api/publico/:token/responder — { pin?, nota_id, decisao, motivo? }
@@ -616,16 +662,18 @@ publicoRouter.post('/:token/responder', async (c) => {
   const agora = new Date().toISOString();
   const novoStatus = decisao === 'autorizar' ? 'autorizada' : 'recusada';
   const atualizacao = await c.env.DB.prepare(
-    `UPDATE notas SET status = ?, motivo_recusa = ?, ressalva = ?, codigos_itens = COALESCE(?, codigos_itens), respondida_em = ?, decisao_origem = 'gestor', atualizada_em = ?
+    `UPDATE notas SET status = ?, motivo_recusa = ?, ressalva = ?, codigos_itens = COALESCE(?, codigos_itens), respondida_em = ?, decisao_origem = 'gestor', decidido_por = ?, atualizada_em = ?
      WHERE id = ? AND status = 'enviada_gestor'`
   )
-    .bind(novoStatus, motivo, ressalva, codigosJson, agora, agora, notaId)
+    .bind(novoStatus, motivo, ressalva, codigosJson, agora, linha.gestor_nome ?? null, agora, notaId)
     .run();
   if (atualizacao.meta.changes !== 1) {
     return c.json({ ok: false, erro: 'Esta nota já foi respondida.', situacao: 'respondida' }, 409);
   }
 
-  const detalhes: Record<string, unknown> = {};
+  // 9.1: o nome de quem decidiu tambem na trilha (a coluna decidido_por e o
+  // atalho de leitura; o evento continua sendo a prova).
+  const detalhes: Record<string, unknown> = { origem: 'gestor', por: linha.gestor_nome ?? null };
   if (motivo) detalhes.motivo = motivo;
   if (ressalva) detalhes.ressalva = ressalva;
   if (audioKey) detalhes.audio_r2_key = audioKey; // prova: gravação original no R2

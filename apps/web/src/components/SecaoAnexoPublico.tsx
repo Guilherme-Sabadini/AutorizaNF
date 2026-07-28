@@ -1,5 +1,6 @@
 import {
   CheckCircle,
+  Paperclip,
 } from '@phosphor-icons/react'
 import { useState, type ChangeEvent } from 'react'
 import { toast } from 'sonner'
@@ -36,7 +37,9 @@ export default function SecaoAnexoPublico({
   return (
     <div className="mt-3 rounded-2xl border border-[var(--separador)] bg-[var(--fundo-sutil)] p-3">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xs font-medium text-[var(--texto-medio)]">📎 Anexar:</span>
+        <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--texto-medio)]">
+        <Paperclip size={13} /> Anexar:
+      </span>
         <label
           className={`cursor-pointer rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] px-4 py-2 text-sm font-medium text-[var(--texto-medio)] transition-transform active:scale-95 ${
             enviando ? 'opacity-50' : ''

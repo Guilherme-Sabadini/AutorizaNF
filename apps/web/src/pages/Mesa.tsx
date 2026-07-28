@@ -7,18 +7,26 @@ import { Link, useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
 import {
   Bell,
-  BellRinging,
   CheckCircle,
+  Lightning,
+  Wrench,
   Coffee,
-  HourglassMedium,
   Recycle,
   Tray,
   Wallet,
 } from '@phosphor-icons/react'
-import { cobrarAprovador, rotuloFilial, type MesaAprovador } from '../lib/api'
-import { useMesa } from '../hooks/queries'
+import { rotuloFilial, type PlanoLote } from '../lib/api'
+import {
+  useAplicarLote,
+  useEsperando,
+  useLinterRoteamento,
+  useMesa,
+  usePlanoLote,
+} from '../hooks/queries'
 import { dataBr, dinheiro } from '../lib/formato'
 import { useTitulo } from '../lib/titulo'
+import BlocoEsperando from '../components/BlocoEsperando'
+import ModalPlanoLote from '../components/ModalPlanoLote'
 
 function CabecalhoBloco({
   icone,
@@ -57,76 +65,54 @@ function IdadeChip({ dias }: { dias: number }) {
   )
 }
 
-function LinhaAprovador({ a }: { a: MesaAprovador }) {
-  const [cobrando, setCobrando] = useState(false)
-
-  async function cobrar() {
-    if (!a.gestor_id || cobrando) return
-    setCobrando(true)
-    try {
-      const r = await cobrarAprovador(a.gestor_id)
-      window.open(r.wa_url, '_blank', 'noopener')
-      toast.success('Lembrete pronto — o WhatsApp abriu com a mensagem. É só enviar.')
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : 'Não foi possível gerar a cobrança.')
-    } finally {
-      setCobrando(false)
-    }
-  }
-
-  return (
-    <div
-      className={`flex flex-wrap items-center justify-between gap-3 px-4 py-3 ${
-        a.estourou ? 'bg-red-50' : ''
-      }`}
-    >
-      <div className="min-w-0">
-        <p className={`truncate text-sm font-semibold ${a.estourou ? 'text-red-800' : 'text-[var(--texto)]'}`}>
-          {a.gestor_nome ?? 'Sem aprovador definido'}
-          {a.estourou && (
-            <span className="ml-2 rounded-full bg-red-600 px-2 py-0.5 text-[11px] font-bold text-white">
-              passou do prazo
-            </span>
-          )}
-        </p>
-        <p className="mt-0.5 text-xs text-[var(--texto-2)]">
-          {a.q} nota{a.q > 1 ? 's' : ''} · {dinheiro(a.soma)} · esperando{' '}
-          {a.dias_esperando >= 1
-            ? `há ${a.dias_esperando} dia${a.dias_esperando > 1 ? 's' : ''}`
-            : 'desde hoje'}
-        </p>
-      </div>
-      <div className="flex items-center gap-2">
-        <Link
-          to={`/notas?status=enviada_gestor&gestor=${a.gestor_id ?? ''}`}
-          className="rounded-full px-3 py-1.5 text-xs font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
-        >
-          Ver notas ›
-        </Link>
-        {a.gestor_id && (
-          <button
-            type="button"
-            onClick={cobrar}
-            disabled={cobrando}
-            className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-full px-4 text-sm font-semibold transition-colors disabled:opacity-50 ${
-              a.estourou
-                ? 'bg-red-600 text-white hover:bg-red-700'
-                : 'border border-[var(--separador)] bg-[var(--fundo-elevado)] text-[var(--texto-medio)] hover:bg-[var(--fundo-sutil)]'
-            }`}
-          >
-            <BellRinging size={15} />
-            {cobrando ? 'Gerando…' : 'Cobrar'}
-          </button>
-        )}
-      </div>
-    </div>
-  )
-}
-
 export default function Mesa() {
   useTitulo('Mesa')
   const navigate = useNavigate()
   const { data: mesa, isLoading } = useMesa()
+  // Item 2 — "estou esperando": o aging de aprovação (bloco 2 da Mesa)
+  const { data: esperando } = useEsperando()
+  // Item 13 — linter do roteamento (badge no bloco "pra revisar")
+  const linter = useLinterRoteamento()
+  // "Assumir" = autorizar você mesmo as notas de um aprovador. Reusa o PLANO
+  // consumível do 9.4 (mostra bloqueios/avisos antes; aplica o que mostrou).
+  const planoMut = usePlanoLote()
+  const aplicarMut = useAplicarLote()
+  const [plano, setPlano] = useState<PlanoLote | null>(null)
+  const [assumindoDe, setAssumindoDe] = useState('')
+
+  function assumir(notaIds: string[], nome: string) {
+    if (notaIds.length === 0) return
+    setAssumindoDe(nome)
+    planoMut.mutate(
+      { nota_ids: notaIds, acao: 'autorizar_admin' },
+      {
+        onSuccess: (p) => setPlano(p),
+        onError: (e) => toast.error(e instanceof Error ? e.message : 'Não consegui montar o plano.'),
+      },
+    )
+  }
+
+  function aplicarAssumir() {
+    if (!plano) return
+    aplicarMut.mutate(
+      {
+        acao: 'autorizar_admin',
+        itens: plano.itens.filter((i) => i.ok).map((i) => ({ id: i.id, status: i.status })),
+      },
+      {
+        onSuccess: (r) => {
+          setPlano(null)
+          toast.success(`${r.aplicadas} nota(s) autorizada(s) por você.`, {
+            description:
+              r.divergentes.length > 0
+                ? `${r.divergentes.length} mudaram de situação antes do clique e foram puladas.`
+                : undefined,
+          })
+        },
+        onError: (e) => toast.error(e instanceof Error ? e.message : 'Não consegui aplicar o plano.'),
+      },
+    )
+  }
 
   if (isLoading && !mesa) {
     return (
@@ -203,37 +189,40 @@ export default function Mesa() {
             ))}
           </div>
           <div className="border-t border-[var(--separador)] px-4 py-3">
-            <Link
-              to="/notas?status=recebida"
-              className="text-sm font-semibold text-red-700 hover:underline"
-            >
-              Ver todas e enviar aos aprovadores ›
-            </Link>
+            <div className="flex flex-wrap items-center gap-4">
+              {/* Item 8 — modo triagem: uma por vez, com teclado. É o caminho
+                  recomendado quando a fila é grande (rajada erra mais). */}
+              <Link
+                to="/triagem"
+                className="inline-flex items-center gap-1.5 rounded-full bg-red-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-red-700"
+              >
+                <Lightning size={15} weight="fill" />
+                Triar uma por uma
+              </Link>
+              <Link
+                to="/notas?status=recebida"
+                className="text-sm font-semibold text-red-700 hover:underline"
+              >
+                Ver todas na lista ›
+              </Link>
+            </div>
           </div>
         </div>
       )}
 
       {/* Bloco 2 — esperando OS OUTROS */}
-      {mesa.aprovadores.length > 0 && (
-        <div className="card overflow-hidden border-l-4 border-l-amber-500 p-0">
-          <div className="p-5 pb-3">
-            <CabecalhoBloco
-              icone={<HourglassMedium size={20} weight="fill" aria-hidden />}
-              titulo={`Esperando os aprovadores — ${mesa.aprovadores.reduce((s, a) => s + a.q, 0)} nota${mesa.aprovadores.reduce((s, a) => s + a.q, 0) > 1 ? 's' : ''}`}
-              resumo={dinheiro(mesa.aprovadores.reduce((s, a) => s + a.soma, 0))}
-              cor="text-amber-700"
-            />
-            <p className="mt-1 text-xs text-[var(--texto-2)]">
-              Vermelho = passou do prazo de {mesa.prazo_aprovador_horas}h. "Cobrar" manda um
-              lembrete com link novo.
-            </p>
-          </div>
-          <div className="divide-y divide-[var(--separador)] border-t border-[var(--separador)]">
-            {mesa.aprovadores.map((a) => (
-              <LinhaAprovador key={a.gestor_id ?? 'sem'} a={a} />
-            ))}
-          </div>
-        </div>
+      {/* Bloco 2 — ESTOU ESPERANDO (item 2): aging de aprovação */}
+      {esperando && <BlocoEsperando dados={esperando} onAssumir={assumir} />}
+
+      {plano && (
+        <ModalPlanoLote
+          plano={plano}
+          titulo={`Assumir as notas de ${assumindoDe}`}
+          descricao="Você autoriza estas notas no seu nome (fica registrado). Confira os avisos antes."
+          aplicando={aplicarMut.isPending}
+          onAplicar={aplicarAssumir}
+          onFechar={() => setPlano(null)}
+        />
       )}
 
       {/* Bloco 3 — pra PAGAR */}
@@ -313,6 +302,31 @@ export default function Mesa() {
             cor="text-[var(--texto-medio)]"
           />
           <div className="mt-3 flex flex-wrap gap-3">
+            {/* Item 13 — linter do roteamento: um linter que ninguém visita é
+                o mesmo silêncio. Aqui ele aparece onde você olha todo dia. */}
+            {linter.data && linter.data.total > 0 && (
+              <Link
+                to="/configuracoes"
+                title="Configuração de roteamento com incoerência (regra apontando pra aprovador inativo, UF órfã…)"
+                className={`inline-flex items-center gap-2 rounded-full border px-4 py-2 text-sm font-medium transition-colors ${
+                  linter.data.altas > 0
+                    ? 'border-red-200 bg-red-50 text-red-800 hover:bg-red-100'
+                    : 'border-[var(--separador)] bg-[var(--fundo-elevado)] text-[var(--texto-medio)] hover:bg-[var(--fundo-sutil)]'
+                }`}
+              >
+                <Wrench size={16} />
+                Saúde do roteamento
+                <span
+                  className={`rounded-full px-2 py-0.5 text-xs font-bold ${
+                    linter.data.altas > 0
+                      ? 'bg-red-600 text-white'
+                      : 'bg-amber-100 text-amber-800'
+                  }`}
+                >
+                  {linter.data.total}
+                </span>
+              </Link>
+            )}
             {mesa.revisar.lixeira > 0 && (
               <Link
                 to="/lixeira"

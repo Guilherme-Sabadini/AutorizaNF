@@ -7,6 +7,9 @@
 // nota dele já chegou no mês. É só aviso: quem marca "pago" é você.
 import SelectBonito from '../components/SelectBonito'
 import {
+  Alarm,
+  ArrowsClockwise,
+  Check,
   CheckCircle,
   Note,
   Repeat,
@@ -407,7 +410,7 @@ function LinhaLembrete({
             : 'border-[var(--separador-forte)] text-transparent hover:border-blue-400'
         }`}
       >
-        ✓
+        <Check size={12} weight="bold" className="inline align-[-0.1em]" />
       </button>
 
       <div className="min-w-0 flex-1">
@@ -415,11 +418,15 @@ function LinhaLembrete({
           {lembrete.texto}
         </p>
         <p className={`text-xs ${chegando ? 'font-medium text-amber-700' : 'text-[var(--texto-2)]'}`}>
-          {chegando ? '⏰ ' : lembrete.repete_mensal && !resolvido ? '🔁 ' : ''}
+          {chegando ? (
+                  <Alarm size={13} weight="fill" className="mr-1 inline align-[-0.15em]" />
+                ) : lembrete.repete_mensal && !resolvido ? (
+                  <ArrowsClockwise size={13} className="mr-1 inline align-[-0.15em]" />
+                ) : null}
           {prazo}
           {lembrete.dias_antes > 0 && !resolvido ? ` · avisar ${lembrete.dias_antes}d antes` : ''}
           {lembrete.repetir_cada_dias && !resolvido
-            ? ` · 🔁 repete a cada ${lembrete.repetir_cada_dias}d até o OK${
+            ? ` · repete a cada ${lembrete.repetir_cada_dias}d até o OK${
                 lembrete.proximo_aviso ? ` (próximo: ${dataBr(lembrete.proximo_aviso)})` : ''
               }`
             : ''}

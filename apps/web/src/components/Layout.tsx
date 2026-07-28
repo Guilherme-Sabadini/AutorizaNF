@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { MagnifyingGlass, Plus, List, X } from '@phosphor-icons/react'
+import {
+  CaretDown,
+  List,
+  MagnifyingGlass,
+  Plus,
+  X,
+} from '@phosphor-icons/react'
 import { useQueryClient, type QueryClient } from '@tanstack/react-query'
 import {
   API_URL,
@@ -233,7 +239,7 @@ function GrupoMenu({
         aria-expanded={aberto}
         className={pill(ativo)}
       >
-        {rotulo} <span aria-hidden className="text-xs">▾</span>
+        {rotulo} <CaretDown size={11} aria-hidden className="inline align-[-0.1em]" />
       </button>
       {aberto && (
         <div className="absolute right-0 top-full z-30 mt-1.5 min-w-44 rounded-2xl border border-[var(--separador)] bg-[var(--fundo-elevado)] p-1.5 shadow-lg">

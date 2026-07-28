@@ -11,7 +11,7 @@
 //   ⏱️ Trocas         — peça essencial comprada de novo pro mesmo caminhão
 //                       antes do intervalo esperado (Etapa 9)
 // Regra da casa: a tela só ENXERGA e aponta — quem decide é você.
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { usePreferencias } from '../stores/preferencias'
 import { useTelas } from '../stores/telas'
@@ -70,7 +70,9 @@ import {
 } from '../hooks/queries'
 import { GraficoLinhaMeses, GraficoBarrasHorizontais } from '../components/GraficosCusto'
 import ModalProdutoCusto from '../components/ModalProdutoCusto'
-import MapaBrasil from '../components/MapaBrasil'
+// Mapa interativo real (MapLibre + base CARTO). Lazy: o MapLibre é pesado
+// (~200 KB gz) e só baixa quando a lente do mapa é aberta.
+const MapaFornecedores = lazy(() => import('../components/MapaFornecedores'))
 import CategorizarGasto from '../components/CategorizarGasto'
 import CategoriasPeca from '../components/CategoriasPeca'
 import SecaoRecolhivel from '../components/SecaoRecolhivel'
@@ -78,22 +80,35 @@ import ItensCanonicos from './ItensCanonicos'
 import Veiculos from './Veiculos'
 import {
   ArrowDown,
+  ArrowRight,
   ArrowUp,
   ArrowsClockwise,
   Bell,
   CaretDown,
   CaretRight,
   ChartBar,
+  Check,
+  CheckCircle,
   CurrencyDollar,
   Equals,
   Eye,
+  FileText,
   Gear,
   HandCoins,
   MagnifyingGlass,
+  MapPin,
+  MapTrifold,
   Medal,
+  Package,
+  PuzzlePiece,
+  Question,
+  Scales,
   PiggyBank,
+  Receipt,
+  ShieldCheck,
   Storefront,
   Tag,
+  ThumbsUp,
   Timer,
   TrendDown,
   TrendUp,
@@ -177,7 +192,7 @@ function BotaoAgi({ onAgir }: { onAgir: () => void }) {
           : 'bg-[var(--fundo-sutil)] text-[var(--texto-2)] hover:bg-[var(--marca)] hover:text-white'
       }`}
     >
-      {feito ? '✓ marcado' : 'Agi nisso'}
+      {feito ? 'marcado' : 'Agi nisso'}
     </button>
   )
 }
@@ -200,7 +215,7 @@ function reaisUn(centavos: number, unidade: string | null): string {
   return unidade ? `${v}/${unidade}` : v
 }
 
-function Tile({ rotulo, valor, cor }: { rotulo: string; valor: string; cor?: string }) {
+function Tile({ rotulo, valor, cor }: { rotulo: string; valor: React.ReactNode; cor?: string }) {
   return (
     <div className="card p-5">
       <p className="text-xs uppercase tracking-wide text-[var(--texto-2)]">{rotulo}</p>
@@ -242,7 +257,7 @@ function CardVeiculo({ v }: { v: CustoVeiculo }) {
           <p className="text-lg font-semibold text-[var(--texto)]">{reais(v.total)}</p>
           {v.variacao_pct != null && (
             <p className={`text-xs font-semibold ${v.variacao_pct > 0 ? 'text-red-600' : 'text-green-600'}`}>
-              {v.variacao_pct > 0 ? '▲' : '▼'} {Math.abs(v.variacao_pct)}% vs anterior
+              {v.variacao_pct > 0 ? '' : ''} {Math.abs(v.variacao_pct)}% vs anterior
             </p>
           )}
         </div>
@@ -326,7 +341,7 @@ function LinhaPecaModelo({
               }`}
             >
               <span className="min-w-0 truncate text-[var(--texto-medio)]">
-                {barato && <span className="mr-1">✓</span>}
+                {barato && <span className="mr-1"><Check size={12} weight="bold" className="inline align-[-0.1em]" /></span>}
                 {f.fornecedor}
               </span>
               <span className="shrink-0 font-medium text-[var(--texto)]">
@@ -859,7 +874,7 @@ function GastoPorCategoria({ dados }: { dados: GastoCategoriaResp }) {
 
       {dados.capex.total > 0 && (
         <div className="card border border-[var(--separador)]/70 bg-[var(--fundo-2)]/40 p-3 text-sm text-[var(--texto-2)]">
-          🚚 <strong className="text-[var(--texto-medio)]">{reais(dados.capex.total)}</strong> em{' '}
+          <Truck size={14} className="inline align-[-0.15em]" /> <strong className="text-[var(--texto-medio)]">{reais(dados.capex.total)}</strong> em{' '}
           aquisição de veículo{dados.capex.notas === 1 ? '' : 's'} ({dados.capex.itens} ite
           {dados.capex.itens === 1 ? 'm' : 'ns'}) fica <strong>fora</strong> destas categorias — é
           compra de bem (capex), não custo de operação.
@@ -1443,7 +1458,7 @@ function CardCategoria({ cat }: { cat: MelhorPorCategoria }) {
           {cat.sugerida && (
             <span
               className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] text-amber-700"
-              title="Parte dos itens caiu nesta categoria por sugestão automática — confirme em Por modelo → Categorias de peça."
+              title="Parte dos itens caiu nesta categoria por sugestão automática — confirme em Por modelo Categorias de peça."
             >
               categoria em parte sugerida
             </span>
@@ -1678,7 +1693,7 @@ export default function Custo() {
       {!ehAreaEmbutida && estado && estado.pendentes_backfill > 0 && (
         <div className="rounded-3xl border border-blue-100 bg-blue-50 p-4 text-sm text-blue-800">
           Ainda faltam <strong>{estado.pendentes_backfill}</strong> nota(s) entrarem na comparação. Rode o{' '}
-          <strong>“<ArrowsClockwise className="inline align-[-0.15em]" /> Reconstruir histórico de custo”</strong> em Configurações → Controle de custo pra ler
+          <strong>“<ArrowsClockwise className="inline align-[-0.15em]" /> Reconstruir histórico de custo”</strong> em Configurações <ArrowRight size={13} className="inline align-[-0.15em]" /> Controle de custo pra ler
           os XMLs antigos e completar o NCM de cada item.
         </div>
       )}
@@ -1915,13 +1930,23 @@ export default function Custo() {
                                   : 'bg-[var(--fundo-sutil-2)] text-[var(--texto-2)]'
                           }`}
                         >
-                          {o.causa === 'mercado'
-                            ? '📈 mercado subiu'
-                            : o.causa === 'volume'
-                              ? '📦 volume baixo'
-                              : o.causa === 'fornecedor'
-                                ? '🏪 tem mais barato'
-                                : '❓ negociar'}
+                          {o.causa === 'mercado' ? (
+                            <>
+                              <TrendUp size={13} className="inline align-[-0.15em]" /> mercado subiu
+                            </>
+                          ) : o.causa === 'volume' ? (
+                            <>
+                              <Package size={13} className="inline align-[-0.15em]" /> volume baixo
+                            </>
+                          ) : o.causa === 'fornecedor' ? (
+                            <>
+                              <Storefront size={13} className="inline align-[-0.15em]" /> tem mais barato
+                            </>
+                          ) : (
+                            <>
+                              <Question size={13} className="inline align-[-0.15em]" /> negociar
+                            </>
+                          )}
                         </span>
                       )}
                     </td>
@@ -1957,7 +1982,7 @@ export default function Custo() {
                 ? 'Analisando…'
                 : busca
                   ? 'Nada encontrado com esse texto.'
-                  : 'Nenhum item pago acima do padrão neste recorte. 👏'}
+                  : 'Nenhum item pago acima do padrão neste recorte. '}
             </div>
           )}
         </div>
@@ -2048,7 +2073,7 @@ export default function Custo() {
                 ? 'Analisando…'
                 : busca
                   ? 'Nada encontrado com esse texto.'
-                  : 'Nenhuma compra fora do padrão neste recorte. 👏'}
+                  : 'Nenhuma compra fora do padrão neste recorte. '}
             </div>
           )}
         </div>
@@ -2151,11 +2176,19 @@ export default function Custo() {
                                 : 'bg-[var(--fundo-sutil-2)] text-[var(--texto-2)]'
                           }`}
                         >
-                          {g.situacao === 'pulverizado'
-                            ? '🧩 pulverizado'
-                            : g.situacao === 'concentrado'
-                              ? '⚠️ dependência'
-                              : '⚖️ equilibrado'}
+                          {g.situacao === 'pulverizado' ? (
+                            <>
+                              <PuzzlePiece size={13} className="inline align-[-0.15em]" /> pulverizado
+                            </>
+                          ) : g.situacao === 'concentrado' ? (
+                            <>
+                              <Warning size={13} weight="fill" className="inline align-[-0.15em]" /> dependência
+                            </>
+                          ) : (
+                            <>
+                              <Scales size={13} className="inline align-[-0.15em]" /> equilibrado
+                            </>
+                          )}
                         </span>
                         {g.fornecedores} fornecedores · líder {g.lider_pct}% · concentração {g.hhi}
                       </p>
@@ -2175,7 +2208,7 @@ export default function Custo() {
                       </p>
                       {g.itens_absorviveis.length > 0 && (
                         <p className="mt-2 text-xs text-emerald-800">
-                          ✅ {g.itens_absorviveis.length} item(ns) que a cauda vende e{' '}
+                          <CheckCircle size={14} weight="fill" className="inline align-[-0.15em]" /> {g.itens_absorviveis.length} item(ns) que a cauda vende e{' '}
                           <strong>{g.lider ?? 'o líder'}</strong> também vende:{' '}
                           {g.itens_absorviveis.slice(0, 4).map((i) => i.descricao).join(', ')}
                           {g.itens_absorviveis.length > 4 ? '…' : ''}
@@ -2250,7 +2283,15 @@ export default function Custo() {
                             o.nivel === 'cidade' ? 'bg-amber-100 text-amber-700' : 'bg-blue-100 text-blue-700'
                           }`}
                         >
-                          {o.nivel === 'cidade' ? '📍 mesma cidade' : '🗺️ mesmo estado'}
+                          {o.nivel === 'cidade' ? (
+                            <>
+                              <MapPin size={13} className="inline align-[-0.15em]" /> mesma cidade
+                            </>
+                          ) : (
+                            <>
+                              <MapTrifold size={13} className="inline align-[-0.15em]" /> mesmo estado
+                            </>
+                          )}
                         </span>
                         {o.regiao} · {o.unidades} {o.unidade ?? 'un'}
                       </p>
@@ -2279,7 +2320,7 @@ export default function Custo() {
 
                   <div className="mt-3 flex flex-wrap gap-3 text-xs">
                     <Link to={`/custo/item/${o.canonico_id}`} className="text-[var(--marca)] underline">
-                      📈 ver a ficha do item
+                      <TrendUp size={14} className="inline align-[-0.15em]" /> ver a ficha do item
                     </Link>
                     {o.notas.slice(0, 3).map((n) => (
                       <Link key={n} to={`/notas/${n}`} className="text-[var(--marca)] underline">
@@ -2304,7 +2345,7 @@ export default function Custo() {
             <div className="card p-6 text-center text-sm text-[var(--texto-2)]">
               {buscandoRegiao
                 ? 'Procurando…'
-                : 'Nenhum caso no recorte: onde há vizinho comparável na mesma cidade/estado, você já está comprando do mais barato. 👏'}
+                : 'Nenhum caso no recorte: onde há vizinho comparável na mesma cidade/estado, você já está comprando do mais barato. '}
             </div>
           )}
         </div>
@@ -2314,15 +2355,18 @@ export default function Custo() {
       {aba === 'mapa' && (
         <div className="space-y-4">
           <p className="text-sm text-[var(--texto-2)]">
-            De onde vem o teu gasto: cada estado colorido pelo total do período e cada
-            <strong> fornecedor localizado</strong> vira uma bolha no município dele (a localização
-            vem do endereço do emitente na NF-e, validado pela SEFAZ). Clique num estado pra ver os
-            fornecedores da região.
+            De onde vem o teu gasto, no mapa de verdade: de longe você vê a{' '}
+            <strong>mancha de calor</strong> (onde o dinheiro se concentra) e, ao aproximar, cada{' '}
+            <strong>cidade</strong> vira uma bolha do tamanho do gasto dela. A localização vem do
+            endereço do emitente na NF-e (município validado pela SEFAZ). Clique numa cidade pra ver
+            os fornecedores dali.
           </p>
           {!mapa ? (
             <div className="card p-6"><div className="skeleton h-96 w-full" /></div>
           ) : (
-            <MapaBrasil dados={mapa} />
+            <Suspense fallback={<div className="card p-6"><div className="skeleton h-96 w-full" /></div>}>
+              <MapaFornecedores dados={mapa} />
+            </Suspense>
           )}
         </div>
       )}
@@ -2338,13 +2382,13 @@ export default function Custo() {
           {fora && (
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="card p-5">
-                <p className="text-sm font-semibold">📄 Notas sem itemização</p>
+                <p className="text-sm font-semibold"><FileText size={14} className="inline align-[-0.15em]" /> Notas sem itemização</p>
                 <p className="mt-1 text-xs text-[var(--texto-2)]">
                   CT-e, NFS-e e PDF não trazem item a item — entram no gasto por veículo, mas não
                   no custo por item. Por isso os totais das lentes podem diferir.
                 </p>
                 {fora.notas_sem_itens.length === 0 ? (
-                  <p className="mt-3 text-sm text-emerald-700">Nenhuma — tudo itemizado. ✅</p>
+                  <p className="mt-3 text-sm text-emerald-700">Nenhuma — tudo itemizado. <CheckCircle size={14} weight="fill" className="inline align-[-0.15em]" /></p>
                 ) : (
                   <ul className="mt-3 space-y-1 text-sm">
                     {fora.notas_sem_itens.map((r) => (
@@ -2357,7 +2401,7 @@ export default function Custo() {
                 )}
               </div>
               <div className="card p-5">
-                <p className="text-sm font-semibold">🧾 NF-e (XML) aguardando reprocesso</p>
+                <p className="text-sm font-semibold"><Receipt size={14} className="inline align-[-0.15em]" /> NF-e (XML) aguardando reprocesso</p>
                 <p className="mt-1 text-xs text-[var(--texto-2)]">
                   Notas de XML anteriores às melhorias — o botão “Reconstruir histórico” (aba
                   Itens) re-lê os arquivos e completa código de barras, unidade e preço granular.
@@ -2367,7 +2411,7 @@ export default function Custo() {
                 </p>
               </div>
               <div className="card p-5">
-                <p className="text-sm font-semibold">⚠️ Falhas de gravação em aberto</p>
+                <p className="text-sm font-semibold"><Warning size={14} weight="fill" className="inline align-[-0.15em]" /> Falhas de gravação em aberto</p>
                 <p className="mt-1 text-xs text-[var(--texto-2)]">
                   Nota cadastrada cujos itens NÃO entraram no histórico (aviso no sino). Resolver =
                   “Reconstruir histórico”.
@@ -2377,7 +2421,7 @@ export default function Custo() {
                 </p>
               </div>
               <div className="card p-5">
-                <p className="text-sm font-semibold">🏷️ Itens sem identidade de produto</p>
+                <p className="text-sm font-semibold"><Tag size={14} className="inline align-[-0.15em]" /> Itens sem identidade de produto</p>
                 <p className="mt-1 text-xs text-[var(--texto-2)]">
                   Sem NCM e sem item canônico — ficam fora de toda comparação de preço.
                 </p>
@@ -2386,7 +2430,7 @@ export default function Custo() {
                 </p>
               </div>
               <div className="card p-5">
-                <p className="text-sm font-semibold">💰 Itens sem preço calculável</p>
+                <p className="text-sm font-semibold"><CurrencyDollar size={14} className="inline align-[-0.15em]" /> Itens sem preço calculável</p>
                 <p className="mt-1 text-xs text-[var(--texto-2)]">
                   Sem quantidade nem valor unitário legíveis — nunca comparamos preço inventado.
                 </p>
@@ -2395,7 +2439,7 @@ export default function Custo() {
                 </p>
               </div>
               <div className="card p-5">
-                <p className="text-sm font-semibold">🚚 Nota com placas de modelos diferentes</p>
+                <p className="text-sm font-semibold"><Truck size={14} className="inline align-[-0.15em]" /> Nota com placas de modelos diferentes</p>
                 <p className="mt-1 text-xs text-[var(--texto-2)]">
                   Cavalo + carreta na mesma nota: não dá pra saber qual veículo recebeu a peça, então
                   ela fica SEM modelo na lente por modelo (chutar seria mentir).
@@ -2469,7 +2513,7 @@ export default function Custo() {
                 </div>
               ) : (
                 <div className="card p-6 text-center text-sm text-[var(--texto-2)]">
-                  Nenhum fornecedor com amostra grande foge da curva. 👍
+                  Nenhum fornecedor com amostra grande foge da curva. <ThumbsUp size={14} className="inline align-[-0.15em]" />
                 </div>
               )}
             </>
@@ -2492,13 +2536,19 @@ export default function Custo() {
               <Tile
                 rotulo="Direção do gasto"
                 valor={
-                  serie.tendencia === 'subindo'
-                    ? '▲ subindo'
-                    : serie.tendencia === 'caindo'
-                      ? '▼ caindo'
-                      : serie.tendencia === 'estavel'
-                        ? 'estável'
-                        : '—'
+                  serie.tendencia === 'subindo' ? (
+                    <>
+                      <TrendUp size={22} className="inline align-[-0.15em]" /> subindo
+                    </>
+                  ) : serie.tendencia === 'caindo' ? (
+                    <>
+                      <TrendDown size={22} className="inline align-[-0.15em]" /> caindo
+                    </>
+                  ) : serie.tendencia === 'estavel' ? (
+                    'estável'
+                  ) : (
+                    '—'
+                  )
                 }
                 cor={
                   serie.tendencia === 'subindo'
@@ -3137,7 +3187,7 @@ export default function Custo() {
               {busca
                 ? 'Nenhuma categoria ou fornecedor com esse nome.'
                 : modo === 'tudo'
-                  ? 'Nenhum item caiu numa categoria ainda — confirme as categorias em Por modelo → Categorias de peça.'
+                  ? 'Nenhum item caiu numa categoria ainda — confirme as categorias em Por modelo Categorias de peça.'
                   : 'Nenhuma categoria com diferença de preço neste recorte. Troque pra "Tudo" pra ver as que foram comparadas e empataram.'}
             </div>
           )}
@@ -3168,7 +3218,7 @@ export default function Custo() {
             )}
             {dadosVeic && dadosVeic.capex.total > 0 && (
               <div className="card border border-[var(--separador)]/70 bg-[var(--fundo-2)]/40 p-3 text-sm text-[var(--texto-2)]">
-                🚚 <strong className="text-[var(--texto-medio)]">{reais(dadosVeic.capex.total)}</strong> em{' '}
+                <Truck size={14} className="inline align-[-0.15em]" /> <strong className="text-[var(--texto-medio)]">{reais(dadosVeic.capex.total)}</strong> em{' '}
                 aquisição de veículo{dadosVeic.capex.notas === 1 ? '' : 's'} ({dadosVeic.capex.notas} nota
                 {dadosVeic.capex.notas === 1 ? '' : 's'}) — mostrado à parte, não entra no custo de operação por veículo.
               </div>
@@ -3282,7 +3332,7 @@ export default function Custo() {
             Aqui aparece a <strong>peça essencial</strong> que foi comprada de novo pro{' '}
             <strong>mesmo caminhão</strong> antes do intervalo esperado. Pode ser peça que falhou,
             serviço refeito, placa errada na nota ou nota duplicada — o sistema só aponta. O intervalo
-            de cada tipo de peça você ajusta em <strong>Por modelo → Categorias de peça</strong>.
+            de cada tipo de peça você ajusta em <strong>Por modelo <ArrowRight size={13} className="inline align-[-0.15em]" /> Categorias de peça</strong>.
           </div>
 
           {/* Garantia automática (0057): destaque ANTES das trocas — é dinheiro
@@ -3290,7 +3340,7 @@ export default function Custo() {
           {trocas && trocas.garantias.length > 0 && (
             <div className="rounded-3xl border border-emerald-200 bg-emerald-50 p-4">
               <p className="text-sm font-semibold text-emerald-900">
-                🛡 {trocas.garantias.length} recompra(s) DENTRO da garantia — {reais(trocas.valor_em_garantia)} que
+                <ShieldCheck size={14} weight="fill" className="inline align-[-0.15em]" /> {trocas.garantias.length} recompra(s) DENTRO da garantia — {reais(trocas.valor_em_garantia)} que
                 dá pra recuperar acionando a garantia
               </p>
               <div className="mt-3 space-y-2">
@@ -3343,7 +3393,7 @@ export default function Custo() {
                 <>
                   Nenhuma peça essencial sendo vigiada ainda. Pra isso funcionar, a nota precisa ter{' '}
                   <strong>uma placa só</strong> e o item precisa cair numa categoria marcada como{' '}
-                  <strong>essencial</strong> com intervalo de dias (veja em Por modelo → Categorias de
+                  <strong>essencial</strong> com intervalo de dias (veja em Por modelo <ArrowRight size={13} className="inline align-[-0.15em]" /> Categorias de
                   peça).
                 </>
               ) : (

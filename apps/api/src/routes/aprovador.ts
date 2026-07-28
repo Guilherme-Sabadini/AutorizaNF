@@ -18,6 +18,7 @@ import { normalizarPlacas } from '../lib/placa';
 import { verificarLotesConcluidos } from '../lib/lote';
 import { emitirPasseArquivo, passeArquivoValido, paginaPasseVencido } from './publico';
 import { coletarArquivos, primeiroTexto, salvarAnexos } from '../lib/anexos';
+import { devolverNota, aprovadoresParaIndicar } from '../lib/devolucao';
 
 type Bindings = {
   DB: D1Database;
@@ -291,7 +292,43 @@ aprovadorRouter.post('/:token/fila', async (c) => {
     gestor_nome: gestor.nome,
     acesso_arquivos: acessoArquivos,
     pendentes: results.map(itemFila),
+    // Item 5: pra quem ele pode redirecionar uma nota que não é dele.
+    aprovadores: await aprovadoresParaIndicar(c.env.DB, gestor.id),
   });
+});
+
+// POST /api/aprovador/:token/nao-e-minha — { pin?, nota_id, destino?,
+// observacao? } — item 5: devolver a nota mal roteada sem sair do sistema.
+// Mesma regra do magic link (lib/devolucao.ts).
+aprovadorRouter.post('/:token/nao-e-minha', async (c) => {
+  const gestor = await resolverGestor(c.env, c.req.param('token'));
+  if (!gestor) return c.json({ ok: false, erro: 'Este link não é válido.' }, 404);
+
+  let corpo: { pin?: unknown; nota_id?: unknown; destino?: unknown; observacao?: unknown } = {};
+  try {
+    corpo = await c.req.json();
+  } catch {
+    return c.json({ ok: false, erro: 'Envie os dados em JSON.' }, 400);
+  }
+  const erroPin = await validarPin(c, gestor, corpo.pin);
+  if (erroPin) return erroPin;
+
+  const notaId = typeof corpo.nota_id === 'string' ? corpo.nota_id : '';
+  if (!notaId) return c.json({ ok: false, erro: 'Informe a nota.' }, 400);
+
+  const r = await devolverNota(c.env.DB, {
+    notaId,
+    gestorId: gestor.id,
+    gestorNome: gestor.nome,
+    destinoGestorId:
+      typeof corpo.destino === 'string' && corpo.destino.trim() !== '' ? corpo.destino.trim() : null,
+    observacao: typeof corpo.observacao === 'string' ? corpo.observacao : null,
+    origem: 'pagina_aprovador',
+    ip: c.req.header('cf-connecting-ip') ?? null,
+    userAgent: c.req.header('user-agent') ?? null,
+  });
+  if (!r.ok) return c.json({ ok: false, erro: r.erro }, r.http);
+  return c.json({ ok: true, nota_id: notaId, destino_nome: r.destino_nome, sem_conhecimento: r.sem_conhecimento });
 });
 
 // POST /api/aprovador/:token/responder — { pin?, nota_id, decisao, motivo?,
@@ -394,16 +431,17 @@ aprovadorRouter.post('/:token/responder', async (c) => {
   // nenhum (ex.: códigos digitados antes, decisão agora).
   const atualizacao = await c.env.DB.prepare(
     `UPDATE notas SET status = ?, motivo_recusa = ?, ressalva = ?,
-            codigos_itens = COALESCE(?, codigos_itens), respondida_em = ?, decisao_origem = 'pagina_aprovador', atualizada_em = ?
+            codigos_itens = COALESCE(?, codigos_itens), respondida_em = ?, decisao_origem = 'pagina_aprovador',
+            decidido_por = ?, atualizada_em = ?
      WHERE id = ? AND status IN ('recebida', 'enviada_gestor')`
   )
-    .bind(novoStatus, motivo, ressalva, codigosJson, agora, agora, notaId)
+    .bind(novoStatus, motivo, ressalva, codigosJson, agora, gestor.nome, agora, notaId)
     .run();
   if (atualizacao.meta.changes !== 1) {
     return c.json({ ok: false, erro: 'Esta nota já foi respondida.', situacao: 'respondida' }, 409);
   }
 
-  const detalhes: Record<string, unknown> = { origem: 'pagina_aprovador' };
+  const detalhes: Record<string, unknown> = { origem: 'pagina_aprovador', por: gestor.nome };
   if (motivo) detalhes.motivo = motivo;
   if (ressalva) detalhes.ressalva = ressalva;
   if (codigosJson) detalhes.codigos_estoque = JSON.parse(codigosJson);

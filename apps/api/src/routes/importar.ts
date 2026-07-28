@@ -41,6 +41,9 @@ import {
 import { escolherRegra } from '../lib/regras';
 import { atribuirCanonicosDeNotas } from '../lib/canonico';
 import { stmtInserirNotaItem } from '../lib/nota-itens.ts';
+import { executarRodadaDfe } from '../lib/dfe-robo';
+import { agendarEnvioSeLigado } from '../lib/janela-envio';
+import { type MotivoRoteamento } from '../lib/roteamento';
 
 type Bindings = {
   DB: D1Database;
@@ -50,6 +53,8 @@ type Bindings = {
   /** Chave da importação automática — `npx wrangler secret put INGEST_API_KEY` */
   INGEST_API_KEY?: string;
   ANTHROPIC_API_KEY?: string;
+  /** Certificado A1 (mTLS) pro robô de NF-e na nuvem — [[mtls_certificates]] */
+  SEFAZ_CERT?: { fetch: (url: string, init?: RequestInit) => Promise<Response> };
 };
 
 const importarRouter = new Hono<{ Bindings: Bindings }>();
@@ -459,13 +464,20 @@ export async function processarXmlImportado(
 
   // --- gestor SUGERIDO: fornecedor (CNPJ) > filial (mesma raiz) > regra > UF ---
   let gestorId = await sugerirPorFornecedor(env.DB, emitenteCnpj);
+  // Item 3 — carimbo de proveniência: guarda POR QUE foi pra essa pessoa.
+  let motivoRoteamento: MotivoRoteamento | null = gestorId ? 'PADRAO_FORNECEDOR' : null;
+  let motivoRef: string | null = null;
   if (!gestorId) {
     const filial = await buscarPossivelFilial(env.DB, emitenteCnpj);
     if (filial?.destinatario_id) {
       const ativo = await env.DB.prepare('SELECT id FROM gestores WHERE id = ? AND ativo = 1')
         .bind(filial.destinatario_id)
         .first();
-      if (ativo) gestorId = filial.destinatario_id;
+      if (ativo) {
+        gestorId = filial.destinatario_id;
+        motivoRoteamento = 'FILIAL';
+        motivoRef = filial.cnpj ?? null;
+      }
     }
   }
   // Só o que veio de escolha humana registrada (padrão do fornecedor ou do
@@ -497,9 +509,30 @@ export async function processarXmlImportado(
     const ativo = await env.DB.prepare('SELECT id FROM gestores WHERE id = ? AND ativo = 1')
       .bind(regraCasada.entao_gestor_id)
       .first();
-    if (ativo) gestorId = regraCasada.entao_gestor_id;
+    if (ativo) {
+      gestorId = regraCasada.entao_gestor_id;
+      motivoRoteamento = 'REGRA';
+      motivoRef = regraCasada.nome;
+    }
   }
-  if (!gestorId) gestorId = await sugerirGestor(env.DB, ufEmitente);
+  if (!gestorId) {
+    gestorId = await sugerirGestor(env.DB, ufEmitente);
+    if (gestorId) {
+      motivoRoteamento = 'POR_UF';
+      motivoRef = ufEmitente ?? null;
+    }
+  }
+  // EXCLUSIVIDADE rota de estoque × aprovador (0036): fornecedor marcado como
+  // "Estoque (fila compartilhada)" manda a nota pra fila do estoque e ela NÃO
+  // leva gestor. Antes só o MOTIVO era reescrito e o gestor_id resolvido pela
+  // cadeia (fornecedor > filial > regra > UF) ficava gravado — o estoque
+  // autorizava e a coluna Aprovador seguia mostrando o gestor da UF, como se
+  // ele tivesse decidido (bug relatado em 28/07/2026).
+  if (politica?.rota_estoque === 1) {
+    motivoRoteamento = 'ROTA_ESTOQUE';
+    motivoRef = null;
+    gestorId = null;
+  }
 
   // Tipo do gestor sugerido (pra regra do "falta a placa")
   let gestorEhManutencao = false;
@@ -555,8 +588,9 @@ export async function processarXmlImportado(
          valor, valor_bruto, natureza_operacao, data_emissao, arquivo_r2_key, boleto_r2_key,
          boleto_vencimento, boleto_valor, gestor_id, recorrente, recorrencia, categoria,
          snapshot_hash, snapshot_r2_key, snapshot_criado_em, placa, placas, placa_origem, placa_ausente,
-         estoque, rota_estoque, itens_json, resumo_ia, descartada, descartada_em, empresa_cnpj, status, criada_em, atualizada_em
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, 0, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, ?, ?, ?, ?, 'recebida', ?, ?)`
+         estoque, rota_estoque, itens_json, resumo_ia, descartada, descartada_em, empresa_cnpj,
+         motivo_roteamento, motivo_roteamento_ref, status, criada_em, atualizada_em
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, 0, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, ?, ?, ?, ?, ?, ?, 'recebida', ?, ?)`
     )
       .bind(
         id,
@@ -590,6 +624,9 @@ export async function processarXmlImportado(
         descartar ? 1 : 0,
         descartar ? agora : null,
         empresaCnpj,
+        // Item 3 — carimbo de proveniência: por que foi pra essa pessoa
+        motivoRoteamento,
+        motivoRef,
         agora,
         agora
       )
@@ -665,6 +702,18 @@ export async function processarXmlImportado(
     });
   }
 
+  // Item 1 — janela de arrependimento: a importação automática é a porta de
+  // entrada principal, então é aqui que a janela mais rende (nota entra de
+  // madrugada e já sai pro aprovador sozinha).
+  if (!autoAprovada) {
+    await agendarEnvioSeLigado(env.DB, {
+      notaId: id,
+      gestorId: rotaEstoque === 1 ? null : gestorId,
+      rotaEstoque: rotaEstoque === 1,
+      emitenteCnpj,
+    });
+  }
+
   // --- nota_itens (fundação do "O Olho" — controle de custo por item) ---
   // Esta é a entrada PRINCIPAL do sistema (DFe). Grava item a item da NF-e na
   // tabela paralela (quantidade/preço unitário/código que o parser agora
@@ -714,10 +763,18 @@ export async function processarXmlImportado(
   // novo cuja sugestão veio só da UF fica com padrão VAZIO (gestorAprendivel
   // null): o cadastro nasce com o nome, e o padrão é decisão do admin.
   try {
-    await memorizarFornecedor(env.DB, emitenteCnpj, emitenteNome, gestorAprendivel, {
-      cmun: emitenteCmun,
-      municipio: emitenteMunicipio,
-    });
+    // Fornecedor de rota de estoque nunca aprende gestor (os dois são
+    // exclusivos): senão a ficha ficaria com rota_estoque=1 E destinatário.
+    await memorizarFornecedor(
+      env.DB,
+      emitenteCnpj,
+      emitenteNome,
+      rotaEstoque === 1 ? null : gestorAprendivel,
+      {
+        cmun: emitenteCmun,
+        municipio: emitenteMunicipio,
+      }
+    );
   } catch (erro) {
     console.error('Falha ao memorizar fornecedor na importação (ignorada):', erro);
   }
@@ -1016,6 +1073,63 @@ importarRouter.post('/danfse', async (c) => {
     .run();
 
   return c.json({ ok: true, nota_id: nota.id, substituido: nota.danfe_r2_key !== null });
+});
+
+// ---------------------------------------------------------------------------
+// Robô de NF-e NA NUVEM (27/07/2026) — a rodada da distribuição DFe roda no
+// cron horário (index.ts) e também pode ser disparada aqui, com a mesma chave
+// de importação (útil pra teste e pra "puxar agora" sem esperar a hora).
+// ---------------------------------------------------------------------------
+
+/** Monta o callback de ingestão da rodada DFe: cada procNFe baixado entra
+ *  pelo MESMO processarXmlImportado do POST /api/importar. */
+export function ingestorDfe(
+  env: Bindings,
+  waitUntil: (p: Promise<unknown>) => void
+): (bytes: ArrayBuffer, nomeArquivo: string, cnpjEmpresa: string) => Promise<{ resultado: string }> {
+  return (bytes, nomeArquivo, cnpjEmpresa) =>
+    processarXmlImportado(env, bytes, {
+      nomeArquivo,
+      empresaCnpjHeader: cnpjEmpresa,
+      ip: null,
+      userAgent: 'dfe-robo-nuvem',
+      waitUntil,
+    });
+}
+
+// Diagnóstico temporário do canal com a SEFAZ (mTLS vs rede): compara a mesma
+// chamada com e sem o certificado. Protegido pela mesma chave de importação.
+importarRouter.get('/teste-sefaz', async (c) => {
+  const url = 'https://www1.nfe.fazenda.gov.br/NFeDistribuicaoDFe/NFeDistribuicaoDFe.asmx';
+  const resultado: Record<string, unknown> = {};
+  // 1) GET simples SEM certificado (fetch normal) — mede alcance de rede
+  try {
+    const r1 = await fetch(url, { method: 'GET' });
+    resultado.sem_cert = { status: r1.status, corpo: (await r1.text()).slice(0, 200) };
+  } catch (e) {
+    resultado.sem_cert = { erro: String(e) };
+  }
+  // 2) GET simples COM certificado (binding mTLS)
+  try {
+    if (!c.env.SEFAZ_CERT) throw new Error('binding ausente');
+    const r2 = await c.env.SEFAZ_CERT.fetch(url, { method: 'GET' });
+    resultado.com_cert = { status: r2.status, corpo: (await r2.text()).slice(0, 200) };
+  } catch (e) {
+    resultado.com_cert = { erro: String(e) };
+  }
+  return c.json({ ok: true, ...resultado });
+});
+
+importarRouter.post('/rodada-dfe', async (c) => {
+  const waitUntil = (p: Promise<unknown>) => {
+    try {
+      c.executionCtx.waitUntil(p);
+    } catch {
+      void p;
+    }
+  };
+  const resumos = await executarRodadaDfe(c.env, ingestorDfe(c.env, waitUntil));
+  return c.json({ ok: true, cnpjs: resumos.length, resumos });
 });
 
 export default importarRouter;

@@ -2,6 +2,15 @@
 // index.ts). Resolver/ignorar só muda o status (arquiva) — nunca apaga.
 import { Hono, type Context } from 'hono';
 import { lerPaginacao, respostaPaginacao, paginacaoTudoNumaPagina } from '../lib/paginacao';
+import { NIVEL_POR_TIPO, nivelDoAviso, type TipoAviso } from '../lib/avisos';
+
+// Listas derivadas do mapa de níveis (lib/avisos.ts é a única fonte).
+const TIPOS_LOG = (Object.keys(NIVEL_POR_TIPO) as TipoAviso[]).filter(
+  (t) => NIVEL_POR_TIPO[t] === 'log'
+);
+const TIPOS_CRITICOS = (Object.keys(NIVEL_POR_TIPO) as TipoAviso[]).filter(
+  (t) => NIVEL_POR_TIPO[t] === 'critico'
+);
 
 type Bindings = {
   DB: D1Database;
@@ -31,14 +40,31 @@ function paraContrato(a: LinhaAviso) {
       payload = null;
     }
   }
-  return { ...a, payload, lido: a.lido === 1 };
+  // Item 6: o NÍVEL (critico/atencao/log) vem do servidor pro front não
+  // reimplementar a tabela — e pra mudar de nível em um lugar só.
+  return { ...a, payload, lido: a.lido === 1, nivel: nivelDoAviso(a.tipo) };
+}
+
+/** Filtro SQL por nível pedido (?nivel=caixa|log|todos). "caixa" = o que pede
+ *  ação (critico + atencao); "log" = a aba Atividade. */
+function filtroNivel(nivel: string | undefined): string {
+  const lista = (tipos: string[]) => tipos.map((t) => `'${t}'`).join(',');
+  if (nivel === 'log') return `tipo IN (${lista(TIPOS_LOG)})`;
+  if (nivel === 'todos') return '';
+  return `tipo NOT IN (${lista(TIPOS_LOG)})`; // caixa (padrão)
 }
 
 // GET /api/avisos — abertos por padrão; ?arquivados=1 traz tudo.
 // Paginação (Fase 1) opcional: sem ?pagina/?por_pagina, mantém o LIMIT 200 antigo.
 avisosRouter.get('/', async (c) => {
   const comArquivados = c.req.query('arquivados') === '1';
-  const filtro = comArquivados ? '' : `WHERE status = 'aberto'`;
+  // Item 6: a lista passou a ser filtrada por NÍVEL. Sem ?nivel, vem a CAIXA
+  // (o que pede ação) — o log some daqui e vive na aba Atividade.
+  const condicoes = [
+    comArquivados ? '' : `status = 'aberto'`,
+    filtroNivel(c.req.query('nivel')),
+  ].filter(Boolean);
+  const filtro = condicoes.length > 0 ? `WHERE ${condicoes.join(' AND ')}` : '';
   const pag = lerPaginacao(c.req.query('pagina'), c.req.query('por_pagina'));
 
   const totalRow = await c.env.DB.prepare(
@@ -46,9 +72,12 @@ avisosRouter.get('/', async (c) => {
   ).first<{ total: number }>();
   const total = totalRow?.total ?? 0;
 
+  // Crítico SEMPRE no topo (é a regra do "nunca some, sempre visível"), depois
+  // aberto antes de arquivado, depois o mais novo primeiro.
+  const ordemCritico = `CASE WHEN tipo IN (${TIPOS_CRITICOS.map((t) => `'${t}'`).join(',')}) THEN 0 ELSE 1 END`;
   const sqlLista = `SELECT id, tipo, severidade, titulo, descricao, payload, lido, status, criado_em, atualizado_em
      FROM avisos ${filtro}
-     ORDER BY (status = 'aberto') DESC, criado_em DESC`;
+     ORDER BY ${ordemCritico}, (status = 'aberto') DESC, criado_em DESC`;
 
   const { results } = pag.paginado
     ? await c.env.DB.prepare(`${sqlLista} LIMIT ? OFFSET ?`)
@@ -56,24 +85,34 @@ avisosRouter.get('/', async (c) => {
         .all<LinhaAviso>()
     : await c.env.DB.prepare(`${sqlLista} LIMIT 200`).all<LinhaAviso>();
 
+  // Contadores: "nao_lidos" só do que PEDE AÇÃO (o log não é pendência) e o
+  // total do log, pro rótulo da aba Atividade.
   const naoLidos = await c.env.DB.prepare(
-    `SELECT COUNT(*) AS total FROM avisos WHERE status = 'aberto' AND lido = 0`
+    `SELECT COUNT(*) AS total FROM avisos WHERE status = 'aberto' AND lido = 0
+       AND ${filtroNivel('caixa')}`
+  ).first<{ total: number }>();
+  const totalLog = await c.env.DB.prepare(
+    `SELECT COUNT(*) AS total FROM avisos WHERE status = 'aberto' AND ${filtroNivel('log')}`
   ).first<{ total: number }>();
 
   return c.json({
     ok: true,
     avisos: results.map(paraContrato),
     nao_lidos: naoLidos?.total ?? 0,
+    total_log: totalLog?.total ?? 0,
     paginacao: pag.paginado
       ? respostaPaginacao(pag.pagina, pag.porPagina, total)
       : paginacaoTudoNumaPagina(total),
   });
 });
 
-// GET /api/avisos/contador — só o número do sininho (barato pro polling)
+// GET /api/avisos/contador — o número do sininho (barato pro polling).
+// Item 6: conta SÓ o que pede ação. O sino parou de gritar por log —
+// era 71% do volume ("o estoque autorizou", "lote conferido").
 avisosRouter.get('/contador', async (c) => {
   const linha = await c.env.DB.prepare(
-    `SELECT COUNT(*) AS total FROM avisos WHERE status = 'aberto' AND lido = 0`
+    `SELECT COUNT(*) AS total FROM avisos
+      WHERE status = 'aberto' AND lido = 0 AND ${filtroNivel('caixa')}`
   ).first<{ total: number }>();
   return c.json({ ok: true, nao_lidos: linha?.total ?? 0 });
 });

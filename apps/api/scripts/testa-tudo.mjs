@@ -27,6 +27,7 @@ const suites = [
   'testa-custo',
   'testa-benford',
   'testa-canonico',
+  'testa-dfe',
 ];
 
 const falhas = [];

@@ -1,8 +1,10 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  ArrowBendUpRight,
   ArrowLeft,
   ArrowsClockwise,
   Bell,
+  CheckCircle,
   CaretDown,
   CaretUp,
   CurrencyDollar,
@@ -11,12 +13,14 @@ import {
   Files,
   Faders,
   LinkSimple,
+  Lightning,
   ListNumbers,
   NotePencil,
   Package,
   PaperPlaneTilt,
   Prohibit,
   Receipt,
+  Signature,
   Trash,
   Warning,
   WhatsappLogo,
@@ -37,14 +41,32 @@ import {
   obterNota,
   rotuloFilial,
   urlBlobProtegido,
+  type AcaoLote,
   type Categoria,
+  type Gestor,
   type ModoEnvioLote,
   type NotaResumo,
+  type PlanoLote,
   type ResultadoEnvioLote,
   type StatusNota,
   type TipoNota,
 } from '../lib/api'
-import { chaves, useAdicionarAoLinkLote, useEnviarLote, useFiliaisNotas, useGestores, useNotas } from '../hooks/queries'
+import {
+  chaves,
+  useAdicionarAoLinkLote,
+  useAplicarLote,
+  useAjustarAgendamento,
+  useDefinirPadraoAprovador,
+  useEditarNota,
+  usePlanoLote,
+  useEnviarLote,
+  useFiliaisNotas,
+  useGestores,
+  useNotas,
+} from '../hooks/queries'
+import CelulaAprovador, { DESTINO_ESTOQUE } from '../components/CelulaAprovador'
+import ModalPlanoLote from '../components/ModalPlanoLote'
+import ChipAgendamento from '../components/ChipAgendamento'
 import { useTelas } from '../stores/telas'
 import { useSessao } from '../stores/sessao'
 import { ehSomenteLeitura } from '../lib/permissoes'
@@ -59,6 +81,7 @@ import { usePreferencias } from '../stores/preferencias'
 import {
   dataBr,
   dataHoraBr,
+  decisorTexto,
   dinheiro,
   STATUS_LABEL,
   statusVisual,
@@ -139,7 +162,7 @@ function LinhasSkeleton() {
       {[0, 1, 2, 3, 4].map((i) => (
         <tr key={i} className="border-t border-[var(--separador)]">
           {Array.from({ length: NUM_COLUNAS }).map((_, j) => (
-            <td key={j} className="px-4 py-3.5">
+            <td key={j} className="px-4 py-2.5">
               <div className="h-4 w-full max-w-24 animate-pulse rounded bg-[var(--fundo-sutil-2)]" />
             </td>
           ))}
@@ -228,6 +251,14 @@ type LinhaNotaProps = {
   /** Fluidez: pré-carrega o DETALHE da nota ao passar o mouse — quando o
    *  clique chega, a tela abre pronta, sem skeleton. */
   onPrefetch: (id: string) => void
+  // 9.2/9.3 — roteamento resolvido na própria linha
+  gestores: Gestor[]
+  onTrocarAprovador: (notaId: string, destino: string) => void
+  onDefinirPadrao: (nota: NotaResumo, destino: string) => void
+  salvandoAprovador: boolean
+  // Item 1 — janela de arrependimento
+  onCancelarAgendamento: (notaId: string) => void
+  agendamentoOcupado: boolean
 }
 
 const LinhaNota = memo(function LinhaNota({
@@ -237,6 +268,12 @@ const LinhaNota = memo(function LinhaNota({
   onAlternar,
   onAbrir,
   onPrefetch,
+  gestores,
+  onTrocarAprovador,
+  onDefinirPadrao,
+  salvandoAprovador,
+  onCancelarAgendamento,
+  agendamentoOcupado,
 }: LinhaNotaProps) {
   return (
     <tr
@@ -246,7 +283,7 @@ const LinhaNota = memo(function LinhaNota({
         marcada ? 'bg-blue-50/60' : ''
       }`}
     >
-      <td className="px-4 py-3.5" onClick={(e) => e.stopPropagation()}>
+      <td className="px-4 py-2.5" onClick={(e) => e.stopPropagation()}>
         <input
           type="checkbox"
           checked={marcada}
@@ -257,7 +294,7 @@ const LinhaNota = memo(function LinhaNota({
           title=""
         />
       </td>
-      <td className="max-w-72 px-4 py-3.5">
+      <td className="max-w-72 px-4 py-2.5">
         <div className="flex items-center gap-2">
           <NomeCompleto texto={nota.emitente_nome} className="font-medium text-[var(--texto)]" />
           {nota.placa_ausente ? (
@@ -271,17 +308,28 @@ const LinhaNota = memo(function LinhaNota({
             </span>
           ) : null}
         </div>
+        {/* Item 1 — janela de arrependimento: quando esta nota sai sozinha */}
+        {nota.enviar_em && nota.status === 'recebida' && (
+          <div className="mt-1">
+            <ChipAgendamento
+              enviarEm={nota.enviar_em}
+              destino={nota.gestor_nome}
+              ocupado={agendamentoOcupado}
+              onCancelar={() => onCancelarAgendamento(nota.id)}
+            />
+          </div>
+        )}
       </td>
-      <td className="px-4 py-3.5 text-[var(--texto-medio)]">{nota.numero ?? '—'}</td>
-      <td className="px-4 py-3.5 text-[var(--texto-medio)]">{TIPO_LABEL[nota.tipo]}</td>
-      <td className="px-4 py-3.5 text-[var(--texto-medio)]">{nota.uf_emitente ?? '—'}</td>
+      <td className="px-4 py-2.5 text-[var(--texto-medio)]">{nota.numero ?? '—'}</td>
+      <td className="px-4 py-2.5 text-[var(--texto-medio)]">{TIPO_LABEL[nota.tipo]}</td>
+      <td className="px-4 py-2.5 text-[var(--texto-medio)]">{nota.uf_emitente ?? '—'}</td>
       <td
-        className="px-4 py-3.5 text-xs text-[var(--texto-2)]"
+        className="px-4 py-2.5 text-xs text-[var(--texto-2)]"
         title={nota.empresa_cnpj ?? ''}
       >
         {nota.empresa_cnpj ? rotuloFilial(nota.empresa_cnpj) : '—'}
       </td>
-      <td className="px-4 py-3.5">
+      <td className="px-4 py-2.5">
         {nota.placa ? (
           nota.placa_fora_frota ? (
             <span
@@ -305,32 +353,59 @@ const LinhaNota = memo(function LinhaNota({
           <span className="text-xs text-[var(--texto-3)]">sem placa</span>
         )}
       </td>
-      <td className="px-4 py-3.5 font-medium text-[var(--texto)]">{dinheiro(nota.valor)}</td>
-      <td className="px-4 py-3.5 text-[var(--texto-medio)]">
-        {nota.gestor_nome ? (
-          nota.gestor_nome
-        ) : nota.rota_estoque || nota.fornecedor_rota_estoque ? (
-          <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-medium text-blue-700">
-            <Package size={12} />
-            Estoque
-          </span>
-        ) : (
-          '—'
-        )}
+      <td className="px-4 py-2.5 font-medium text-[var(--texto)]">{dinheiro(nota.valor)}</td>
+      <td className="px-4 py-2.5 text-[var(--texto-medio)]">
+        <CelulaAprovador
+          nota={nota}
+          gestores={gestores}
+          // Nota já decidida/paga não troca de aprovador (o backend recusa) —
+          // aí a célula vira leitura pura, como era antes do 9.2.
+          editavel={
+            nota.status === 'recebida' ||
+            nota.status === 'enviada_gestor' ||
+            nota.status === 'recusada'
+          }
+          onTrocarNota={onTrocarAprovador}
+          onDefinirPadrao={onDefinirPadrao}
+          salvando={salvandoAprovador}
+        />
       </td>
-      <td className="px-4 py-3.5">
+      <td className="px-4 py-2.5">
         {(() => {
           const v = statusVisual(nota.status, nota.decisao_origem, nota.com_ressalva)
+          // 9.1: o nome de quem decidiu aparece embaixo do badge (e inteiro no
+          // tooltip) — "aprovada pelo Estoque" não pode virar adivinhação.
+          const quem = decisorTexto(nota.status, nota.decisao_origem, nota.decidido_por)
+          // Badge e nome na MESMA linha: empilhar engordava TODA a tabela
+          // (a linha ia a 73px por causa desta célula).
           return (
-            <span className={`inline-block rounded-full px-2.5 py-1 text-xs font-medium ${v.cor}`}>
-              {v.label}
-            </span>
+            <div className="flex min-w-0 items-center gap-1.5 whitespace-nowrap">
+              <span
+                title={quem ?? undefined}
+                className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-medium ${v.cor}`}
+              >
+                {v.label}
+              </span>
+              {nota.decidido_por && (
+                <span
+                  title={quem ?? undefined}
+                  className="inline-flex min-w-0 items-center gap-1 text-[11px] text-[var(--texto-2)]"
+                >
+                  {nota.decisao_origem === 'auto' ? (
+                    <Lightning size={11} weight="fill" className="shrink-0" />
+                  ) : (
+                    <Signature size={11} className="shrink-0" />
+                  )}
+                  <span className="max-w-[8rem] truncate">{nota.decidido_por}</span>
+                </span>
+              )}
+            </div>
           )
         })()}
       </td>
-      <td className="px-4 py-3.5 text-[var(--texto-medio)]">{dataBr(nota.data_emissao)}</td>
-      <td className="px-4 py-3.5 text-[var(--texto-medio)]">{dataBr(nota.boleto_vencimento)}</td>
-      <td className="px-4 py-3.5 text-[var(--texto-2)]">{dataHoraBr(nota.criada_em)}</td>
+      <td className="px-4 py-2.5 text-[var(--texto-medio)]">{dataBr(nota.data_emissao)}</td>
+      <td className="px-4 py-2.5 text-[var(--texto-medio)]">{dataBr(nota.boleto_vencimento)}</td>
+      <td className="px-4 py-2.5 text-[var(--texto-2)]">{dataHoraBr(nota.criada_em)}</td>
     </tr>
   )
 })
@@ -517,6 +592,15 @@ export default function ListaNotas() {
   const { data: filiais } = useFiliaisNotas()
   const enviarLoteMut = useEnviarLote()
   const adicionarLinkMut = useAdicionarAoLinkLote()
+  // 9.2: troca pontual (PUT da nota) × padrão do fornecedor (por CNPJ)
+  const editarNotaMut = useEditarNota()
+  const padraoMut = useDefinirPadraoAprovador()
+  const agendamentoMut = useAjustarAgendamento()
+  // 9.4: plano da ação em lote (mostra) e aplicação (executa o que mostrou)
+  const planoMut = usePlanoLote()
+  const aplicarMut = useAplicarLote()
+  const [plano, setPlano] = useState<PlanoLote | null>(null)
+  const [escopoLote, setEscopoLote] = useState<'nota' | 'padrao'>('nota')
   const [linkLoteMsg, setLinkLoteMsg] = useState<string | null>(null)
 
   function adicionarSelecionadasAoLink() {
@@ -529,13 +613,13 @@ export default function ListaNotas() {
           const falhas = r.resultados.filter((x) => !x.ok).length
           setLinkLoteMsg(
             falhas === 0
-              ? `✅ ${r.total_adicionadas} nota${r.total_adicionadas === 1 ? '' : 's'} no link do aprovador.`
-              : `✅ ${r.total_adicionadas} adicionada${r.total_adicionadas === 1 ? '' : 's'} · ⚠ ${falhas} não deu (ex.: já decidida ou sem aprovador de página fixa).`,
+              ? `${r.total_adicionadas} nota${r.total_adicionadas === 1 ? '' : 's'} no link do aprovador.`
+              : `${r.total_adicionadas} adicionada${r.total_adicionadas === 1 ? '' : 's'} · ${falhas} não deu (ex.: já decidida ou sem aprovador de página fixa).`,
           )
           setSelecionadas(new Set())
         },
         onError: (e) =>
-          setLinkLoteMsg(`⚠ ${e instanceof Error ? e.message : 'Não foi possível adicionar ao link.'}`),
+          setLinkLoteMsg(`${e instanceof Error ? e.message : 'Não foi possível adicionar ao link.'}`),
       },
     )
   }
@@ -651,6 +735,129 @@ export default function ListaNotas() {
   )
 
   const abrir = useCallback((id: string) => navigate(`/notas/${id}`), [navigate])
+
+  // Item 1 — segurar o envio automático desta nota. Cada cancelamento é a
+  // medição do erro do roteamento automático (é de propósito que seja 1 clique).
+  const cancelarAgendamento = useCallback(
+    (notaId: string) => {
+      agendamentoMut.mutate(
+        { notaId, dados: { cancelar: true } },
+        {
+          onSuccess: () =>
+            toast.success('Envio automático cancelado — a nota fica esperando você.'),
+          onError: (e) =>
+            toast.error(e instanceof ApiError ? e.message : 'Não consegui cancelar o envio.'),
+        },
+      )
+    },
+    [agendamentoMut],
+  )
+
+  // 9.4 — calcula o PLANO da ação em lote e abre o modal. Nada muda aqui: o
+  // plano só mostra (o aplicar vem depois, com o plano na mão).
+  function abrirPlano(acao: AcaoLote, destino?: string) {
+    if (selecionadas.size === 0) return
+    planoMut.mutate(
+      { nota_ids: [...selecionadas], acao, destino },
+      {
+        onSuccess: (p) => setPlano(p),
+        onError: (e) =>
+          toast.error(e instanceof ApiError ? e.message : 'Não consegui montar o plano.'),
+      },
+    )
+  }
+
+  // Executa EXATAMENTE o plano exibido (id + status que apareceu na tela).
+  function aplicarPlano() {
+    if (!plano) return
+    const itens = plano.itens.filter((i) => i.ok).map((i) => ({ id: i.id, status: i.status }))
+    aplicarMut.mutate(
+      {
+        acao: plano.acao,
+        destino: plano.destino ?? undefined,
+        escopo: plano.acao === 'trocar_aprovador' ? escopoLote : undefined,
+        itens,
+      },
+      {
+        onSuccess: (r) => {
+          setPlano(null)
+          setSelecionadas(new Set())
+          const extra =
+            r.divergentes.length > 0
+              ? `${r.divergentes.length} mudaram de situação antes do clique e foram puladas.`
+              : r.padroes_definidos
+                ? `Padrão gravado em ${r.padroes_definidos} fornecedor(es).`
+                : undefined
+          toast.success(`${r.aplicadas} nota(s) atualizada(s).`, { description: extra })
+        },
+        onError: (e) =>
+          toast.error(e instanceof ApiError ? e.message : 'Não consegui aplicar o plano.'),
+      },
+    )
+  }
+
+  // 9.2 — os dois seletores da coluna Aprovador. Callbacks ESTÁVEIS (useCallback)
+  // pra não quebrar a memoização das 50 linhas.
+  const trocarAprovador = useCallback(
+    (notaId: string, destino: string) => {
+      const campos =
+        destino === DESTINO_ESTOQUE ? { rota_estoque: true } : { gestor_id: destino }
+      editarNotaMut.mutate(
+        { id: notaId, campos },
+        {
+          onSuccess: (nota) => {
+            toast.success(
+              destino === DESTINO_ESTOQUE
+                ? 'Nota roteada pro Estoque (só esta nota).'
+                : `Aprovador desta nota: ${nota.gestor_nome ?? 'atualizado'}.`,
+              {
+                description:
+                  nota.status === 'recebida'
+                    ? 'O padrão do fornecedor NÃO mudou. Se ela já tinha link, ele foi invalidado — reenvie.'
+                    : undefined,
+              },
+            )
+          },
+          onError: (e) =>
+            toast.error(e instanceof ApiError ? e.message : 'Não consegui trocar o aprovador.'),
+        },
+      )
+    },
+    [editarNotaMut],
+  )
+
+  const definirPadraoAprovador = useCallback(
+    (nota: NotaResumo, destino: string) => {
+      if (!nota.emitente_cnpj) {
+        toast.error('Esta nota está sem CNPJ do emitente — não dá pra definir o padrão por aqui.')
+        return
+      }
+      padraoMut.mutate(
+        {
+          cnpj: nota.emitente_cnpj,
+          nome: nota.emitente_nome,
+          destino: destino === DESTINO_ESTOQUE ? 'estoque' : destino,
+        },
+        {
+          onSuccess: (r) => {
+            const nome =
+              destino === DESTINO_ESTOQUE
+                ? 'Estoque'
+                : (gestores.find((g) => g.id === destino)?.nome ?? 'o aprovador escolhido')
+            toast.success(`Padrão do fornecedor agora é ${nome}.`, {
+              description:
+                r.notas_atualizadas > 0
+                  ? `${r.notas_atualizadas} nota(s) ainda não enviada(s) deste fornecedor passaram pro novo destino.`
+                  : 'Vale pras próximas notas deste CNPJ.',
+            })
+          },
+          onError: (e) =>
+            toast.error(e instanceof ApiError ? e.message : 'Não consegui definir o padrão.'),
+        },
+      )
+    },
+    [padraoMut, gestores],
+  )
 
   // Pré-carrega o detalhe da nota no hover da linha (estável pro memo; o
   // staleTime de 30s garante no máx. 1 busca por nota por meio minuto)
@@ -1200,6 +1407,37 @@ export default function ListaNotas() {
                 <Receipt size={16} />
                 Gerar guia de pagamento
               </button>
+              {/* 9.4 — ações em LOTE com plano consumível: trocar o aprovador
+                  de várias de uma vez, e autorizar direto em massa. */}
+              <SelectBonito
+                valor=""
+                aoMudar={(v) => {
+                  if (v) abrirPlano('trocar_aprovador', v)
+                }}
+                rotulo="Trocar o aprovador das selecionadas"
+                opcoes={[
+                  { valor: '', label: 'Trocar aprovador de todas…' },
+                  ...gestores
+                    .filter((g) => g.ativo)
+                    .map((g) => ({ valor: g.id, label: `Passar para: ${g.nome}` })),
+                  { valor: 'estoque', label: 'Passar para: Estoque' },
+                ]}
+              />
+              <button
+                type="button"
+                onClick={() => abrirPlano('autorizar_admin')}
+                disabled={planoMut.isPending}
+                title="Autoriza as selecionadas você mesmo (mostra antes o que está bloqueado e os avisos)"
+                className="inline-flex items-center gap-1.5 rounded-full border border-green-200 bg-[var(--fundo-elevado)] px-5 py-2 text-sm font-semibold text-green-700 transition-colors hover:bg-green-50 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                {planoMut.isPending ? (
+                  'Calculando…'
+                ) : (
+                  <>
+                    <CheckCircle size={15} weight="fill" /> Autorizar direto
+                  </>
+                )}
+              </button>
               {selecaoEnviavel && (
                 <SelectBonito
                   valor={overrideGestor}
@@ -1273,11 +1511,11 @@ export default function ListaNotas() {
             </div>
           )}
           {motivoGuia && (
-            <p className="mt-2 text-xs text-blue-800/80">ℹ️ {motivoGuia}</p>
+            <p className="mt-2 text-xs text-blue-800/80">{motivoGuia}</p>
           )}
           {overrideGestor && selecaoEnviavel && (
             <p className="mt-2 text-xs text-blue-800/80">
-              ↪️ Todas irão para{' '}
+              <ArrowBendUpRight size={13} className="inline align-[-0.15em]" /> Todas irão para{' '}
               <strong>{gestores.find((g) => g.id === overrideGestor)?.nome}</strong> só neste
               envio — o destinatário padrão dos fornecedores não muda.
             </p>
@@ -1312,7 +1550,7 @@ export default function ListaNotas() {
           <table className="w-full min-w-max text-left text-sm">
             <thead>
               <tr className="text-xs font-medium uppercase tracking-wide text-[var(--texto-2)]">
-                <th className="px-4 py-3.5">
+                <th className="px-4 py-2.5">
                   <input
                     type="checkbox"
                     checked={todasSelecionadas}
@@ -1322,18 +1560,18 @@ export default function ListaNotas() {
                     aria-label="Selecionar todas as que podem ser enviadas"
                   />
                 </th>
-                <th className="px-4 py-3.5">Emitente</th>
-                <th className="px-4 py-3.5">Número</th>
-                <th className="px-4 py-3.5">Tipo</th>
-                <th className="px-4 py-3.5">UF</th>
-                <th className="px-4 py-3.5">Filial</th>
-                <th className="px-4 py-3.5">Placa</th>
-                <th className="px-4 py-3.5">Valor</th>
-                <th className="px-4 py-3.5">Aprovador</th>
-                <th className="px-4 py-3.5">Status</th>
-                <th className="px-4 py-3.5">Emitida em</th>
-                <th className="px-4 py-3.5">Venc. boleto</th>
-                <th className="px-4 py-3.5">Criada em</th>
+                <th className="px-4 py-2.5">Emitente</th>
+                <th className="px-4 py-2.5">Número</th>
+                <th className="px-4 py-2.5">Tipo</th>
+                <th className="px-4 py-2.5">UF</th>
+                <th className="px-4 py-2.5">Filial</th>
+                <th className="px-4 py-2.5">Placa</th>
+                <th className="px-4 py-2.5">Valor</th>
+                <th className="px-4 py-2.5">Aprovador</th>
+                <th className="px-4 py-2.5">Status</th>
+                <th className="px-4 py-2.5">Emitida em</th>
+                <th className="px-4 py-2.5">Venc. boleto</th>
+                <th className="px-4 py-2.5">Criada em</th>
               </tr>
             </thead>
             <tbody>
@@ -1367,6 +1605,12 @@ export default function ListaNotas() {
                     onAlternar={alternar}
                     onAbrir={abrir}
                     onPrefetch={prefetchNota}
+                    gestores={gestores}
+                    onTrocarAprovador={trocarAprovador}
+                    onDefinirPadrao={definirPadraoAprovador}
+                    salvandoAprovador={editarNotaMut.isPending || padraoMut.isPending}
+                    onCancelarAgendamento={cancelarAgendamento}
+                    agendamentoOcupado={agendamentoMut.isPending}
                   />
                 ))
               )}
@@ -1401,6 +1645,60 @@ export default function ListaNotas() {
           onConfirmar={confirmarEnvio}
           onFechar={() => setConfirmandoEnvio(false)}
         />
+      )}
+
+      {plano && (
+        <ModalPlanoLote
+          plano={plano}
+          titulo={
+            plano.acao === 'autorizar_admin'
+              ? 'Autorizar direto em lote'
+              : `Trocar o aprovador para ${plano.destino_nome ?? '—'}`
+          }
+          descricao={
+            plano.acao === 'autorizar_admin'
+              ? 'Você assume a decisão destas notas (fica registrado no seu nome). Confira os avisos antes.'
+              : escopoLote === 'padrao'
+                ? 'Muda o aprovador destas notas E grava esse aprovador como PADRÃO dos fornecedores envolvidos.'
+                : 'Muda só estas notas — o padrão dos fornecedores não é alterado.'
+          }
+          aplicando={aplicarMut.isPending}
+          onAplicar={aplicarPlano}
+          onFechar={() => setPlano(null)}
+        >
+          {plano.acao === 'trocar_aprovador' && (
+            <div className="mt-4 rounded-2xl border border-[var(--separador)] p-3">
+              <p className="text-xs font-semibold uppercase tracking-wide text-[var(--texto-2)]">
+                Alcance da troca
+              </p>
+              <label className="mt-2 flex cursor-pointer items-start gap-2 text-sm text-[var(--texto-medio)]">
+                <input
+                  type="radio"
+                  name="escopo-lote"
+                  checked={escopoLote === 'nota'}
+                  onChange={() => setEscopoLote('nota')}
+                  className="mt-1 accent-blue-600"
+                />
+                <span>
+                  <strong>Só estas notas</strong> — desvio pontual, o fornecedor continua como está.
+                </span>
+              </label>
+              <label className="mt-1.5 flex cursor-pointer items-start gap-2 text-sm text-[var(--texto-medio)]">
+                <input
+                  type="radio"
+                  name="escopo-lote"
+                  checked={escopoLote === 'padrao'}
+                  onChange={() => setEscopoLote('padrao')}
+                  className="mt-1 accent-blue-600"
+                />
+                <span>
+                  <strong>Virar o padrão do fornecedor</strong> — as próximas notas destes CNPJs já
+                  vêm com este aprovador.
+                </span>
+              </label>
+            </div>
+          )}
+        </ModalPlanoLote>
       )}
 
       {resultado && (

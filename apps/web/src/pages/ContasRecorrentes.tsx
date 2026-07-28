@@ -50,7 +50,7 @@ function LinhasSkeleton() {
 // Resumo curto do alerta pra célula da tabela
 function resumoAlerta(conta: ContaRecorrente): string {
   if (!conta.alerta) return 'Sem lembrete'
-  if (conta.alerta.programado) return 'Programado ✓'
+  if (conta.alerta.programado) return 'Programado '
   return `${conta.alerta.dias_antes}d antes · ${conta.alerta.repeticoes}×`
 }
 
