@@ -76,6 +76,52 @@ export type ResultadoJanela = {
   porGestor: { gestor_id: string; gestor_nome: string; quantidade: number }[];
 };
 
+/** Teto da varredura de resgate por rodada (o resto sai 10 min depois). */
+const MAX_RESGATE_POR_RODADA = 50;
+
+/**
+ * Agenda as 'recebida' elegíveis que estão SEM agendamento (ver comentário no
+ * enviarAgendados). Nunca lança — falha aqui não pode derrubar a rodada.
+ */
+async function resgatarSemAgendamento(db: D1Database, agoraIso: string): Promise<void> {
+  try {
+    const cfg = await lerConfiguracoes(db);
+    if (!cfg.janela_envio_min || cfg.janela_envio_min <= 0) return;
+
+    const { results } = await db
+      .prepare(
+        `SELECT n.id FROM notas n
+           LEFT JOIN fornecedores f ON f.cnpj = n.emitente_cnpj
+          WHERE n.status = 'recebida' AND n.descartada = 0
+            AND n.enviar_em IS NULL AND COALESCE(n.envio_cancelado, 0) = 0
+            AND n.gestor_id IS NOT NULL AND n.rota_estoque = 0
+            AND (f.estado IS NULL OR f.estado NOT IN ('bloqueado', 'inativo'))
+          ORDER BY n.criada_em ASC
+          LIMIT ?`
+      )
+      .bind(MAX_RESGATE_POR_RODADA)
+      .all<{ id: string }>();
+    if (!results || results.length === 0) return;
+
+    const enviarEm = new Date(Date.parse(agoraIso) + cfg.janela_envio_min * 60 * 1000).toISOString();
+    // Guardado pelo MESMO estado que a leitura viu — nota que mudou no meio
+    // simplesmente não casa (mesma filosofia do resto do sistema).
+    await db.batch(
+      results.map((n) =>
+        db
+          .prepare(
+            `UPDATE notas SET enviar_em = ?
+              WHERE id = ? AND status = 'recebida' AND descartada = 0
+                AND enviar_em IS NULL AND COALESCE(envio_cancelado, 0) = 0`
+          )
+          .bind(enviarEm, n.id)
+      )
+    );
+  } catch (erro) {
+    console.error('Varredura de resgate da janela falhou (segue na próxima rodada):', erro);
+  }
+}
+
 type LinhaAgendada = {
   id: string;
   status: string;
@@ -108,6 +154,17 @@ export async function enviarAgendados(env: {
     `UPDATE notas SET enviar_em = NULL
       WHERE enviar_em IS NOT NULL AND (status != 'recebida' OR descartada = 1)`
   ).run();
+
+  // VARREDURA DE RESGATE (diagnóstico 28/07, item 1): o agendamento só nascia
+  // no cadastro/importação — nota que VOLTAVA pra 'recebida' (devolvida pelo
+  // "não é minha", reaberta, edição trocando aprovador) ou que ganhou
+  // aprovador depois ficava parada PRA SEMPRE (produção tinha 5 notas assim
+  // há 8–15 dias). Em vez de caçar cada ponto de retorno, o cron agenda AQUI
+  // qualquer 'recebida' elegível sem agendamento — mesmas regras do
+  // agendarEnvioSeLigado (gestor definido, fora da rota de estoque,
+  // fornecedor nem bloqueado nem inativo) e mais uma: envio_cancelado = 0
+  // (o "✕" do admin é definitivo até ele reagendar na mão).
+  await resgatarSemAgendamento(env.DB, agora);
 
   const { results } = await env.DB.prepare(
     `SELECT n.id, n.status, n.gestor_id, g.nome AS gestor_nome, n.numero, n.emitente_nome, n.valor

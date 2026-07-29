@@ -135,7 +135,7 @@ function LinhaGrupo({
             >
               <span className="min-w-0 truncate text-[var(--texto-medio)]">
                 {n.emitente_nome ?? '(sem emitente)'}{' '}
-                <span className="text-[var(--texto-3)]">NF {n.numero ?? 's/nº'}</span>
+                <span className="text-[var(--texto-2)]">NF {n.numero ?? 's/nº'}</span>
               </span>
               <span className="flex shrink-0 items-center gap-2">
                 <span className="text-xs text-[var(--texto-2)]">{dinheiro(n.valor)}</span>
@@ -210,7 +210,7 @@ export default function BlocoEsperando({
           }`}
         >
           {dados.pct_em_dia}% respondendo em até 2 dias{' '}
-          <span className="text-[var(--texto-3)]">(a régua do setor é 70–80%)</span> ·{' '}
+          <span className="text-[var(--texto-2)]">(a régua do setor é 70–80%)</span> ·{' '}
           {dados.pct_atrasado}% parado há 8+ dias{' '}
           {dados.bandeira_vermelha ? (
             <>

@@ -489,8 +489,8 @@
   --fundo-sutil-3: #e4e7ec; /* trilho de barra, chip apagado, gray-200 */
   --texto: #16191f; /* principal, gray-900 */
   --texto-medio: #3a414b; /* rotulo forte, gray-700 */
-  --texto-2: #6b7480; /* secundario, gray-500 */
-  --texto-3: #a8b0bd; /* desabilitado, gray-400 */
+  --texto-2: #5d6673; /* secundario — 5.1:1 no fundo, 4.7:1 no chip (WCAG AA; o #6b7480 antigo dava 4.18 no fundo da página) */
+  --texto-3: #a8b0bd; /* SÓ desabilitado/placeholder (2.2:1 — NUNCA usar em dado; dado secundário é --texto-2) */
   --separador: #e4e7ec; /* linha entre itens, gray-200 */
   --separador-forte: #d3d8e0; /* borda de campo, gray-300 */
   --acao-forte: #16191f; /* botao neutro escuro (texto sempre branco) */
@@ -550,7 +550,7 @@
   --texto: #f2f4f7;
   --texto-medio: #cbd3dd;
   --texto-2: #9aa4b2;
-  --texto-3: #6b7480;
+  --texto-3: #7d8694; /* 4.7:1 no card escuro (o #6b7480 antigo dava 3.65) */
   --separador: rgb(255 255 255 / 0.09);
   --separador-forte: rgb(255 255 255 / 0.16);
   /* no escuro o botao preto sumiria no fundo: sobe pra um cinza que se destaca

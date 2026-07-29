@@ -47,6 +47,7 @@ const LINKS: {
   { to: '/', label: 'Mesa', end: true },
   { to: '/notas', label: 'Notas' },
   { to: '/contas', label: 'Contas' },
+  { to: '/boletos', label: 'Boletos' },
   { to: '/lembretes', label: 'Lembretes' },
   { to: '/fornecedores', label: 'Fornecedores' },
   // Veículos e Itens agora vivem DENTRO de Custo (grupos da própria área), pra

@@ -51,6 +51,8 @@ const TIPO_INFO: Record<TipoAviso, { label: string; Icone: typeof FileText }> = 
   aplicacao_divergente: { label: 'Peça fora da aplicação', Icone: Timer },
   nota_devolvida: { label: 'Aprovador devolveu a nota', Icone: Timer },
   envio_agendado: { label: 'Enviadas automaticamente', Icone: Timer },
+  boleto_casado: { label: 'Boleto casado por email', Icone: Timer },
+  boleto_pendente: { label: 'Boleto por email pendente', Icone: Timer },
 }
 
 // Comparação lado a lado, destacando em âmbar as linhas em que A ≠ B

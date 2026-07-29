@@ -265,6 +265,39 @@ guiasRouter.post('/', async (c) => {
         ).bind(guiaId, anterior.id)
       );
     }
+    // Diagnóstico 28/07 (item 6, decisão do Guilherme): o pagamento acontece
+    // FORA do sistema (guia + banco) — gerar a guia É o ato de pagar. As notas
+    // AUTORIZADAS da guia viram 'enviada_financeiro' (rótulo na tela: "Paga")
+    // e saem da fila "pra pagar", que antes nunca esvaziava (400 autorizadas,
+    // 0 enviadas ao financeiro). Guardado por status: nota que entrou na guia
+    // ANTES da aprovação (permitido desde 08/07) continua no fluxo normal —
+    // pagamento nunca pula aprovação. O evento é condicionado ao status (só
+    // registra se a nota está mesmo paga). Desfazer por nota continua existindo.
+    for (const id of ids) {
+      comandos.push(
+        c.env.DB.prepare(
+          `UPDATE notas SET status = 'enviada_financeiro', atualizada_em = ?
+            WHERE id = ? AND status = 'autorizada'`
+        ).bind(agora, id)
+      );
+      comandos.push(
+        c.env.DB.prepare(
+          `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+           SELECT ?, ?, 'enviada_financeiro', ?, ?, ?, ?
+            WHERE EXISTS (SELECT 1 FROM notas
+                           WHERE id = ? AND status = 'enviada_financeiro' AND atualizada_em = ?)`
+        ).bind(
+          crypto.randomUUID(),
+          id,
+          JSON.stringify({ origem: 'guia', guia_id: guiaId, numero_guia: numero }),
+          ip,
+          userAgent,
+          agora,
+          id,
+          agora // só registra se foi ESTA guia que pagou (não re-registra em regeração)
+        )
+      );
+    }
     for (const id of ids) {
       comandos.push(
         c.env.DB.prepare(

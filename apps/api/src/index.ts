@@ -19,10 +19,12 @@ import lembretesRouter from './routes/lembretes';
 import postitsRouter from './routes/postits';
 import publicoRouter from './routes/publico';
 import aprovadorRouter from './routes/aprovador';
-import importarRouter, { ingestorDfe } from './routes/importar';
+import importarRouter, { ingestorDfe, processarXmlImportado } from './routes/importar';
 import { executarRodadaDfe } from './lib/dfe-robo';
 import { enviarAgendados } from './lib/janela-envio';
+import { processarEmailBoletos } from './lib/email-boletos';
 import descartesRouter from './routes/descartes';
+import emailsRouter from './routes/emails';
 import mesaRouter from './routes/mesa';
 import adminRouter from './routes/admin';
 import usuariosRouter from './routes/usuarios';
@@ -135,6 +137,7 @@ const GRUPOS_OPERACIONAIS = [
   '/api/lotes',
   '/api/descartes',
   '/api/mesa',
+  '/api/emails',
 ];
 for (const base of GRUPOS_OPERACIONAIS) {
   app.use(base, exigirAutenticacao, bloquearEstoque, bloquearLeituraSomente);
@@ -191,6 +194,7 @@ app.route('/api/postits', postitsRouter);
 app.route('/api/lotes', lotesRouter);
 app.route('/api/descartes', descartesRouter);
 app.route('/api/mesa', mesaRouter);
+app.route('/api/emails', emailsRouter);
 app.route('/api/usuarios', usuariosRouter);
 
 // Importação automática de XML (baixador de NFS-e) — autenticada por chave
@@ -212,6 +216,36 @@ app.onError((erro, c) => {
 // ([triggers]) — limpeza de sessões/tokens/contadores antigos (lib/limpeza.ts).
 export default {
   fetch: app.fetch,
+  // BOLETO POR EMAIL (29/07/2026): boletos@boletosbluetransportes.com entrega
+  // aqui via Email Routing. O processamento inteiro mora em
+  // lib/email-boletos.ts (allowlist, dedupe, linha digitável, casamento com a
+  // nota, avisos) — e NUNCA decide nada, só preenche vencimento/anexa/avisa.
+  // O XML de anexo entra pelo MESMO funil do robô da SEFAZ.
+  async email(
+    message: { from: string; to: string; raw: ReadableStream<Uint8Array>; rawSize: number },
+    env: Bindings,
+    ctx: { waitUntil(promessa: Promise<unknown>): void }
+  ) {
+    // O stream é de uso ÚNICO — buffra antes de qualquer coisa.
+    const raw = await new Response(message.raw).arrayBuffer();
+    await processarEmailBoletos(
+      env,
+      raw,
+      { from: message.from, to: message.to },
+      (bytes, nomeArquivo) =>
+        processarXmlImportado(env, bytes, {
+          nomeArquivo,
+          empresaCnpjHeader: null,
+          ip: null,
+          userAgent: 'boleto-email',
+          exigirDestinatarioGrupo: true,
+          waitUntil: (p) => ctx.waitUntil(p),
+        }).then((r) => ({
+          resultado: r.resultado,
+          nota_id: 'nota_id' in r ? r.nota_id : null,
+        }))
+    );
+  },
   scheduled(
     evento: unknown,
     env: Bindings,

@@ -89,8 +89,8 @@ const EVENTO_LABEL: Record<string, string> = {
   reenvio: 'Link reenviado',
   autorizada: 'Nota autorizada pelo gestor',
   recusada: 'Nota recusada pelo gestor',
-  enviada_financeiro: 'Enviada ao financeiro',
-  desfazer_financeiro: 'Envio ao financeiro desfeito',
+  enviada_financeiro: 'Marcada como paga',
+  desfazer_financeiro: 'Pagamento desfeito (voltou pra a pagar)',
   placa_editada: 'Placa editada',
   nota_editada: 'Dados da nota editados',
   nota_excluida: 'Nota excluída',
@@ -1010,12 +1010,18 @@ export default function DetalheNota() {
     )
   }
 
-  // D-2 do plano Mesa: só o DESFAZER continua (pra notas antigas já no status);
-  // marcar como enviada ao financeiro saiu da tela (0 usos, sem consumidor).
+  // Item 6 (28/07): o status virou "PAGA" — marcar cobre o pagamento avulso
+  // (sem guia); a guia de pagamento marca sozinha. Desfazer volta pra a pagar.
   function acaoFinanceiro(acao: 'enviar' | 'desfazer') {
-    if (!nota || acao !== 'desfazer') return
+    if (!nota) return
+    if (acao === 'enviar') {
+      marcar.mutate(nota.id, {
+        onSuccess: () => toast.success('Nota marcada como paga.'),
+      })
+      return
+    }
     desfazer.mutate(nota.id, {
-      onSuccess: () => toast.success('Envio ao financeiro desfeito.'),
+      onSuccess: () => toast.success('Pagamento desfeito — a nota voltou pra fila a pagar.'),
     })
   }
 
@@ -1453,41 +1459,50 @@ export default function DetalheNota() {
         </div>
       )}
 
-      {/* Financeiro (Etapa 3): repasse e desfazer */}
+      {/* Pagamento (diagnóstico 28/07, item 6): o pagamento acontece FORA do
+          sistema (guia + banco) — gerar a guia marca as notas como PAGAS.
+          Este card cobre o avulso: marcar paga na mão e desfazer engano. */}
       {(nota.status === 'autorizada' || nota.status === 'enviada_financeiro') && (
         <div className="card p-6">
-          <h2 className="text-sm font-semibold text-[var(--texto)]">Financeiro</h2>
+          <h2 className="text-sm font-semibold text-[var(--texto)]">Pagamento</h2>
 
           {nota.status === 'autorizada' ? (
             <p className="mt-2 text-sm text-[var(--texto-2)]">
-              Nota autorizada — aparece em{' '}
+              Nota autorizada — está na fila{' '}
               <Link to="/autorizados" className="font-medium text-blue-600 hover:underline">
-                Autorizados
+                pra pagar
               </Link>
               {nota.boleto_vencimento
                 ? ` com boleto vencendo em ${dataBr(nota.boleto_vencimento)}.`
-                : ' (sem vencimento de boleto informado).'}
+                : ' (sem vencimento de boleto informado).'}{' '}
+              Gerar a guia de pagamento já marca como paga; se pagar sem guia,
+              marque aqui.
             </p>
           ) : (
             <p className="mt-2 text-sm text-[var(--texto-2)]">
-              Já repassada ao financeiro. Se foi engano, dá pra desfazer — a
-              nota volta pra fila a pagar.
+              Paga (pela guia ou marcada na mão). Se foi engano, dá pra
+              desfazer — a nota volta pra fila a pagar.
             </p>
           )}
 
-          {/* D-2 do plano Mesa (25/07/2026): o botão "Marcar como enviada ao
-              financeiro" foi ESCONDIDO — 0 usos em 15 dias de produção e nenhum
-              sistema consome o status (achado B8). O "pra pagar" agora vive na
-              Mesa. O desfazer continua pra notas antigas que estejam no status. */}
           <div className="mt-4 flex flex-wrap items-center gap-3">
-            {nota.status === 'autorizada' ? null : (
+            {nota.status === 'autorizada' ? (
+              <button
+                type="button"
+                onClick={() => acaoFinanceiro('enviar')}
+                disabled={processandoFinanceiro}
+                className="rounded-full bg-green-600 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-green-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {processandoFinanceiro ? 'Marcando…' : 'Marcar como paga'}
+              </button>
+            ) : (
               <button
                 type="button"
                 onClick={() => acaoFinanceiro('desfazer')}
                 disabled={processandoFinanceiro}
                 className="rounded-full border border-[var(--separador)] bg-[var(--fundo-elevado)] px-5 py-2.5 text-sm font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil-2)] disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {processandoFinanceiro ? 'Desfazendo…' : 'Desfazer envio ao financeiro'}
+                {processandoFinanceiro ? 'Desfazendo…' : 'Desfazer (voltar pra a pagar)'}
               </button>
             )}
           </div>
@@ -2061,7 +2076,10 @@ export default function DetalheNota() {
         )}
       </Colapsavel>
 
-      {/* Rateio por veículo/centro de custo (Fase 3D) */}
+      {/* Rateio por veículo/centro de custo (Fase 3D) — ESCONDIDO quando vazio
+          (29/07/2026, decisão do Guilherme: 0 usos em produção; o card só volta
+          se a nota TIVER rateio gravado — nota antiga com dado continua visível). */}
+      {nota.rateio.length > 0 && (
       <Colapsavel titulo="Rateio por veículo / centro de custo" id="nota-rateio">
         <p className="text-xs text-[var(--texto-2)]">
           Divide o custo desta nota entre caminhões ou setores. É informativo — não
@@ -2211,8 +2229,11 @@ export default function DetalheNota() {
           </div>
         )}
       </Colapsavel>
+      )}
 
-      {/* Anotações internas (Fase 3B): etiquetas + observações do time fiscal */}
+      {/* Anotações internas (Fase 3B) — mesma regra do rateio (0 usos): só
+          aparece se a nota tiver tag ou comentário gravado. */}
+      {(nota.tags.length > 0 || nota.comentarios.length > 0) && (
       <Colapsavel titulo="Anotações internas" id="nota-anotacoes">
         <p className="text-xs text-[var(--texto-2)]">
           Só o time fiscal vê — o gestor não recebe isto.
@@ -2323,6 +2344,7 @@ export default function DetalheNota() {
           </div>
         </div>
       </Colapsavel>
+      )}
 
       {/* Histórico */}
       <Colapsavel titulo="Histórico" id="nota-historico">

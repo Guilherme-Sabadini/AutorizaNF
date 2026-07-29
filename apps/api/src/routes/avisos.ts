@@ -42,7 +42,10 @@ function paraContrato(a: LinhaAviso) {
   }
   // Item 6: o NÍVEL (critico/atencao/log) vem do servidor pro front não
   // reimplementar a tabela — e pra mudar de nível em um lugar só.
-  return { ...a, payload, lido: a.lido === 1, nivel: nivelDoAviso(a.tipo) };
+  // 0068: severidade 'critico' do CASO (ex.: sla_parada aos 7 dias) promove o
+  // nível na tela — borda vermelha e topo, sem o front saber da regra.
+  const nivel = a.severidade === 'critico' ? 'critico' : nivelDoAviso(a.tipo);
+  return { ...a, payload, lido: a.lido === 1, nivel };
 }
 
 /** Filtro SQL por nível pedido (?nivel=caixa|log|todos). "caixa" = o que pede
@@ -74,7 +77,7 @@ avisosRouter.get('/', async (c) => {
 
   // Crítico SEMPRE no topo (é a regra do "nunca some, sempre visível"), depois
   // aberto antes de arquivado, depois o mais novo primeiro.
-  const ordemCritico = `CASE WHEN tipo IN (${TIPOS_CRITICOS.map((t) => `'${t}'`).join(',')}) THEN 0 ELSE 1 END`;
+  const ordemCritico = `CASE WHEN severidade = 'critico' OR tipo IN (${TIPOS_CRITICOS.map((t) => `'${t}'`).join(',')}) THEN 0 ELSE 1 END`;
   const sqlLista = `SELECT id, tipo, severidade, titulo, descricao, payload, lido, status, criado_em, atualizado_em
      FROM avisos ${filtro}
      ORDER BY ${ordemCritico}, (status = 'aberto') DESC, criado_em DESC`;
@@ -109,10 +112,14 @@ avisosRouter.get('/', async (c) => {
 // GET /api/avisos/contador — o número do sininho (barato pro polling).
 // Item 6: conta SÓ o que pede ação. O sino parou de gritar por log —
 // era 71% do volume ("o estoque autorizou", "lote conferido").
+// Item 9 (28/07, decisão do Guilherme): o badge conta o que está ABERTO, não
+// o que "não foi lido" — em produção 100% dos avisos estavam lidos e 0
+// resolvidos, ou seja, "marcar lido" tinha virado a saída fácil e o sino
+// mentia "tudo em dia". Pendência agora só sai RESOLVENDO (ou ignorando).
 avisosRouter.get('/contador', async (c) => {
   const linha = await c.env.DB.prepare(
     `SELECT COUNT(*) AS total FROM avisos
-      WHERE status = 'aberto' AND lido = 0 AND ${filtroNivel('caixa')}`
+      WHERE status = 'aberto' AND ${filtroNivel('caixa')}`
   ).first<{ total: number }>();
   return c.json({ ok: true, nao_lidos: linha?.total ?? 0 });
 });

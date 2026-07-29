@@ -146,10 +146,26 @@ estoqueRouter.get('/fila', async (c) => {
        -- Nota DESCARTADA (lixeira) não entra na fila do estoque (26/07/2026 —
        -- mesmo conserto da página do aprovador).
        AND n.descartada = 0
+       -- "Não é minha" do estoque (28/07): nota DEVOLVIDA sai desta fila mesmo
+       -- que o FORNECEDOR continue com rota de estoque (o OR acima a puxaria de
+       -- volta e a devolução viraria briga infinita). Com destino, ela ganha
+       -- gestor_id (o guard de baixo); sem destino, fica o motivo DEVOLVIDA.
+       AND n.gestor_id IS NULL
+       AND COALESCE(n.motivo_roteamento, '') != 'DEVOLVIDA'
      ORDER BY n.criada_em ASC`
   ).all<LinhaFila>();
 
-  return c.json({ ok: true, fila: results.map(itemFila), total: results.length });
+  // Item 7 (28/07): a lista de aprovadores pro "não é minha" — só id+nome.
+  const { results: aprovadores } = await c.env.DB.prepare(
+    'SELECT id, nome FROM gestores WHERE ativo = 1 ORDER BY nome'
+  ).all<{ id: string; nome: string }>();
+
+  return c.json({
+    ok: true,
+    fila: results.map(itemFila),
+    total: results.length,
+    aprovadores: aprovadores ?? [],
+  });
 });
 
 // --- Ações da fila (autorizar / recusar / código) ------------------------
@@ -173,16 +189,18 @@ async function carregarNotaEstoque(db: D1Database, id: string): Promise<NotaEsto
   const nota = await db
     .prepare(
       `SELECT n.id, n.status, n.numero, n.emitente_nome, n.arquivo_r2_key, n.danfe_r2_key,
-              n.itens_json, n.descartada,
+              n.itens_json, n.descartada, n.gestor_id, n.motivo_roteamento,
               (n.rota_estoque = 1 OR COALESCE(f.rota_estoque, 0) = 1) AS eh_estoque
        FROM notas n
        LEFT JOIN fornecedores f ON f.cnpj = n.emitente_cnpj
        WHERE n.id = ?`
     )
     .bind(id)
-    .first<NotaEstoque>();
+    .first<NotaEstoque & { gestor_id: string | null; motivo_roteamento: string | null }>();
   // Descartada não pertence a NENHUMA fila de decisão (26/07/2026).
   if (!nota || nota.eh_estoque !== 1 || nota.descartada === 1) return null;
+  // Devolvida ("não é minha", 28/07) saiu desta área — mesmo critério da fila.
+  if (nota.gestor_id !== null || nota.motivo_roteamento === 'DEVOLVIDA') return null;
   return nota;
 }
 
@@ -330,6 +348,114 @@ estoqueRouter.post('/:notaId/recusar', async (c) => {
   });
 
   return c.json({ ok: true, resultado: 'recusada', nota_id: id });
+});
+
+// POST /api/estoque/:notaId/nao-e-minha — { destino?, observacao? } — a MESMA
+// saída que os aprovadores têm desde 27/07 (diagnóstico 28/07, item 7,
+// aprovado pelo Guilherme): o Estoque é o MAIOR decisor do sistema (109
+// autorizações) e não tinha o que fazer com nota que caiu errada na fila.
+//   - destino = id de gestor ativo → a nota vai pra fila dele (rota_estoque=0,
+//     gestor definido; a janela de arrependimento manda o link sozinha);
+//   - destino ausente/null → volta pra triagem do escritório (sem aprovador).
+// Nos dois casos a nota SAI da fila do estoque mesmo que o FORNECEDOR continue
+// com rota de estoque (guards da fila/carregarNotaEstoque cuidam disso).
+estoqueRouter.post('/:notaId/nao-e-minha', async (c) => {
+  const id = c.req.param('notaId');
+  const usuario = c.get('usuario');
+  let corpo: { destino?: unknown; observacao?: unknown } = {};
+  try {
+    corpo = await c.req.json();
+  } catch {
+    return c.json({ ok: false, erro: 'Envie os dados em JSON.' }, 400);
+  }
+  const destinoId =
+    typeof corpo.destino === 'string' && corpo.destino !== '' ? corpo.destino : null;
+  const observacao =
+    typeof corpo.observacao === 'string' && corpo.observacao.trim() !== ''
+      ? corpo.observacao.trim().slice(0, 300)
+      : null;
+
+  const nota = await carregarNotaEstoque(c.env.DB, id);
+  if (!nota) return c.json({ ok: false, erro: 'Nota não encontrada na fila de estoque.' }, 404);
+  if (nota.status !== 'recebida') {
+    return c.json({ ok: false, erro: 'Esta nota já foi respondida.', situacao: 'respondida' }, 409);
+  }
+
+  let destinoNome: string | null = null;
+  if (destinoId) {
+    const g = await c.env.DB.prepare('SELECT nome FROM gestores WHERE id = ? AND ativo = 1')
+      .bind(destinoId)
+      .first<{ nome: string }>();
+    if (!g) return c.json({ ok: false, erro: 'Aprovador indicado não encontrado.' }, 400);
+    destinoNome = g.nome;
+  }
+
+  const quemDevolveu = `Estoque — ${usuario.nome}`;
+  const agora = new Date().toISOString();
+  // Transição atômica. envio_cancelado zera de propósito: destino novo é
+  // contexto novo — a varredura da janela pode agendar o envio pro gestor.
+  const r = await c.env.DB.prepare(
+    `UPDATE notas SET rota_estoque = 0, gestor_id = ?, status = 'recebida',
+            motivo_roteamento = 'DEVOLVIDA', motivo_roteamento_ref = ?,
+            envio_cancelado = 0, atualizada_em = ?
+      WHERE id = ? AND status = 'recebida' AND descartada = 0`
+  )
+    .bind(destinoId, quemDevolveu, agora, id)
+    .run();
+  if (r.meta.changes !== 1) {
+    return c.json({ ok: false, erro: 'Esta nota mudou de situação — atualize a página.', situacao: 'respondida' }, 409);
+  }
+
+  await c.env.DB.batch([
+    registrarEvento(
+      c,
+      id,
+      'nota_devolvida',
+      {
+        origem: 'estoque',
+        por: quemDevolveu,
+        destino: destinoId,
+        destino_nome: destinoNome,
+        sem_conhecimento: destinoId === null,
+        observacao,
+      },
+      agora
+    ),
+  ]);
+
+  // Aviso tipo 'nota_devolvida' (nível ATENÇÃO — pede decisão), não
+  // 'estoque_acao' (nível log): devolução sem destino deixa a nota parada na
+  // triagem, e isso o admin PRECISA ver como pendência.
+  try {
+    await criarAviso(c.env.DB, {
+      tipo: 'nota_devolvida',
+      severidade: destinoId ? 'info' : 'atencao',
+      titulo: destinoId
+        ? `Estoque devolveu ${rotuloNota(nota)} para ${destinoNome}`
+        : `Estoque devolveu ${rotuloNota(nota)} — sem saber de quem é`,
+      descricao: destinoId
+        ? `${usuario.nome} disse que esta nota não é do estoque e indicou ${destinoNome}. Ela já está na fila dele (página fixa); mande o link se quiser avisar por WhatsApp.${observacao ? ` Observação: “${observacao}”.` : ''}`
+        : `${usuario.nome} disse que esta nota não é do estoque e não soube indicar o responsável. Ela voltou pra sua triagem, sem aprovador.${observacao ? ` Observação: “${observacao}”.` : ''}`,
+      payload: {
+        nota_id: id,
+        devolvida_por: quemDevolveu,
+        destino_id: destinoId,
+        destino_nome: destinoNome,
+        observacao,
+      },
+      chave: `nota_devolvida:${id}:${destinoId ?? 'triagem'}`,
+    });
+  } catch (erro) {
+    console.error('Aviso de devolução do estoque falhou (devolução já valeu):', erro);
+  }
+
+  return c.json({
+    ok: true,
+    resultado: 'devolvida',
+    nota_id: id,
+    destino_nome: destinoNome,
+    sem_conhecimento: destinoId === null,
+  });
 });
 
 // POST /api/estoque/:notaId/codigo — { codigos?, codigo_geral? } — conferir o

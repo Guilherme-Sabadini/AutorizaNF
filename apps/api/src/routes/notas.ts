@@ -80,6 +80,11 @@ const notasRouter = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
 const TAMANHO_MAXIMO = 10 * 1024 * 1024; // 10 MB
 
+// Raízes de CNPJ do grupo (tomadoras legítimas). NF-e com destinatário fora
+// daqui = carga que só TRANSPORTAMOS, não conta a pagar (mesma lista do
+// RAIZES_PROPRIAS de importar.ts — mantidas em sincronia).
+const RAIZES_GRUPO = ['07063949'];
+
 // ---- Helpers de arquivo ----
 
 function temExtensao(nome: string, extensao: string): boolean {
@@ -1227,6 +1232,19 @@ notasRouter.post('/analisar', async (c) => {
     const textoXml = await arquivo.text();
     const resultado = parseDocumentoFiscal(textoXml);
     if (resultado.ok) {
+      // Nota de CARGA no preview: o cadastro vai RECUSAR (ver POST /notas) —
+      // aqui o aviso aparece antes, pra pessoa entender o porquê.
+      const destPreview =
+        'destinatario_cnpj' in resultado.dados ? resultado.dados.destinatario_cnpj : null;
+      if (destPreview && !RAIZES_GRUPO.some((raiz) => destPreview.startsWith(raiz))) {
+        return c.json(
+          {
+            ok: false,
+            erro: `Esta nota é de CARGA TRANSPORTADA (destinatário ${destPreview}, não a Barbieri) — não é conta a pagar e não entra no sistema.`,
+          },
+          400
+        );
+      }
       dados = resultado.dados;
       avisos = [...resultado.avisos];
       placa = escolherPlacaComFrota(
@@ -1674,6 +1692,22 @@ notasRouter.post('/', async (c) => {
       if (!resultado.ok) {
         return c.json({ ok: false, erro: resultado.erro }, 400);
       }
+      // NOTA DE CARGA (29/07, relato do Guilherme: "notas em que a Barbieri é
+      // transportadora entrando e indo pros gestores"): o robô e o email já
+      // barravam destinatário de fora do grupo — o upload MANUAL/lote era o
+      // único caminho sem a trava. NF-e cujo dest não é da raiz 07063949 =
+      // só transportamos a carga; não é conta a pagar. Erro claro, sem gravar.
+      const destCnpj =
+        'destinatario_cnpj' in resultado.dados ? resultado.dados.destinatario_cnpj : null;
+      if (destCnpj && !RAIZES_GRUPO.some((raiz) => destCnpj.startsWith(raiz))) {
+        return c.json(
+          {
+            ok: false,
+            erro: `Esta nota é de CARGA TRANSPORTADA — o destinatário é ${destCnpj}, não a Barbieri. Não é conta a pagar, então não entra no sistema.`,
+          },
+          400
+        );
+      }
       dados = resultado.dados;
       itensDescricoes = resultado.dados.itens_descricoes;
       itens = resultado.dados.itens;
@@ -1825,7 +1859,15 @@ notasRouter.post('/', async (c) => {
   // entra na regra do placa_ausente e estado bloqueado vira aviso na Central ---
   // Categoria explícita = o admin escolheu no formulário (a regra não sobrepõe)
   const categoriaExplicita = categoria !== null;
-  const politica = await politicaDoFornecedor(c.env.DB, emitenteCnpj);
+  // F3-12 (29/07): política, regras e frota são leituras INDEPENDENTES que
+  // rodavam em série (3 idas ao banco viram 1 tempo de ida, em paralelo).
+  // As regras ainda são reusadas mais abaixo no duplo-check anti-cascata —
+  // antes eram CARREGADAS DUAS VEZES do banco.
+  const [politica, regrasAtivas, frotaCadastrada] = await Promise.all([
+    politicaDoFornecedor(c.env.DB, emitenteCnpj),
+    carregarRegrasAtivas(c.env.DB),
+    carregarFrota(c.env.DB),
+  ]);
   if (!categoria && politica?.categoria_padrao) {
     categoria = politica.categoria_padrao;
   }
@@ -1855,7 +1897,7 @@ notasRouter.post('/', async (c) => {
   // estoque (só LIGA) e, mais adiante, a AUTO-aprovação com os freios. O
   // aprovador da regra NÃO sobrepõe aqui: o gestor_id do corpo já veio do
   // preview (que reflete a regra) ou de escolha explícita do admin. ---
-  const regraNota = escolherRegra(await carregarRegrasAtivas(c.env.DB), {
+  const regraNota = escolherRegra(regrasAtivas, {
     cnpj14: normalizarCnpj(emitenteCnpj),
     categoria,
     valor,
@@ -1886,7 +1928,6 @@ notasRouter.post('/', async (c) => {
   // PREFERINDO a que está na frota cadastrada (fonte da verdade); pra NFS-e, a
   // sugestão da IA (vinda da análise, validada de novo aqui) cobre grafias que a
   // regex não pega ---
-  const frotaCadastrada = await carregarFrota(c.env.DB);
   let placa = escolherPlacaComFrota([...itensDescricoes, infoComplementar, textoDocumento], frotaCadastrada);
   let placaOrigem: 'regex' | 'ia' | null = placa ? 'regex' : null;
   if (!placa && placaCacheada) {
@@ -2147,7 +2188,8 @@ notasRouter.post('/', async (c) => {
     //     form, e no cadastro a regra B (auto) casava com a categoria nova —
     //     auto-aprovação que o preview nunca mostrou. Conservador: se as duas
     //     avaliações divergem, NÃO auto-aprova (a nota fica pro humano).
-    const regraCheck = escolherRegra(await carregarRegrasAtivas(c.env.DB), {
+    // F3-12: reusa as regras já carregadas (era uma 2ª ida idêntica ao banco)
+    const regraCheck = escolherRegra(regrasAtivas, {
       cnpj14: normalizarCnpj(emitenteCnpj),
       categoria: politica?.categoria_padrao ?? null,
       valor,
@@ -2189,11 +2231,13 @@ notasRouter.post('/', async (c) => {
   let possivelFilialCadastro: PossivelFilial | null = null;
   if (emitenteCnpj) {
     try {
-      const jaTem = await c.env.DB.prepare('SELECT id FROM fornecedores WHERE cnpj = ?')
-        .bind(emitenteCnpj)
-        .first();
+      // F3-12: duas leituras independentes em paralelo (era em série)
+      const [jaTem, filialCad] = await Promise.all([
+        c.env.DB.prepare('SELECT id FROM fornecedores WHERE cnpj = ?').bind(emitenteCnpj).first(),
+        buscarPossivelFilial(c.env.DB, emitenteCnpj),
+      ]);
       cnpjJaExistia = jaTem !== null;
-      possivelFilialCadastro = await buscarPossivelFilial(c.env.DB, emitenteCnpj);
+      possivelFilialCadastro = filialCad;
     } catch (erro) {
       console.error('Falha ao checar fornecedor pros avisos (ignorada):', erro);
     }
@@ -3030,7 +3074,7 @@ notasRouter.post('/:id/enviar-financeiro', async (c) => {
       .first<{ status: string }>();
     if (!existe) return c.json({ ok: false, erro: 'Nota não encontrada' }, 404);
     return c.json(
-      { ok: false, erro: 'Só notas autorizadas podem ser enviadas ao financeiro.' },
+      { ok: false, erro: 'Só notas autorizadas podem ser marcadas como pagas.' },
       400
     );
   }
@@ -3068,7 +3112,7 @@ notasRouter.post('/:id/desfazer-financeiro', async (c) => {
       .first<{ status: string }>();
     if (!existe) return c.json({ ok: false, erro: 'Nota não encontrada' }, 404);
     return c.json(
-      { ok: false, erro: 'Esta nota não está marcada como enviada ao financeiro.' },
+      { ok: false, erro: 'Esta nota não está marcada como paga.' },
       400
     );
   }
@@ -3131,7 +3175,7 @@ notasRouter.post('/:id/autorizar-admin', async (c) => {
       .first<{ status: string }>();
     if (!existe) return c.json({ ok: false, erro: 'Nota não encontrada' }, 404);
     return c.json(
-      { ok: false, erro: 'Esta nota já foi autorizada ou enviada ao financeiro.' },
+      { ok: false, erro: 'Esta nota já foi autorizada ou paga.' },
       409
     );
   }
@@ -3170,7 +3214,7 @@ notasRouter.post('/:id/reabrir', async (c) => {
   if (!nota) return c.json({ ok: false, erro: 'Nota não encontrada' }, 404);
   if (nota.status === 'enviada_financeiro') {
     return c.json(
-      { ok: false, erro: 'Esta nota já foi enviada ao financeiro — desfaça esse envio antes de reabrir.' },
+      { ok: false, erro: 'Esta nota já está marcada como paga — desfaça o pagamento antes de reabrir.' },
       400
     );
   }
@@ -3959,6 +4003,68 @@ notasRouter.get('/:id', async (c) => {
     return c.json({ ok: false, erro: 'Nota não encontrada' }, 404);
   }
   return c.json({ ok: true, nota });
+});
+
+// PUT /api/notas/:id/vencimento — SÓ o vencimento do boleto, aceito também em
+// nota já AUTORIZADA (o PUT geral bloqueia autorizada de propósito). Motivo
+// (diagnóstico 28/07, item 6 + decisão do Guilherme): o boleto chega DEPOIS,
+// por email/WhatsApp — 61% das autorizadas estavam sem vencimento e a fila de
+// pagamento ficava cega. O campo aparece na própria fila (Mesa), na hora em
+// que o boleto chega. null/vazio limpa. Auditado (antes/depois).
+notasRouter.put('/:id/vencimento', async (c) => {
+  const id = c.req.param('id');
+  const usuario = c.get('usuario');
+  let corpo: { vencimento?: unknown } = {};
+  try {
+    corpo = await c.req.json();
+  } catch {
+    return c.json({ ok: false, erro: 'Envie os dados em JSON.' }, 400);
+  }
+
+  let novo: string | null = null;
+  const v = corpo.vencimento;
+  if (v !== null && v !== undefined && v !== '') {
+    if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) {
+      return c.json({ ok: false, erro: 'Vencimento inválido — use AAAA-MM-DD.' }, 400);
+    }
+    novo = v;
+  }
+
+  const nota = await c.env.DB.prepare(
+    'SELECT boleto_vencimento FROM notas WHERE id = ? AND descartada = 0'
+  )
+    .bind(id)
+    .first<{ boleto_vencimento: string | null }>();
+  if (!nota) return c.json({ ok: false, erro: 'Nota não encontrada' }, 404);
+
+  const agora = new Date().toISOString();
+  if (novo !== nota.boleto_vencimento) {
+    await c.env.DB.batch([
+      c.env.DB.prepare('UPDATE notas SET boleto_vencimento = ?, atualizada_em = ? WHERE id = ?').bind(
+        novo,
+        agora,
+        id
+      ),
+      c.env.DB.prepare(
+        `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+         VALUES (?, ?, 'nota_editada', ?, ?, ?, ?)`
+      ).bind(
+        crypto.randomUUID(),
+        id,
+        JSON.stringify({
+          por: usuario.nome,
+          antes: { boleto_vencimento: nota.boleto_vencimento },
+          depois: { boleto_vencimento: novo },
+          origem: 'fila_pagamento',
+        }),
+        c.req.header('cf-connecting-ip') ?? null,
+        c.req.header('user-agent') ?? null,
+        agora
+      ),
+    ]);
+  }
+
+  return c.json({ ok: true, boleto_vencimento: novo });
 });
 
 // PUT /api/notas/:id/placa — o admin corrige/preenche/remove a(s) placa(s).
@@ -5117,11 +5223,13 @@ notasRouter.post('/:id/agendamento', async (c) => {
   }
 
   // Só mexe em nota que ainda está esperando (o cron só olha 'recebida').
+  // envio_cancelado (0067): o "✕" fica registrado pra varredura de resgate do
+  // cron NÃO reagendar por cima do cancelamento; reagendar na mão limpa a flag.
   const r = await c.env.DB.prepare(
-    `UPDATE notas SET enviar_em = ?, atualizada_em = ?
+    `UPDATE notas SET enviar_em = ?, envio_cancelado = ?, atualizada_em = ?
       WHERE id = ? AND status = 'recebida' AND descartada = 0`
   )
-    .bind(enviarEm, new Date().toISOString(), id)
+    .bind(enviarEm, cancelar ? 1 : 0, new Date().toISOString(), id)
     .run();
   if (r.meta.changes !== 1) {
     return c.json(
@@ -5189,7 +5297,7 @@ notasRouter.post('/plano-lote', async (c) => {
     else if (!STATUS_PERMITIDOS[acao].includes(n.status)) {
       bloqueio =
         n.status === 'enviada_financeiro'
-          ? 'Já foi ao financeiro.'
+          ? 'Já está paga.'
           : n.status === 'autorizada'
             ? 'Já está autorizada.'
             : `Situação "${n.status}" não permite esta ação.`;

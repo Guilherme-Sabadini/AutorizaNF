@@ -11,21 +11,25 @@ import {
   Paperclip,
   Truck,
 } from '@phosphor-icons/react'
-import { useCallback, useEffect, useMemo, useState, type ChangeEvent } from 'react'
+import { useCallback, useMemo, useState, type ChangeEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
+import { useQueryClient } from '@tanstack/react-query'
 import {
   abrirArquivoProtegido,
   anexarEstoque,
   autorizarEstoque,
-  buscarFilaEstoque,
   caminhoArquivoEstoque,
   codigoEstoque,
   logout,
+  naoEMinhaEstoque,
   placaEstoque,
   recusarEstoque,
+  type FilaEstoque,
   type ItemEstoque,
 } from '../lib/api'
+import { useFilaEstoque } from '../hooks/queries'
+import NaoEMinha from '../components/NaoEMinha'
 import { cnpj as fmtCnpj, dataBr, dinheiro, TIPO_LABEL } from '../lib/formato'
 import { useSessao } from '../stores/sessao'
 
@@ -34,22 +38,18 @@ export default function AreaEstoque() {
   const usuario = useSessao((s) => s.usuario)
   const setUsuario = useSessao((s) => s.setUsuario)
 
-  const [fila, setFila] = useState<ItemEstoque[]>([])
-  const [estado, setEstado] = useState<'carregando' | 'ok' | 'erro'>('carregando')
-
-  const carregar = useCallback(async () => {
-    try {
-      const f = await buscarFilaEstoque()
-      setFila(f)
-      setEstado('ok')
-    } catch {
-      setEstado('erro')
-    }
-  }, [])
-
-  useEffect(() => {
-    void carregar()
-  }, [carregar])
+  // Item 8 (28/07): a fila mora no React Query — revisita instantânea (cache)
+  // em vez do refetch frio de sempre; as mutações editam o cache in-place.
+  const qc = useQueryClient()
+  const filaQuery = useFilaEstoque()
+  const fila = filaQuery.data?.fila ?? []
+  const aprovadores = filaQuery.data?.aprovadores ?? []
+  const estado: 'carregando' | 'ok' | 'erro' = filaQuery.isPending
+    ? 'carregando'
+    : filaQuery.isError && !filaQuery.data
+      ? 'erro'
+      : 'ok'
+  const carregar = useCallback(() => filaQuery.refetch(), [filaQuery])
 
   async function sair() {
     await logout()
@@ -57,15 +57,27 @@ export default function AreaEstoque() {
     navigate('/login', { replace: true })
   }
 
-  // Remove a nota da fila localmente (após autorizar/recusar) sem re-fetch.
-  const removerDaFila = useCallback((notaId: string) => {
-    setFila((atual) => atual.filter((n) => n.nota_id !== notaId))
-  }, [])
+  // Remove a nota da fila (após autorizar/recusar/devolver) direto no cache.
+  const removerDaFila = useCallback(
+    (notaId: string) => {
+      qc.setQueryData(['estoque', 'fila'], (dados: FilaEstoque | undefined) =>
+        dados ? { ...dados, fila: dados.fila.filter((n) => n.nota_id !== notaId) } : dados,
+      )
+    },
+    [qc],
+  )
 
   // Atualiza os códigos de uma nota na fila (após conferir código).
-  const atualizarCodigos = useCallback((notaId: string, codigos: ItemEstoque['codigos']) => {
-    setFila((atual) => atual.map((n) => (n.nota_id === notaId ? { ...n, codigos } : n)))
-  }, [])
+  const atualizarCodigos = useCallback(
+    (notaId: string, codigos: ItemEstoque['codigos']) => {
+      qc.setQueryData(['estoque', 'fila'], (dados: FilaEstoque | undefined) =>
+        dados
+          ? { ...dados, fila: dados.fila.map((n) => (n.nota_id === notaId ? { ...n, codigos } : n)) }
+          : dados,
+      )
+    },
+    [qc],
+  )
 
   return (
     <div className="flex min-h-screen flex-col bg-[var(--fundo-sutil-2)] font-sans antialiased">
@@ -99,13 +111,10 @@ export default function AreaEstoque() {
           </h1>
           <button
             type="button"
-            onClick={() => {
-              setEstado('carregando')
-              void carregar()
-            }}
+            onClick={() => void carregar()}
             className="rounded-full px-3 py-1.5 text-xs font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
           >
-            Atualizar
+            {filaQuery.isFetching ? 'Atualizando…' : 'Atualizar'}
           </button>
         </div>
 
@@ -120,10 +129,7 @@ export default function AreaEstoque() {
             <p className="text-sm text-[var(--texto-medio)]">Não foi possível carregar a fila.</p>
             <button
               type="button"
-              onClick={() => {
-                setEstado('carregando')
-                void carregar()
-              }}
+              onClick={() => void carregar()}
               className="mt-4 rounded-full bg-blue-600 px-5 py-2.5 text-sm font-medium text-white transition-transform active:scale-95"
             >
               Tentar de novo
@@ -148,6 +154,7 @@ export default function AreaEstoque() {
               <CartaoNota
                 key={nota.nota_id}
                 nota={nota}
+                aprovadores={aprovadores}
                 onDecidida={removerDaFila}
                 onCodigos={atualizarCodigos}
               />
@@ -163,10 +170,13 @@ export default function AreaEstoque() {
 
 function CartaoNota({
   nota,
+  aprovadores,
   onDecidida,
   onCodigos,
 }: {
   nota: ItemEstoque
+  /** Item 7 (28/07): destinos possíveis do "não é minha" */
+  aprovadores: { id: string; nome: string }[]
   onDecidida: (notaId: string) => void
   onCodigos: (notaId: string, codigos: ItemEstoque['codigos']) => void
 }) {
@@ -350,22 +360,46 @@ function CartaoNota({
       {/* Ações — autorizar / recusar */}
       <div className="border-t border-[var(--separador)] bg-[var(--fundo-sutil)] p-4 sm:p-5">
         {modo === 'ver' && (
-          <div className="flex gap-3">
-            <button
-              type="button"
-              onClick={() => setModo('recusar')}
-              className="flex-1 rounded-2xl border border-red-200 bg-[var(--fundo-elevado)] py-3 text-sm font-semibold text-red-700 transition-transform active:scale-95"
-            >
-              Recusar
-            </button>
-            <button
-              type="button"
-              onClick={() => setModo('autorizar')}
-              className="flex-1 rounded-2xl bg-green-600 py-3 text-sm font-semibold text-white transition-transform active:scale-95"
-            >
-              Autorizar
-            </button>
-          </div>
+          <>
+            <div className="flex gap-3">
+              <button
+                type="button"
+                onClick={() => setModo('recusar')}
+                className="flex-1 rounded-2xl border border-red-200 bg-[var(--fundo-elevado)] py-3 text-sm font-semibold text-red-700 transition-transform active:scale-95"
+              >
+                Recusar
+              </button>
+              <button
+                type="button"
+                onClick={() => setModo('autorizar')}
+                className="flex-1 rounded-2xl bg-green-600 py-3 text-sm font-semibold text-white transition-transform active:scale-95"
+              >
+                Autorizar
+              </button>
+            </div>
+            {/* Item 7 (28/07): a MESMA saída dos aprovadores — nota que caiu
+                errada no estoque vai pro aprovador certo (ou pro escritório)
+                sem virar recusa de roteamento. */}
+            <NaoEMinha
+              aprovadores={aprovadores}
+              enviando={ocupado}
+              onDevolver={async (destino, obs) => {
+                setOcupado(true)
+                try {
+                  const r = await naoEMinhaEstoque(nota.nota_id, destino, obs)
+                  toast.success(
+                    r.sem_conhecimento
+                      ? 'Devolvida pro escritório — obrigado!'
+                      : `Encaminhada pro ${r.destino_nome} — obrigado!`,
+                  )
+                  onDecidida(nota.nota_id)
+                } catch {
+                  // toast global
+                  setOcupado(false)
+                }
+              }}
+            />
+          </>
         )}
 
         {modo === 'autorizar' && (

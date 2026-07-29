@@ -36,13 +36,11 @@ import {
   caminhoDanfe,
   excluirNota,
   gerarDanfeNota,
-  listarCategorias,
   listarNotas,
   obterNota,
   rotuloFilial,
   urlBlobProtegido,
   type AcaoLote,
-  type Categoria,
   type Gestor,
   type ModoEnvioLote,
   type NotaResumo,
@@ -60,6 +58,7 @@ import {
   useEditarNota,
   usePlanoLote,
   useEnviarLote,
+  useCategorias,
   useFiliaisNotas,
   useGestores,
   useNotas,
@@ -129,7 +128,9 @@ const PAGAVEIS = new Set<StatusNota>([
   'enviada_financeiro',
 ])
 
-const NUM_COLUNAS = 12
+// F3-13 (29/07): 13 → 10 colunas. Tipo entrou na célula do número; UF e
+// "Emitida em" viraram tooltip do número (e seguem nos filtros/detalhe).
+const NUM_COLUNAS = 9
 
 function CardContador({
   titulo,
@@ -320,9 +321,15 @@ const LinhaNota = memo(function LinhaNota({
           </div>
         )}
       </td>
-      <td className="px-4 py-2.5 text-[var(--texto-medio)]">{nota.numero ?? '—'}</td>
-      <td className="px-4 py-2.5 text-[var(--texto-medio)]">{TIPO_LABEL[nota.tipo]}</td>
-      <td className="px-4 py-2.5 text-[var(--texto-medio)]">{nota.uf_emitente ?? '—'}</td>
+      {/* F3-13: tipo entrou aqui; UF e data de emissão viram tooltip (seguem
+          nos filtros e no detalhe) — 3 colunas viraram 1. */}
+      <td
+        className="px-4 py-2.5 text-[var(--texto-medio)]"
+        title={`${TIPO_LABEL[nota.tipo]}${nota.uf_emitente ? ` · ${nota.uf_emitente}` : ''}${nota.data_emissao ? ` · emitida em ${dataBr(nota.data_emissao)}` : ''}`}
+      >
+        {nota.numero ?? '—'}
+        <span className="ml-1.5 text-xs text-[var(--texto-2)]">{TIPO_LABEL[nota.tipo]}</span>
+      </td>
       <td
         className="px-4 py-2.5 text-xs text-[var(--texto-2)]"
         title={nota.empresa_cnpj ?? ''}
@@ -350,7 +357,7 @@ const LinhaNota = memo(function LinhaNota({
             estoque
           </span>
         ) : (
-          <span className="text-xs text-[var(--texto-3)]">sem placa</span>
+          <span className="text-xs text-[var(--texto-2)]">sem placa</span>
         )}
       </td>
       <td className="px-4 py-2.5 font-medium text-[var(--texto)]">{dinheiro(nota.valor)}</td>
@@ -403,7 +410,6 @@ const LinhaNota = memo(function LinhaNota({
           )
         })()}
       </td>
-      <td className="px-4 py-2.5 text-[var(--texto-medio)]">{dataBr(nota.data_emissao)}</td>
       <td className="px-4 py-2.5 text-[var(--texto-medio)]">{dataBr(nota.boleto_vencimento)}</td>
       <td className="px-4 py-2.5 text-[var(--texto-2)]">{dataHoraBr(nota.criada_em)}</td>
     </tr>
@@ -470,7 +476,9 @@ export default function ListaNotas() {
   const [verDescartadas, setVerDescartadas] = useState(false)
   // Painel "Filtros Detalhados" recolhido/aberto (view local)
   const [filtrosAbertos, setFiltrosAbertos] = useState(false)
-  const [categorias, setCategorias] = useState<Categoria[]>([])
+  // Item 8 (28/07): categorias do cache compartilhado (antes cada visita
+  // pedia a lista de novo — e duas vezes, por causa do StrictMode)
+  const { data: categorias = [] } = useCategorias()
   const [buscaDebounced, setBuscaDebounced] = useState(busca.trim())
   const [resultado, setResultado] = useState<ResultadoEnvioLote | null>(null)
   const [notasGuia, setNotasGuia] = useState<NotaResumo[] | null>(null)
@@ -494,12 +502,6 @@ export default function ListaNotas() {
     return () => clearTimeout(timer)
   }, [busca])
 
-  // Carrega a lista de categorias uma vez (pro filtro por tipo de nota)
-  useEffect(() => {
-    listarCategorias()
-      .then(setCategorias)
-      .catch(() => setCategorias([]))
-  }, [])
 
   // Campos de texto livre do painel (placa e valor) também com debounce, pra
   // não disparar uma busca a cada tecla.
@@ -1562,14 +1564,11 @@ export default function ListaNotas() {
                 </th>
                 <th className="px-4 py-2.5">Emitente</th>
                 <th className="px-4 py-2.5">Número</th>
-                <th className="px-4 py-2.5">Tipo</th>
-                <th className="px-4 py-2.5">UF</th>
                 <th className="px-4 py-2.5">Filial</th>
                 <th className="px-4 py-2.5">Placa</th>
                 <th className="px-4 py-2.5">Valor</th>
                 <th className="px-4 py-2.5">Aprovador</th>
                 <th className="px-4 py-2.5">Status</th>
-                <th className="px-4 py-2.5">Emitida em</th>
                 <th className="px-4 py-2.5">Venc. boleto</th>
                 <th className="px-4 py-2.5">Criada em</th>
               </tr>

@@ -14,14 +14,17 @@ import {
   Recycle,
   Tray,
   Wallet,
+  XCircle,
 } from '@phosphor-icons/react'
 import { rotuloFilial, type PlanoLote } from '../lib/api'
 import {
   useAplicarLote,
+  useArquivarAviso,
   useEsperando,
   useLinterRoteamento,
   useMesa,
   usePlanoLote,
+  useSalvarVencimento,
 } from '../hooks/queries'
 import { dataBr, dinheiro } from '../lib/formato'
 import { useTitulo } from '../lib/titulo'
@@ -47,6 +50,32 @@ function CabecalhoBloco({
       </h2>
       <p className="text-sm font-medium text-[var(--texto-medio)]">{resumo}</p>
     </div>
+  )
+}
+
+// Item 6 (28/07): campo de vencimento NA fila de pagamento — o boleto chega
+// depois (email/zap) e 61% das autorizadas estavam sem data, cegando o
+// semáforo. Digitou → salvou → a fila reordena sozinha (invalidate da Mesa).
+function VencimentoInline({ notaId }: { notaId: string }) {
+  const salvar = useSalvarVencimento()
+  return (
+    <label className="flex shrink-0 items-center gap-1.5 text-[11px] font-semibold text-amber-700">
+      <span>sem vencimento</span>
+      <input
+        type="date"
+        aria-label="Informar vencimento do boleto"
+        disabled={salvar.isPending}
+        onChange={(e) => {
+          const v = e.target.value
+          if (!v) return
+          salvar.mutate(
+            { id: notaId, vencimento: v },
+            { onSuccess: () => toast.success(`Vencimento salvo: ${dataBr(v)}.`) },
+          )
+        }}
+        className="h-8 rounded-lg border border-[var(--separador-forte)] bg-[var(--fundo-elevado)] px-2 text-xs text-[var(--texto)] disabled:opacity-50"
+      />
+    </label>
   )
 }
 
@@ -77,6 +106,8 @@ export default function Mesa() {
   // consumível do 9.4 (mostra bloqueios/avisos antes; aplica o que mostrou).
   const planoMut = usePlanoLote()
   const aplicarMut = useAplicarLote()
+  // Item 9: resolver/ignorar aviso direto da Mesa
+  const arquivarAviso = useArquivarAviso()
   const [plano, setPlano] = useState<PlanoLote | null>(null)
   const [assumindoDe, setAssumindoDe] = useState('')
 
@@ -132,7 +163,8 @@ export default function Mesa() {
     mesa.triagem.total === 0 &&
     mesa.aprovadores.length === 0 &&
     mesa.pagar.vencidas === 0 &&
-    mesa.revisar.lixeira === 0
+    mesa.revisar.lixeira === 0 &&
+    mesa.recusadas.total === 0
 
   return (
     <div className="animate-fade-in space-y-5">
@@ -252,32 +284,36 @@ export default function Mesa() {
               const hoje = new Date().toISOString().slice(0, 10)
               const vencida = n.boleto_vencimento !== null && n.boleto_vencimento < hoje
               return (
-                <button
+                <div
                   key={n.id}
-                  type="button"
-                  onClick={() => navigate(`/notas/${n.id}`)}
-                  className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-[var(--fundo-sutil)]"
+                  className="flex w-full items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-[var(--fundo-sutil)]"
                 >
-                  <div className="min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/notas/${n.id}`)}
+                    className="min-w-0 flex-1 text-left"
+                  >
                     <p className="truncate text-sm font-medium text-[var(--texto)]">
                       {n.emitente_nome ?? '(sem emitente)'}
                     </p>
                     <p className="mt-0.5 text-xs text-[var(--texto-2)]">
                       {dinheiro(n.boleto_valor ?? n.valor)}
                     </p>
-                  </div>
-                  <span
-                    className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                      vencida
-                        ? 'bg-red-100 text-red-700'
-                        : n.boleto_vencimento
-                          ? 'bg-[var(--fundo-sutil-2)] text-[var(--texto-2)]'
-                          : 'bg-amber-50 text-amber-700'
-                    }`}
-                  >
-                    {n.boleto_vencimento ? `vence ${dataBr(n.boleto_vencimento)}` : 'sem vencimento'}
-                  </span>
-                </button>
+                  </button>
+                  {n.boleto_vencimento ? (
+                    <span
+                      className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                        vencida ? 'bg-red-100 text-red-700' : 'bg-[var(--fundo-sutil-2)] text-[var(--texto-2)]'
+                      }`}
+                    >
+                      vence {dataBr(n.boleto_vencimento)}
+                    </span>
+                  ) : (
+                    /* Item 6 (28/07): o boleto chega depois, por email/zap — a
+                       data é preenchida AQUI, na fila, na hora em que chega. */
+                    <VencimentoInline notaId={n.id} />
+                  )}
+                </div>
               )
             })}
           </div>
@@ -289,6 +325,58 @@ export default function Mesa() {
               Ver todas as autorizadas ›
             </Link>
           </div>
+        </div>
+      )}
+
+      {/* Bloco NOVO (item 10, 28/07) — RECUSADAS: recusa é trabalho (corrigir
+          e reenviar, ou arquivar). Ficavam invisíveis — produção tinha 15
+          paradas, uma há 15 dias. */}
+      {mesa.recusadas.total > 0 && (
+        <div className="card overflow-hidden border-l-4 border-l-red-500 p-0">
+          <div className="p-5 pb-3">
+            <CabecalhoBloco
+              icone={<XCircle size={20} weight="fill" aria-hidden />}
+              titulo={`Recusadas — ${mesa.recusadas.total} nota${mesa.recusadas.total > 1 ? 's' : ''}`}
+              resumo={dinheiro(mesa.recusadas.soma)}
+              cor="text-red-700"
+            />
+            <p className="mt-1 text-xs text-[var(--texto-2)]">
+              Corrigir e reenviar, ou mandar pra lixeira — abra a nota pra decidir.
+            </p>
+          </div>
+          <div className="divide-y divide-[var(--separador)] border-t border-[var(--separador)]">
+            {mesa.recusadas.notas.map((n) => (
+              <button
+                key={n.id}
+                type="button"
+                onClick={() => navigate(`/notas/${n.id}`)}
+                className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-[var(--fundo-sutil)]"
+              >
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-medium text-[var(--texto)]">
+                    {n.emitente_nome ?? '(sem emitente)'}
+                    <span className="ml-2 font-normal text-[var(--texto-2)]">
+                      {dinheiro(n.valor)}
+                    </span>
+                  </p>
+                  {n.motivo_recusa && (
+                    <p className="mt-0.5 truncate text-xs text-red-700">“{n.motivo_recusa}”</p>
+                  )}
+                </div>
+                <IdadeChip dias={n.dias_paradas} />
+              </button>
+            ))}
+          </div>
+          {mesa.recusadas.total > mesa.recusadas.notas.length && (
+            <div className="border-t border-[var(--separador)] px-4 py-3">
+              <Link
+                to="/notas?status=recusada"
+                className="text-sm font-semibold text-red-700 hover:underline"
+              >
+                Ver todas as recusadas ›
+              </Link>
+            </div>
+          )}
         </div>
       )}
 
@@ -352,6 +440,44 @@ export default function Mesa() {
               </Link>
             )}
           </div>
+
+          {/* Item 9 (28/07): aviso acionável é TAREFA — os primeiros aparecem
+              aqui com a ação do lado, em vez de só um número que se aprende a
+              ignorar. Crítico vem antes; o resto, mais antigo primeiro. */}
+          {mesa.revisar.avisos_lista.length > 0 && (
+            <div className="mt-4 divide-y divide-[var(--separador)] border-t border-[var(--separador)]">
+              {mesa.revisar.avisos_lista.map((a) => (
+                <div key={a.id} className="flex items-center justify-between gap-3 py-2.5">
+                  <p className="min-w-0 flex-1 truncate text-sm text-[var(--texto-medio)]" title={a.titulo}>
+                    {a.severidade === 'critico' && (
+                      <span className="mr-1.5 rounded-full bg-red-100 px-2 py-0.5 text-[11px] font-bold text-red-700">
+                        crítico
+                      </span>
+                    )}
+                    {a.titulo}
+                  </p>
+                  <span className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={arquivarAviso.isPending}
+                      onClick={() => arquivarAviso.mutate({ id: a.id, acao: 'resolver' })}
+                      className="rounded-full bg-green-100 px-3 py-1 text-xs font-semibold text-green-800 transition-colors hover:bg-green-200 disabled:opacity-50"
+                    >
+                      Resolvido
+                    </button>
+                    <button
+                      type="button"
+                      disabled={arquivarAviso.isPending}
+                      onClick={() => arquivarAviso.mutate({ id: a.id, acao: 'ignorar' })}
+                      className="rounded-full px-3 py-1 text-xs font-medium text-[var(--texto-2)] transition-colors hover:bg-[var(--fundo-sutil-2)] disabled:opacity-50"
+                    >
+                      Ignorar
+                    </button>
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>

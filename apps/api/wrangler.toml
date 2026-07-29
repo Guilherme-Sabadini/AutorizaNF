@@ -5,6 +5,14 @@ compatibility_date = "2026-06-01"
 [observability]
 enabled = true
 
+# Smart Placement (diagnóstico 28/07, item 2): o D1 mora em ENAM (leste dos
+# EUA) e cada consulta custava ~130 ms de ida-e-volta com o Worker rodando no
+# Brasil (medido: /api/health 105 ms vs /api/health/db 235 ms). Com "smart",
+# o Cloudflare passa a rodar o Worker PERTO do banco quando isso encurta o
+# total — pra rotas com várias consultas (todas do admin), é ganho direto.
+[placement]
+mode = "smart"
+
 # Base dos magic links enviados ao gestor (o token entra como /a/<token>)
 [vars]
 PUBLIC_BASE_URL = "https://autorizanf.pages.dev"

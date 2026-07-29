@@ -25,6 +25,7 @@ import {
   listarCategorias,
   listarFornecedores,
   listarRegras,
+  listarSugestoesRegra,
   relatorioAutoAprovadas,
   type AutoAprovadaItem,
   type Categoria,
@@ -32,6 +33,7 @@ import {
   type RegraApi,
   type RegraCorpo,
   type ResultadoBacktest,
+  type SugestaoRegra,
 } from '../lib/api'
 import { useConfiguracoes, useGestores, useSalvarConfiguracoes } from '../hooks/queries'
 import { cnpj as fmtCnpj, dataHoraBr, dinheiro } from '../lib/formato'
@@ -126,6 +128,8 @@ export default function Regras() {
   const [categorias, setCategorias] = useState<Categoria[]>([])
   const [fornecedores, setFornecedores] = useState<Fornecedor[]>([])
   const [relatorio, setRelatorio] = useState<AutoAprovadaItem[]>([])
+  // F3-14: sugestões do histórico (fornecedor 100% aprovado, 5+ notas)
+  const [sugestoes, setSugestoes] = useState<SugestaoRegra[]>([])
   const [carregando, setCarregando] = useState(true)
   const [emAcao, setEmAcao] = useState(false)
   // Item 4 — backtest do rascunho contra o histórico (só simulação)
@@ -153,12 +157,15 @@ export default function Regras() {
       listarCategorias(),
       listarFornecedores(),
       relatorioAutoAprovadas(30),
+      // F3-14: sugestão falhar nunca derruba a tela (é um extra)
+      listarSugestoesRegra().catch(() => [] as SugestaoRegra[]),
     ])
-      .then(([rs, cats, forns, rel]) => {
+      .then(([rs, cats, forns, rel, sugs]) => {
         setRegras(rs)
         setCategorias(cats)
         setFornecedores(forns)
         setRelatorio(rel)
+        setSugestoes(sugs)
       })
       .catch((e: Error) => toast.error(e.message))
       .finally(() => setCarregando(false))
@@ -414,6 +421,56 @@ export default function Regras() {
         </div>
       </div>
 
+      {/* F3-14 — SUGESTÕES DO HISTÓRICO: o sistema propõe a regra, você
+          revisa, testa no histórico e salva (nada é criado sozinho, e a
+          auto-aprovação continua atrás do kill switch). */}
+      {sugestoes.length > 0 && (
+        <div className="card border-blue-200 bg-blue-50/50 p-6">
+          <h2 className="text-sm font-semibold text-[var(--texto)]">
+            Sugestões do seu histórico
+          </h2>
+          <p className="mt-1 text-sm text-[var(--texto-2)]">
+            Fornecedores que você aprovou <strong>100% das vezes</strong> (5+ notas, sem
+            recusa nem ressalva) e ainda não têm regra. Usar uma sugestão só
+            preenche o formulário — revise, teste no histórico e salve.
+          </p>
+          <div className="mt-4 divide-y divide-[var(--separador)]">
+            {sugestoes.map((s) => (
+              <div key={s.cnpj} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-medium text-[var(--texto)]">
+                    {s.nome ?? fmtCnpj(s.cnpj)}
+                  </p>
+                  <p className="mt-0.5 text-xs text-[var(--texto-2)]">
+                    {s.decididas} notas aprovadas · maior valor {dinheiro(s.valor_max)} · total{' '}
+                    {dinheiro(s.soma)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setForm({
+                      ...FORM_VAZIO,
+                      nome: `Auto: ${(s.nome ?? fmtCnpj(s.cnpj)).slice(0, 40)} até ${dinheiro(s.teto_sugerido)}`,
+                      quando_cnpj: s.cnpj,
+                      entao_auto_aprovar: true,
+                      entao_auto_teto: centavosParaTexto(s.teto_sugerido),
+                    })
+                    setEditandoId('')
+                    toast.info(
+                      'Formulário preenchido com a sugestão — revise o teto, rode "Testar no histórico" e salve.',
+                    )
+                  }}
+                  className="shrink-0 rounded-full bg-blue-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-700"
+                >
+                  Usar esta sugestão
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Formulário criar/editar */}
       {editandoId !== null && (
         <div className="card p-6">
@@ -462,6 +519,11 @@ export default function Regras() {
                     valor: f.cnpj,
                     label: f.apelido || f.nome || fmtCnpj(f.cnpj),
                   })),
+                  // F3-14: CNPJ vindo de sugestão/edição que não está na lista
+                  // de fornecedores ainda aparece selecionado (não some calado)
+                  ...(form.quando_cnpj && !fornecedores.some((f) => f.cnpj === form.quando_cnpj)
+                    ? [{ valor: form.quando_cnpj, label: fmtCnpj(form.quando_cnpj) }]
+                    : []),
                 ]}
               />
             </div>

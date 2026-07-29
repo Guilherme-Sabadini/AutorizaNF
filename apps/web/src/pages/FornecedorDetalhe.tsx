@@ -33,16 +33,11 @@ import {
   editarFornecedor,
   gerarGuiaAvulsa,
   aplicarCategoriaFornecedor,
-  listarCategorias,
-  listarGestores,
   listarGuiasFornecedor,
-  listarNotasFornecedor,
   listarPrecosAcordados,
   criarPrecoAcordado,
   excluirPrecoAcordado,
-  obterFornecedor,
   type CamposEditaveisFornecedor,
-  type Categoria,
   type EstadoFornecedor,
   type FormaPagamento,
   type Fornecedor,
@@ -53,6 +48,14 @@ import {
   type ScoreFornecedor,
   type TipoPix,
 } from '../lib/api'
+import { useQueryClient } from '@tanstack/react-query'
+import {
+  chaves,
+  useCategorias,
+  useFornecedorDetalhe,
+  useGestores,
+  useNotasFornecedor,
+} from '../hooks/queries'
 import { cnpj as formatarCnpj, dataBr, dinheiro, STATUS_COR, STATUS_LABEL } from '../lib/formato'
 import { useTitulo } from '../lib/titulo'
 
@@ -571,12 +574,17 @@ function GuiaAvulsa({ fornecedor }: { fornecedor: Fornecedor }) {
 
 export default function FornecedorDetalhe() {
   const { id } = useParams<{ id: string }>()
-  const [fornecedor, setFornecedor] = useState<Fornecedor | null>(null)
-  const [notas, setNotas] = useState<NotaDoFornecedor[]>([])
-  const [gestores, setGestores] = useState<Gestor[]>([])
-  const [categorias, setCategorias] = useState<Categoria[]>([])
-  const [carregando, setCarregando] = useState(true)
-  const [erro, setErro] = useState<string | null>(null)
+  // Item 8 (28/07): tudo via React Query — revisitar a ficha abre do cache na
+  // hora (antes, TODA visita disparava as mesmas 5 requisições frias, medido).
+  const qc = useQueryClient()
+  const fornecedorQ = useFornecedorDetalhe(id)
+  const notasQ = useNotasFornecedor(id)
+  const { data: gestores = [] } = useGestores()
+  const { data: categorias = [] } = useCategorias()
+  const fornecedor = fornecedorQ.data ?? null
+  const notas = notasQ.data ?? []
+  const carregando = fornecedorQ.isPending
+  const erro = fornecedorQ.isError ? (fornecedorQ.error as Error).message : null
   const [aba, setAba] = useState<Aba>('geral')
   const [salvando, setSalvando] = useState(false)
 
@@ -630,38 +638,25 @@ export default function FornecedorDetalhe() {
     setDescartarImport(f.descartar_importacao === 1)
   }
 
+  // Preenche os formulários quando a ficha chega (do cache OU da rede). O
+  // guard por id evita reescrever o que o usuário está digitando quando um
+  // refetch em segundo plano devolve o mesmo fornecedor.
+  const [formPreenchidoDe, setFormPreenchidoDe] = useState<string | null>(null)
   useEffect(() => {
-    if (!id) return
-    let ativo = true
-    setCarregando(true)
-    Promise.all([
-      obterFornecedor(id),
-      listarNotasFornecedor(id),
-      listarGestores(),
-      listarCategorias().catch(() => [] as Categoria[]),
-    ])
-      .then(([f, ns, gs, cats]) => {
-        if (!ativo) return
-        setFornecedor(f)
-        preencherFormularios(f)
-        setNotas(ns)
-        setGestores(gs)
-        setCategorias(cats)
-        setErro(null)
-      })
-      .catch((e: Error) => ativo && setErro(e.message))
-      .finally(() => ativo && setCarregando(false))
-    return () => {
-      ativo = false
+    if (fornecedorQ.data && fornecedorQ.data.id !== formPreenchidoDe) {
+      preencherFormularios(fornecedorQ.data)
+      setFormPreenchidoDe(fornecedorQ.data.id)
     }
-  }, [id])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fornecedorQ.data])
 
   async function salvar(campos: CamposEditaveisFornecedor, mensagem: string) {
     if (!fornecedor) return
     setSalvando(true)
     try {
       const salvo = await editarFornecedor(fornecedor.id, campos)
-      setFornecedor(salvo)
+      qc.setQueryData(['fornecedor', fornecedor.id], salvo)
+      qc.invalidateQueries({ queryKey: chaves.fornecedoresTodos })
       preencherFormularios(salvo)
       // Pedido 1: se trocar o aprovador padrão reatribuiu notas 'recebida', avisa.
       const reatribuidas = salvo.notas_atualizadas ?? 0

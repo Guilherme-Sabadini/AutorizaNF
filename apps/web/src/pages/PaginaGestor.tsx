@@ -111,6 +111,13 @@ function CartaoResultado({ resultado }: { resultado: 'autorizada' | 'recusada' }
   )
 }
 
+// ---- Voz DESLIGADA por padrão (29/07/2026, decisão do Guilherme) ----
+// 3 semanas em produção, ZERO gravações — os aprovadores preferem escrever.
+// Com 'texto' aqui, o passo "Gravar ou Escrever?" some e o campo de texto abre
+// direto (um toque a MENOS). Pra RELIGAR a voz: troque pra 'escolha' — todo o
+// pipeline (gravador, Whisper, R2, player do admin) continua vivo abaixo.
+const MODO_RESPOSTA_INICIAL: 'escolha' | 'texto' = 'texto'
+
 // ---- Gravador de voz (Etapa C2) ----
 // Grava → sobe pro Worker (R2 + Whisper) → o gestor CONFERE a transcrição em
 // fonte grande e só então confirma. Qualquer falha (navegador sem
@@ -362,8 +369,8 @@ function CartaoNota({
 }) {
   const [etapa, setEtapa] = useState<'resumo' | 'confirmar' | 'recusar' | 'ressalva'>('resumo')
   // Como o motivo/observação chega: 'escolha' (🎤 ou ⌨️), 'voz' ou 'texto'
-  const [modoMotivo, setModoMotivo] = useState<'escolha' | 'voz' | 'texto'>('escolha')
-  const [modoRessalva, setModoRessalva] = useState<'escolha' | 'voz' | 'texto'>('escolha')
+  const [modoMotivo, setModoMotivo] = useState<'escolha' | 'voz' | 'texto'>(MODO_RESPOSTA_INICIAL)
+  const [modoRessalva, setModoRessalva] = useState<'escolha' | 'voz' | 'texto'>(MODO_RESPOSTA_INICIAL)
   const [motivo, setMotivo] = useState('')
   const [ressalvaTexto, setRessalvaTexto] = useState('')
   const [enviando, setEnviando] = useState(false)
@@ -783,7 +790,7 @@ function CartaoNota({
                 type="button"
                 onClick={() => {
                   setEtapa('resumo')
-                  setModoMotivo('escolha')
+                  setModoMotivo(MODO_RESPOSTA_INICIAL)
                   setMotivo('')
                 }}
                 className="flex min-h-11 items-center justify-center rounded-full text-sm font-medium text-[var(--texto-2)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
@@ -832,7 +839,7 @@ function CartaoNota({
                   type="button"
                   onClick={() => {
                     setEtapa('resumo')
-                    setModoMotivo('escolha')
+                    setModoMotivo(MODO_RESPOSTA_INICIAL)
                     setMotivo('')
                   }}
                   disabled={enviando}
@@ -873,7 +880,7 @@ function CartaoNota({
                 type="button"
                 onClick={() => {
                   setEtapa('resumo')
-                  setModoRessalva('escolha')
+                  setModoRessalva(MODO_RESPOSTA_INICIAL)
                   setRessalvaTexto('')
                 }}
                 className="flex min-h-11 items-center justify-center rounded-full text-sm font-medium text-[var(--texto-2)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
@@ -928,7 +935,7 @@ function CartaoNota({
                   type="button"
                   onClick={() => {
                     setEtapa('resumo')
-                    setModoRessalva('escolha')
+                    setModoRessalva(MODO_RESPOSTA_INICIAL)
                     setRessalvaTexto('')
                   }}
                   disabled={enviando}

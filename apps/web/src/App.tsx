@@ -20,6 +20,7 @@ const ImportarLote = lazy(() => import('./pages/ImportarLote'))
 const DetalheNota = lazy(() => import('./pages/DetalheNota'))
 const Autorizados = lazy(() => import('./pages/Autorizados'))
 const ContasRecorrentes = lazy(() => import('./pages/ContasRecorrentes'))
+const Boletos = lazy(() => import('./pages/Boletos'))
 const Lembretes = lazy(() => import('./pages/Lembretes'))
 const Fornecedores = lazy(() => import('./pages/Fornecedores'))
 const FornecedorDetalhe = lazy(() => import('./pages/FornecedorDetalhe'))
@@ -37,6 +38,29 @@ const Regras = lazy(() => import('./pages/Regras'))
 const AreaEstoque = lazy(() => import('./pages/AreaEstoque'))
 const PaginaGestor = lazy(() => import('./pages/PaginaGestor'))
 const PaginaAprovador = lazy(() => import('./pages/PaginaAprovador'))
+
+// Diagnóstico 28/07 (item 3): URL que não casa nenhuma rota derrubava o app
+// em tela branca com loop de "Maximum update depth" (ex.: /a-pagar antigo).
+// Componente mínimo, direto no bundle principal (sem lazy — é a rede de
+// segurança; não pode depender de chunk).
+function NaoEncontrada() {
+  return (
+    <div className="flex min-h-[70vh] items-center justify-center p-6">
+      <div className="card max-w-sm p-8 text-center">
+        <p className="text-4xl font-semibold text-[var(--texto)]">404</p>
+        <p className="mt-2 text-sm text-[var(--texto-medio)]">
+          Esta página não existe (ou o endereço mudou de lugar).
+        </p>
+        <a
+          href="/"
+          className="mt-6 inline-flex min-h-11 items-center justify-center rounded-full bg-blue-500 px-6 text-sm font-semibold text-white transition-colors hover:bg-blue-600"
+        >
+          Ir pra Mesa
+        </a>
+      </div>
+    </div>
+  )
+}
 
 // Fallback do Suspense enquanto o arquivo da página baixa (rápido — aparece
 // só na primeira visita de cada tela)
@@ -73,6 +97,7 @@ export default function App() {
               <Route path="/triagem" element={<Triagem />} />
               <Route path="/autorizados" element={<Autorizados />} />
               <Route path="/contas" element={<ContasRecorrentes />} />
+              <Route path="/boletos" element={<Boletos />} />
               <Route path="/lembretes" element={<Lembretes />} />
               <Route path="/fornecedores" element={<Fornecedores />} />
               <Route path="/fornecedores/:id" element={<FornecedorDetalhe />} />
@@ -98,6 +123,10 @@ export default function App() {
               </Route>
             </Route>
           </Route>
+
+          {/* Rede de segurança: qualquer URL desconhecida cai aqui (fora do
+              RequireAuth de propósito — link público quebrado não pede login). */}
+          <Route path="*" element={<NaoEncontrada />} />
         </Routes>
       </Suspense>
     </BrowserRouter>

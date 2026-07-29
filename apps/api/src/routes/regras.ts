@@ -452,6 +452,60 @@ regrasRouter.post('/backtest', async (c) => {
   });
 });
 
+// GET /api/regras/sugestoes — Faixa 3 do diagnóstico 28/07 (item 14): o motor
+// de regras estava parado (1 regra, 0 auto) porque escrever regra do zero é
+// trabalho. Aqui o HISTÓRICO propõe: fornecedor com 5+ notas decididas, ZERO
+// recusas e ZERO ressalvas vira uma sugestão pronta ("você aprovou 100% das N
+// notas dele — regra com teto de R$ X?"). SÓ SUGESTÃO: o botão pré-preenche o
+// formulário; revisar, rodar o backtest e salvar continua manual, e a
+// auto-aprovação continua atrás do kill switch global.
+// Salvaguardas: fornecedor bloqueado/inativo fora; rota de estoque fora (a
+// fila do estoque é o aprovador — regra não deve atropelar); CNPJ que já tem
+// regra ativa fora; teto sugerido = MAIOR valor histórico (boleto incluso —
+// mesma régua do freio (a) da auto-aprovação).
+regrasRouter.get('/sugestoes', async (c) => {
+  const { results } = await c.env.DB.prepare(
+    `SELECT n.emitente_cnpj AS cnpj,
+            COALESCE(f.apelido, f.nome, MAX(n.emitente_nome)) AS nome,
+            COUNT(*) AS decididas,
+            MAX(COALESCE(n.boleto_valor, n.valor)) AS valor_max,
+            SUM(COALESCE(n.boleto_valor, n.valor)) AS soma,
+            MAX(COALESCE(n.respondida_em, n.atualizada_em)) AS ultima_em
+       FROM notas n
+       LEFT JOIN fornecedores f ON f.cnpj = n.emitente_cnpj
+      WHERE n.descartada = 0
+        AND n.emitente_cnpj IS NOT NULL
+        AND n.status IN ('autorizada', 'enviada_financeiro', 'recusada')
+        AND COALESCE(f.estado, 'ativo') = 'ativo'
+        AND COALESCE(f.rota_estoque, 0) = 0
+        AND NOT EXISTS (SELECT 1 FROM regras r WHERE r.ativa = 1 AND r.quando_cnpj = n.emitente_cnpj)
+      GROUP BY n.emitente_cnpj
+     HAVING COUNT(*) >= 5
+        AND SUM(CASE WHEN n.status = 'recusada' THEN 1 ELSE 0 END) = 0
+        AND SUM(CASE WHEN n.ressalva IS NOT NULL THEN 1 ELSE 0 END) = 0
+        AND MAX(COALESCE(n.boleto_valor, n.valor)) IS NOT NULL
+      ORDER BY COUNT(*) DESC
+      LIMIT 10`
+  ).all<{
+    cnpj: string;
+    nome: string | null;
+    decididas: number;
+    valor_max: number;
+    soma: number;
+    ultima_em: string | null;
+  }>();
+
+  return c.json({
+    ok: true,
+    sugestoes: (results ?? []).map((s) => ({
+      ...s,
+      // Teto = teto histórico: nota acima do que ele SEMPRE cobrou não passa
+      // sem olho humano. Quem quiser folga ajusta no formulário.
+      teto_sugerido: s.valor_max,
+    })),
+  });
+});
+
 // GET /api/regras/relatorio?dias=30 — o que foi AUTO-aprovado no período
 // (freio 5). Sai do evento de auditoria 'autorizada' com origem 'auto'.
 regrasRouter.get('/relatorio', async (c) => {

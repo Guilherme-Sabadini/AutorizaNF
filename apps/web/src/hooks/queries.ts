@@ -9,6 +9,7 @@ import {
   adicionarNotasAoLinkLote,
   atualizarPlacaNota,
   autorizarNotaAdmin,
+  buscarFilaEstoque,
   enviarAnexoNota,
   removerAnexoNota,
   contadorAvisos,
@@ -23,6 +24,7 @@ import {
   recuperarNota,
   removerComentario,
   salvarPlacasNota,
+  salvarVencimentoNota,
   salvarRateioNota,
   salvarTagsNota,
   editarResumoNota,
@@ -91,7 +93,12 @@ import {
   custoModelos,
   trocasPrecipitadas,
   produtoDoCusto,
+  listarCategorias,
   listarCategoriasPeca,
+  listarNotasFornecedor,
+  listarBloqueiosBoleto,
+  obterAreaBoletos,
+  obterFornecedor,
   criarCategoriaPeca,
   editarCategoriaPeca,
   excluirCategoriaPeca,
@@ -783,6 +790,80 @@ export function useMesa() {
   })
 }
 
+// Item 8 (28/07): categorias no cache compartilhado — Nova nota, filtros da
+// lista e FornecedorDetalhe pediam a mesma lista de novo a cada visita.
+export function useCategorias() {
+  return useQuery({
+    queryKey: ['categorias'] as const,
+    queryFn: listarCategorias,
+    staleTime: 5 * 60 * 1000,
+  })
+}
+
+// Item 8 (28/07): ficha do fornecedor no cache — revisitar não recarrega frio.
+export function useFornecedorDetalhe(id: string | undefined) {
+  return useQuery({
+    queryKey: ['fornecedor', id] as const,
+    queryFn: () => obterFornecedor(id!),
+    enabled: !!id,
+    staleTime: 30_000,
+  })
+}
+
+export function useNotasFornecedor(id: string | undefined) {
+  return useQuery({
+    queryKey: ['fornecedor', id, 'notas'] as const,
+    queryFn: () => listarNotasFornecedor(id!),
+    enabled: !!id,
+    staleTime: 30_000,
+  })
+}
+
+// Área Boletos (29/07): o que chegou no boletos@ — casados/avaliar/descartados
+export function useAreaBoletos() {
+  return useQuery({
+    queryKey: ['emails', 'boletos'] as const,
+    queryFn: obterAreaBoletos,
+    staleTime: 30_000,
+    refetchOnWindowFocus: true,
+  })
+}
+
+export function useBloqueiosBoleto() {
+  return useQuery({
+    queryKey: ['emails', 'bloqueios'] as const,
+    queryFn: listarBloqueiosBoleto,
+    staleTime: 60_000,
+  })
+}
+
+// Item 7/8 (28/07): a fila do estoque no cache padrão — revisita instantânea
+// e a lista de aprovadores (pro "não é minha") vem na mesma viagem.
+export function useFilaEstoque() {
+  return useQuery({
+    queryKey: ['estoque', 'fila'] as const,
+    queryFn: buscarFilaEstoque,
+    staleTime: 30_000,
+    refetchOnWindowFocus: true,
+  })
+}
+
+// Item 6 (28/07): vencimento preenchido NA fila de pagamento (Mesa), na hora
+// em que o boleto chega por email/zap. Revalida a Mesa (reordena a fila) e a
+// nota (o detalhe mostra a data nova).
+export function useSalvarVencimento() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, vencimento }: { id: string; vencimento: string | null }) =>
+      salvarVencimentoNota(id, vencimento),
+    onSuccess: (_r, { id }) => {
+      qc.invalidateQueries({ queryKey: ['mesa'] })
+      qc.invalidateQueries({ queryKey: chaves.nota(id) })
+      qc.invalidateQueries({ queryKey: chaves.notasTodas })
+    },
+  })
+}
+
 /** Item 13 — linter do roteamento. Configuração muda pouco: cache de 5 min. */
 export function useLinterRoteamento() {
   return useQuery({
@@ -850,14 +931,13 @@ function ehCacheListaAvisos(dados: unknown): dados is CacheAvisos {
   return Boolean(dados && typeof dados === 'object' && Array.isArray((dados as CacheAvisos).avisos))
 }
 
-// Ao abrir a central, zera o badge NA HORA (otimista) e confirma no servidor
+// Ao abrir a central, marca como lidas (tira o destaque de "novo") — mas o
+// badge NÃO zera mais (item 9, 28/07): ele conta o que está ABERTO, e
+// pendência só sai resolvendo/ignorando. "Lido" tinha virado a saída fácil.
 export function useMarcarAvisosLidos() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: () => marcarAvisosLidos(),
-    onMutate: () => {
-      qc.setQueryData(chaves.avisosContador, 0)
-    },
     onSettled: () => {
       qc.invalidateQueries({ queryKey: chaves.avisosTodos })
     },
@@ -885,6 +965,8 @@ export function useArquivarAviso() {
     },
     onSettled: () => {
       qc.invalidateQueries({ queryKey: chaves.avisosTodos })
+      // Item 9: a Mesa lista os acionáveis — resolver/ignorar atualiza lá também
+      qc.invalidateQueries({ queryKey: ['mesa'] })
     },
   })
 }
@@ -1239,6 +1321,9 @@ export function useGerarGuia() {
     mutationFn: (entrada: Parameters<typeof gerarGuia>[0]) => gerarGuia(entrada),
     onSuccess: (_guia, entrada) => {
       qc.invalidateQueries({ queryKey: chaves.notasTodas })
+      // Item 6 (28/07): a guia agora MARCA as notas como pagas — a fila "pra
+      // pagar" da Mesa muda junto.
+      qc.invalidateQueries({ queryKey: ['mesa'] })
       for (const id of entrada.nota_ids) {
         qc.invalidateQueries({ queryKey: chaves.nota(id) })
       }

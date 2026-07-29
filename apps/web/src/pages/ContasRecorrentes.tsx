@@ -4,9 +4,10 @@
 import {
   Bell,
 } from '@phosphor-icons/react'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { listarRecorrentes, salvarAlertaRecorrente, type ContaRecorrente } from '../lib/api'
 import { dataBr, dinheiro } from '../lib/formato'
 import { useTitulo } from '../lib/titulo'
@@ -197,27 +198,17 @@ export default function ContasRecorrentes() {
   useTitulo('Contas a pagar · AutorizaNF')
   const navigate = useNavigate()
 
-  const [contas, setContas] = useState<ContaRecorrente[]>([])
-  const [carregando, setCarregando] = useState(true)
-  const [erro, setErro] = useState<string | null>(null)
+  // Item 8 (28/07): via React Query — revisita instantânea, sem refetch frio.
+  const qc = useQueryClient()
+  const contasQ = useQuery({
+    queryKey: ['recorrentes'] as const,
+    queryFn: listarRecorrentes,
+    staleTime: 30_000,
+  })
+  const contas = contasQ.data ?? []
+  const carregando = contasQ.isPending
+  const erro = contasQ.isError ? (contasQ.error as Error).message : null
   const [editando, setEditando] = useState<ContaRecorrente | null>(null)
-
-  useEffect(() => {
-    let ativo = true
-    listarRecorrentes()
-      .then((lista) => {
-        if (ativo) setContas(lista)
-      })
-      .catch((e: Error) => {
-        if (ativo) setErro(e.message)
-      })
-      .finally(() => {
-        if (ativo) setCarregando(false)
-      })
-    return () => {
-      ativo = false
-    }
-  }, [])
 
   // Contadores por urgência (vencido + crítico = "precisa de atenção")
   const urgentes = contas.filter((c) => {
@@ -353,7 +344,9 @@ export default function ContasRecorrentes() {
           conta={editando}
           aoFechar={() => setEditando(null)}
           aoSalvar={(id, alerta) =>
-            setContas((atual) => atual.map((c) => (c.id === id ? { ...c, alerta } : c)))
+            qc.setQueryData(['recorrentes'], (atual: ContaRecorrente[] | undefined) =>
+              atual?.map((c) => (c.id === id ? { ...c, alerta } : c)),
+            )
           }
         />
       )}

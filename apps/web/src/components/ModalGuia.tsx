@@ -131,7 +131,11 @@ export default function ModalGuia({
       {
         onSuccess: (criada) => {
           setGuia(criada)
-          toast.success(`Guia ${criada.numero} gerada.`)
+          // Item 6 (28/07): gerar a guia É o ato de pagar — as autorizadas
+          // da guia viram "Paga" e saem da fila. O toast conta isso.
+          toast.success(`Guia ${criada.numero} gerada.`, {
+            description: 'As notas autorizadas da guia foram marcadas como pagas.',
+          })
         },
         onError: (e) => {
           if (e instanceof ApiError && e.precisa_pagamento) {

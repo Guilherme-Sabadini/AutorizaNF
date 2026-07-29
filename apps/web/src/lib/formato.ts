@@ -64,7 +64,11 @@ export const STATUS_LABEL: Record<StatusNota, string> = {
   enviada_gestor: 'Aguardando gestor',
   autorizada: 'Autorizada',
   recusada: 'Recusada',
-  enviada_financeiro: 'Enviada ao financeiro',
+  // Diagnóstico 28/07 (item 6): o valor interno continua 'enviada_financeiro'
+  // (mudar o CHECK exigiria recriar a tabela notas), mas o CONCEITO virou
+  // "paga" — o pagamento acontece fora do sistema (guia + banco), e gerar a
+  // guia marca as notas. O rótulo acompanha o conceito.
+  enviada_financeiro: 'Paga',
 }
 
 /** Classes Tailwind do badge de status */

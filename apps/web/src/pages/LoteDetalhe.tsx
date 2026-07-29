@@ -8,8 +8,8 @@ import {
   Hourglass,
   XCircle,
 } from '@phosphor-icons/react'
-import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
+import { useQuery } from '@tanstack/react-query'
 import { obterLote, type DecisaoLote, type LoteDetalhe } from '../lib/api'
 import { dataHoraBr, dinheiro } from '../lib/formato'
 import { useTitulo } from '../lib/titulo'
@@ -27,24 +27,18 @@ const DECISAO_INFO: Record<DecisaoLote, { label: string; cor: string; emoji: str
 
 export default function LoteDetalhe() {
   const { id } = useParams<{ id: string }>()
-  const [lote, setLote] = useState<LoteDetalhe | null>(null)
-  const [erro, setErro] = useState<string | null>(null)
-  const [carregando, setCarregando] = useState(true)
+  // Item 8 (28/07): via React Query — voltar pro mesmo lote abre do cache.
+  const loteQ = useQuery({
+    queryKey: ['lote', id] as const,
+    queryFn: () => obterLote(id!),
+    enabled: !!id,
+    staleTime: 60_000,
+  })
+  const lote = loteQ.data ?? null
+  const carregando = loteQ.isPending
+  const erro = loteQ.isError ? (loteQ.error as Error).message : null
 
   useTitulo('Lote conferido · AutorizaNF')
-
-  useEffect(() => {
-    if (!id) return
-    let ativo = true
-    setCarregando(true)
-    obterLote(id)
-      .then((l) => ativo && setLote(l))
-      .catch((e: Error) => ativo && setErro(e.message))
-      .finally(() => ativo && setCarregando(false))
-    return () => {
-      ativo = false
-    }
-  }, [id])
 
   if (carregando) {
     return (

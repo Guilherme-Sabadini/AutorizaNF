@@ -302,6 +302,22 @@ configuracoesRouter.put('/', async (c) => {
     aGravar.push({ chave: 'janela_envio_min', valor: v });
   }
 
+  // Boletos por email (29/07): palavras de ASSUNTO que descartam direto.
+  // Minúsculas, 3–40 chars, até 30 palavras — mesma régua da leitura.
+  if ('boletos_assuntos_descarte' in corpo) {
+    const v = corpo.boletos_assuntos_descarte;
+    if (!Array.isArray(v) || v.some((x) => typeof x !== 'string')) {
+      return c.json({ ok: false, erro: 'Envie a lista de palavras como array de textos.' }, 400);
+    }
+    const limpa = (v as string[])
+      .map((x) => x.trim().toLowerCase())
+      .filter((x) => x.length >= 3 && x.length <= 40);
+    if (limpa.length > 30) {
+      return c.json({ ok: false, erro: 'No máximo 30 palavras na lista de descarte.' }, 400);
+    }
+    aGravar.push({ chave: 'boletos_assuntos_descarte', valor: [...new Set(limpa)] });
+  }
+
   // Kill switch da auto-aprovação (Fase 4, freio 4) — booleano estrito
   if ('auto_aprovacao_ativa' in corpo) {
     const v = corpo.auto_aprovacao_ativa;

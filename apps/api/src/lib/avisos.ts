@@ -43,8 +43,14 @@ export type TipoAviso =
   | 'nota_devolvida'
   // Item 1 (27/07/2026, migration 0065): a janela de arrependimento venceu e
   // as notas foram pro aprovador sozinhas — um aviso por rodada do cron.
-  | 'envio_agendado';
-export type SeveridadeAviso = 'info' | 'atencao';
+  | 'envio_agendado'
+  // Boleto por email (29/07/2026, migration 0069): boletos@ → Worker.
+  // casado = entrou sozinho (log); pendente = precisa do admin (atenção).
+  | 'boleto_casado'
+  | 'boleto_pendente';
+// 'critico' (0068): urgência do CASO — ex.: sla_parada promovida aos 7 dias.
+// (O NÍVEL caixa/log continua sendo do TIPO — NIVEL_POR_TIPO abaixo.)
+export type SeveridadeAviso = 'info' | 'atencao' | 'critico';
 
 /**
  * PODAR O SINO (item 6 do plano de automação, 28/07/2026) — inspiração: o HEY
@@ -85,11 +91,13 @@ export const NIVEL_POR_TIPO: Record<TipoAviso, NivelAviso> = {
   robo_mudo: 'atencao',
   ingestao_atrasada: 'atencao',
   nota_devolvida: 'atencao',
+  boleto_pendente: 'atencao',
   // Log: aconteceu, está registrado, não há o que decidir.
   estoque_acao: 'log',
   lote_concluido: 'log',
   resumo_descartes: 'log',
   envio_agendado: 'log',
+  boleto_casado: 'log',
 };
 
 /**
@@ -230,14 +238,39 @@ export async function gerarAvisosSlaParado(db: D1Database, agora: Date): Promise
       const gestor = nota.gestor_nome ?? 'gestor';
       const valorTxt =
         nota.valor != null ? `R$ ${(nota.valor / 100).toFixed(2).replace('.', ',')} ` : '';
+      // Escalonamento (diagnóstico 28/07, item 12): 48h avisa (atenção); aos
+      // 7 DIAS o caso vira CRÍTICO — borda vermelha, topo da caixa e da Mesa.
+      // Antes o aviso nascia e nunca mudava de tom: 24 avisos lidos e
+      // ignorados em produção. O dedupe é o mesmo (`sla_parada:<id>`), então
+      // o UPDATE abaixo promove o aviso EXISTENTE quando a nota cruza os 7d.
+      const critico = dias >= 7;
       await criarAviso(db, {
         tipo: 'sla_parada',
-        severidade: 'atencao',
-        titulo: `Nota parada há ${dias} dia${dias === 1 ? '' : 's'} com ${gestor}`,
-        descricao: `${emitente} — ${valorTxt}aguardando aprovação do gestor.`,
+        severidade: critico ? 'critico' : 'atencao',
+        titulo: critico
+          ? `${dias} dias parada com ${gestor} — cobre ou assuma`
+          : `Nota parada há ${dias} dia${dias === 1 ? '' : 's'} com ${gestor}`,
+        descricao: `${emitente} — ${valorTxt}aguardando aprovação do gestor.${critico ? ' Na Mesa, o bloco "Estou esperando" tem os botões Cobrar e Assumir.' : ''}`,
         chave: `sla_parada:${nota.id}`,
         payload: { nota_id: nota.id },
       });
+      if (critico) {
+        // criarAviso deduplica pela chave e NÃO altera aviso existente — a
+        // promoção pra crítico (e o refresh diário da contagem no título) é
+        // feita aqui, direto no aviso aberto. Idempotente: 1 UPDATE/dia.
+        await db
+          .prepare(
+            `UPDATE avisos SET severidade = 'critico',
+                    titulo = ?, atualizado_em = ?
+              WHERE chave = ? AND status = 'aberto'`
+          )
+          .bind(
+            `${dias} dias parada com ${gestor} — cobre ou assuma`,
+            agora.toISOString(),
+            `sla_parada:${nota.id}`
+          )
+          .run();
+      }
       criados += 1;
     }
     return criados;

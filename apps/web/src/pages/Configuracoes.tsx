@@ -86,6 +86,8 @@ const AVISOS_INFO: { tipo: TipoAviso; label: string; ajuda: string }[] = [
   { tipo: 'aplicacao_divergente', label: 'Peça fora da aplicação', ajuda: 'Item que sempre foi comprado pro mesmo modelo de caminhão apareceu pra outro — placa errada na nota, peça errada ou veículo novo' },
   { tipo: 'nota_devolvida', label: 'Aprovador devolveu a nota', ajuda: 'Alguém disse "não é minha" — indicando o responsável certo ou devolvendo pra sua triagem' },
   { tipo: 'envio_agendado', label: 'Notas enviadas sozinhas', ajuda: 'Resumo do que a janela de arrependimento mandou pro aprovador automaticamente' },
+  { tipo: 'boleto_casado', label: 'Boleto casado por email', ajuda: 'Boleto que chegou no boletos@ e casou sozinho com a nota (vira registro na aba Atividade)' },
+  { tipo: 'boleto_pendente', label: 'Boleto por email pendente', ajuda: 'Boleto que chegou por email mas não casou com nota nenhuma (ou ficou ambíguo/ilegível)' },
 ]
 
 interface Rascunho {
@@ -178,9 +180,14 @@ function AjustesGerais() {
     aplicacao_divergente: true,
     nota_devolvida: true,
     envio_agendado: true,
+    boleto_casado: true,
+    boleto_pendente: true,
   })
   // Item 1 — janela de arrependimento (minutos; '0' = desligada)
   const [janelaMin, setJanelaMin] = useState('0')
+  // Boletos por email (29/07): palavras de assunto que descartam direto
+  const [palavrasDescarte, setPalavrasDescarte] = useState<string[]>([])
+  const [novaPalavra, setNovaPalavra] = useState('')
 
   useEffect(() => {
     if (config) {
@@ -188,8 +195,30 @@ function AjustesGerais() {
       setVencDias(String(config.guia_vencimento_dias))
       setAvisos(config.avisos_ativos)
       setJanelaMin(String(config.janela_envio_min ?? 0))
+      setPalavrasDescarte(config.boletos_assuntos_descarte ?? [])
     }
   }, [config])
+
+  function adicionarPalavraDescarte() {
+    const p = novaPalavra.trim().toLowerCase()
+    if (p.length < 3 || p.length > 40) {
+      toast.error('A palavra precisa ter de 3 a 40 letras.')
+      return
+    }
+    if (palavrasDescarte.includes(p)) {
+      toast.error('Essa palavra já está na lista.')
+      return
+    }
+    setPalavrasDescarte((atual) => [...atual, p])
+    setNovaPalavra('')
+  }
+
+  function salvarPalavrasDescarte() {
+    salvar.mutate(
+      { boletos_assuntos_descarte: palavrasDescarte },
+      { onSuccess: () => toast.success('Lista de descarte salva.') },
+    )
+  }
 
   function salvarGuias() {
     const p = prefixo.trim().toUpperCase()
@@ -383,6 +412,62 @@ function AjustesGerais() {
             <button
               type="button"
               onClick={salvarJanela}
+              disabled={salvar.isPending}
+              className="btn-primary px-6"
+            >
+              {salvar.isPending ? 'Salvando…' : 'Salvar'}
+            </button>
+          </div>
+        </div>
+      </SecaoRecolhivel>
+
+      {/* Boletos por email (29/07): lista branca + palavras de descarte */}
+      <SecaoRecolhivel id="boletos-email" titulo="Boletos por email">
+        <div className="card p-6">
+          <p className="text-sm text-[var(--texto-2)]">
+            O que chega em <strong>boletos@boletosbluetransportes.com</strong> passa por 3 travas
+            fixas: só remetente da empresa, só boleto <strong>cujo pagador é a Barbieri/Blue</strong>{' '}
+            e só nota <strong>endereçada ao grupo</strong>. Aqui você edita a 4ª trava: emails cujo
+            ASSUNTO contenha alguma destas palavras vão direto pros descartados (sem aviso):
+          </p>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            {palavrasDescarte.map((p) => (
+              <span
+                key={p}
+                className="inline-flex items-center gap-1.5 rounded-full bg-[var(--fundo-sutil-2)] px-3 py-1 text-sm text-[var(--texto)]"
+              >
+                {p}
+                <button
+                  type="button"
+                  aria-label={`Remover ${p}`}
+                  onClick={() => setPalavrasDescarte((atual) => atual.filter((x) => x !== p))}
+                  className="text-[var(--texto-2)] transition-colors hover:text-red-600"
+                >
+                  <X size={13} className="inline align-[-0.15em]" />
+                </button>
+              </span>
+            ))}
+            <input
+              value={novaPalavra}
+              onChange={(e) => setNovaPalavra(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  adicionarPalavraDescarte()
+                }
+              }}
+              placeholder="nova palavra (Enter)"
+              className={`${inputClasses} w-48 border-[var(--separador)] focus:border-blue-400`}
+            />
+          </div>
+          <p className="mt-2 text-xs text-[var(--texto-2)]">
+            Ex.: "acerto" descarta "RES: ACERTO 6648 — MICHAEL". Mínimo 3 letras por palavra; a
+            comparação ignora maiúsculas.
+          </p>
+          <div className="mt-4 flex justify-end">
+            <button
+              type="button"
+              onClick={salvarPalavrasDescarte}
               disabled={salvar.isPending}
               className="btn-primary px-6"
             >

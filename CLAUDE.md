@@ -3250,6 +3250,391 @@ aceita localhost:3000, localhost:5173 e *.autorizanf.pages.dev).
       foi visto por mim** — a extensão do Chrome estava desligada nas
       configurações do Guilherme. O conserto do branco vem de LEITURA DO FONTE
       da biblioteca, não de tentativa e erro; falta a confirmação dele na tela.
+- [x] **Diagnóstico completo + Faixa 1 dos consertos** *(28/07/2026 — NO AR;
+  migration **0067** aplicada e registrada no remoto ANTES do deploy; API +
+  Pages com `--branch=main`, bundle conferido no ar)*. A auditoria pedida pelo
+  Guilherme ("erros de automação, conexão, design, lentidão") está em
+  **`DIAGNOSTICO_2026-07-28.md`** na raiz — 15 achados com evidência medida em
+  produção, 3 faixas por ganho÷esforço, e as DECISÕES dele registradas no topo
+  (pagamento é fora do sistema; vencimento chega por email/zap; sino: desligar
+  fornecedor_novo/divergencia/filial + aviso acionável vira tarefa; Estoque
+  ganha "não é minha"; WhatsApp segue manual). Nesta rodada saiu a **Faixa 1**
+  (6 consertos baratos):
+  - **Janela de arrependimento reagenda (bug)**: o agendamento só nascia no
+    cadastro/importação — nota que VOLTAVA pra 'recebida' (devolvida, reaberta,
+    editada) ficava parada pra sempre (produção: 42 recebidas, só 7 agendadas,
+    5 paradas há 8–15 dias). Agora o cron de 10 min tem **varredura de
+    resgate** (`resgatarSemAgendamento` em `lib/janela-envio.ts`): qualquer
+    'recebida' elegível sem `enviar_em` é agendada (mesmas regras: gestor
+    definido, fora da rota de estoque, fornecedor ok). A migration 0067 criou
+    **`notas.envio_cancelado`**: o "✕" do admin marca a flag e a varredura
+    respeita (senão o cancelar viraria briga infinita com o cron); reagendar
+    na mão limpa. **Efeito colateral esperado:** as ~35 notas travadas de
+    produção foram resgatadas e vão pro aprovador quando a janela (200 min)
+    vencer — o chip "⏱" aparece na lista e dá pra cancelar uma a uma.
+  - **Smart Placement** (`[placement] mode = "smart"` no wrangler.toml): o D1
+    mora em ENAM e cada consulta custava ~130 ms com o Worker no Brasil
+    (medido: health 105 ms vs health/db 235 ms). Confirmado ativo pelo header
+    `Cf-Placement`; o Cloudflare move o Worker sozinho depois de observar o
+    tráfego (não é imediato).
+  - **Rota `*` no App.tsx**: URL desconhecida (ex.: `/a-pagar` antigo) dava
+    tela branca + loop "Maximum update depth". Agora cai num 404 simples com
+    link pra Mesa (comprovado no navegador: zero erro no console).
+  - **Índices** (0067): `idx_tokens_nota (nota_id, criado_em)` — a
+    Mesa/esperando fazia varredura completa de tokens POR nota — e
+    `idx_notas_descartada_criada` — a lista ordenava com TEMP B-TREE.
+  - **Contraste (DESIGN.md exige 4,5:1)**: `--texto-2` #6b7480→**#5d6673**
+    (4,18→5,1 no fundo da página; cobre TODOS os rótulos secundários);
+    `--texto-3` agora é SÓ desabilitado/placeholder (comentário no token) — os
+    usos em DADO ("sem placa" da lista, "NF nº" e a régua do BlocoEsperando)
+    foram promovidos pra --texto-2; no escuro `--texto-3` #6b7480→#7d8694
+    (3,65→4,7 no card).
+  - **Guia gerada = PAGA (decisão do Guilherme)**: produção tinha 400
+    autorizadas e ZERO "enviada ao financeiro" — o pagamento real é guia +
+    banco, fora do sistema. Agora `POST /api/guias` marca as notas
+    **autorizadas** da guia como `enviada_financeiro` (transição guardada por
+    status — nota em guia PRÉ-aprovação segue o fluxo normal, pagamento nunca
+    pula aprovação; provado no e2e) + evento auditado com o nº da guia,
+    condicionado a `atualizada_em` (regerar guia NÃO duplica o evento —
+    provado). O rótulo do status virou **"Paga"** (`STATUS_LABEL`); o card
+    "Financeiro" do detalhe virou **"Pagamento"** com "Marcar como paga"
+    (avulso sem guia) e "Desfazer (voltar pra a pagar)". A fila "pra pagar" da
+    Mesa finalmente esvazia.
+  - **Vencimento na hora certa (decisão: boleto chega DEPOIS, por email/zap)**:
+    rota nova **`PUT /api/notas/:id/vencimento`** (aceita nota AUTORIZADA — o
+    PUT geral recusa de propósito; auditada) + campo de data inline no bloco
+    "Pra pagar" da Mesa (`VencimentoInline`): digitou → salvou → a fila
+    reordena (provado no navegador com toast e chip novo).
+  - **Validado:** tsc limpo (API+web), 18/18 suítes, e2e local completo
+    (resgate → cancelar respeitado pelo cron → reagendar limpa flag → envio
+    real com token; vencimento em autorizada 200/formato errado 400; guia →
+    paga + evento; regeração sem duplicar; pré-aprovação intocada; desfazer),
+    404 e Mesa conferidos no navegador com console limpo, `.env.local`
+    temporário APAGADO antes do build.
+- [x] **Diagnóstico 28/07 — Faixa 2 dos consertos** *(29/07/2026 — NO AR;
+  migration **0068** aplicada — o migrar.ps1 deu o crash conhecido DUAS vezes:
+  1ª a mentira do "_migrations não existe", 2ª o exit 255 que aplica mas não
+  registra → registrada à mão e conferida; API + Pages com `--branch=main`,
+  bundle conferido no ar após o cache da CDN)*. Os 5 itens que faltavam:
+  - **Bloco "Recusadas" na Mesa (item 10):** recusa é trabalho (corrigir e
+    reenviar, ou arquivar) e era invisível — 15 paradas em produção, uma há
+    15 dias. Bloco vermelho na Mesa com motivo à vista, mais velhas primeiro,
+    clique abre o detalhe. Entra no batch único do GET /api/mesa.
+  - **Sino podado + pendência só sai resolvendo (item 9, decisões dele):**
+    `fornecedor_novo`/`divergencia`/`filial` DESLIGADOS por padrão (0 resolvidos
+    em produção — era ruído que ensinou a ignorar o sino) e os **40 abertos
+    arquivados** em produção (ignorado, nada apagado). O **badge do sino agora
+    conta ABERTOS acionáveis**, não "não lidos" — 100% estavam lidos e 0
+    resolvidos, o "marcar lido" tinha virado a saída fácil (o otimista que
+    zerava o badge ao abrir a central foi removido). A Mesa lista os 6
+    primeiros acionáveis (crítico primeiro) com **Resolvido/Ignorar inline**.
+    Caixa de produção: 72 → 43.
+  - **"Não é minha" na Área do Estoque (item 7, aprovado por ele):** o Estoque
+    é o MAIOR decisor (109 autorizações) e não tinha saída pra nota errada.
+    Rota `POST /api/estoque/:id/nao-e-minha` (destino gestor ativo OU
+    escritório): transição atômica, `rota_estoque=0` + gestor/motivo
+    `DEVOLVIDA` (ref "Estoque — Nome"), `envio_cancelado=0` (a janela manda o
+    link sozinha depois). **A fila do estoque ganhou guards** (`gestor_id IS
+    NULL` + `motivo != 'DEVOLVIDA'`) — sem eles o OR do fornecedor puxava a
+    nota devolvida de volta pra fila (provado no e2e com fornecedor
+    rota_estoque=1). Aviso tipo `nota_devolvida` (não `estoque_acao`, que é
+    log — devolução sem destino PRECISA aparecer como pendência). UI: o mesmo
+    `NaoEMinha` das páginas do aprovador, no card expandido; a `/fila` devolve
+    `aprovadores`. Fluxo completo provado pela UI (clique → toast → card some
+    → banco com gestor-norte/rota 0/DEVOLVIDA).
+  - **Escalonamento de cobrança (item 12; migration 0068):** severidade
+    ganhou **'critico'** (CHECK estendido — 6ª recriação de avisos, baseada na
+    0065). O `sla_parada` nasce 'atencao' às 48h e é **promovido a crítico aos
+    7 dias** (título vira "N dias parada com X — cobre ou assuma", refresh
+    diário idempotente via UPDATE pós-criarAviso, que deduplica e não altera).
+    Nível continua por TIPO (caixa/log); severidade é a urgência do CASO — em
+    `routes/avisos.ts` severidade crítica promove o `nivel` mandado ao front
+    (borda vermelha + topo sem o front saber da regra) e entra no ORDER BY.
+  - **5 telas migradas pro React Query (item 8):** FornecedorDetalhe (as 5
+    requisições frias por visita viraram cache: `useFornecedorDetalhe`/
+    `useNotasFornecedor` + `useGestores`/`useCategorias` compartilhados; form
+    preenche por effect com guard por id pra refetch não sobrescrever
+    digitação), AreaEstoque (`useFilaEstoque`, mutações editam o cache
+    in-place), ContasRecorrentes, LoteDetalhe e ListaNotas (categorias do
+    cache — era a requisição DUPLICADA medida). ItensCanonicos já usava React
+    Query (falso positivo da contagem — os useEffect eram debounce).
+  - **Validado:** tsc limpo (API+web), 18/18 suítes; e2e local completo
+    (devolução com destino e sem, fila não puxa de volta, avisos com
+    severidade certa, Mesa com recusadas+acionáveis, contador contando
+    abertos com tudo lido, escalonamento nascendo crítico com o título novo,
+    Resolvido inline da Mesa gravando 'resolvido' no banco); navegador com
+    console limpo em todos os fluxos; seeds limpos (⚠️ eventos_auditoria tem
+    FK — apagar eventos antes das notas); `.env.local` APAGADO antes do
+    build.
+- [x] **Diagnóstico 28/07 — Faixa 3 (FECHA o diagnóstico)** *(29/07/2026 — NO
+  AR; SEM migration; API + Pages com `--branch=main`, bundle conferido)*:
+  - **Sugestões de regra do histórico (item 14):** o motor de regras estava
+    parado (1 regra, 0 auto) porque escrever regra do zero é trabalho. Rota
+    **`GET /api/regras/sugestoes`**: fornecedor com **5+ notas decididas, ZERO
+    recusas e ZERO ressalvas**, sem regra ativa apontando pra ele, ativo e
+    fora da rota de estoque → vira sugestão com **teto = maior valor
+    histórico (boleto incluso**, mesma régua do freio da auto-aprovação —
+    provado no e2e: boleto 52000 > valor 45000 → teto 52000; fornecedor com 1
+    recusa ficou de fora). Na tela Regras, card azul "Sugestões do seu
+    histórico" com **"Usar esta sugestão"** que só PRÉ-PREENCHE o formulário
+    (nome, CNPJ, auto+teto) — revisar, testar no histórico e salvar continua
+    manual, e o kill switch global continua mandando. O select de fornecedor
+    ganhou fallback pra CNPJ fora da lista (não some calado).
+  - **POST /notas mais rápido (item 12, conservador):** política + regras +
+    frota viraram **Promise.all** (3 idas em série → 1 tempo de ida); o
+    duplo-check anti-cascata **reusava a 2ª carga idêntica de regras do
+    banco** — agora reusa a 1ª; a checagem de fornecedor pros avisos
+    (jaTem + possivelFilial) também paralelizada. Total: ~5 idas a menos por
+    cadastro. O grosso já tinha sido o Smart Placement (Faixa 1); cadastro de
+    XML completo provado no e2e depois da mudança (parser, motivo POR_UF,
+    status recebida). O redesenho em batches do handler inteiro (959 linhas)
+    foi deliberadamente NÃO feito — risco alto, ganho marginal pós-placement.
+  - **Lista de notas 13 → 10 colunas (item 13, reversível):** TIPO entrou na
+    célula do número (sufixo pequeno); UF e "Emitida em" viraram TOOLTIP do
+    número (e seguem nos filtros e no detalhe). NUM_COLUNAS 12→9. Nenhuma
+    fonte mudou; linha continua 53px. **O julgamento final é do Guilherme**
+    (o diagnóstico pedia "com ele olhando" — está fácil de reverter).
+  - **Validado:** tsc limpo (API+web), 18/18 suítes; e2e local (sugestões com
+    a régua provada nos dois lados, cadastro XML completo pós-batching,
+    prefill do formulário com toast e select mostrando o CNPJ); navegador com
+    console limpo (10 colunas + tooltip conferidos, card de sugestões
+    renderizado); `.env.local` APAGADO antes do build; deploy API+Pages,
+    health 200, `/api/regras/sugestoes` 401 sem sessão. **As 3 faixas do
+    DIAGNOSTICO_2026-07-28.md estão concluídas.** Restam do item 15
+    (miudezas, aceitas sem ação): Mesa com 3 requests paralelos na abertura
+    (linter+esperando são rotas próprias — juntar renderia pouco) e 33
+    'recebida' antigas sem motivo_roteamento (cosmético).
+- [x] **Poda de recursos com uso ZERO (análise geral de 29/07)** *(29/07/2026 —
+  NO AR; SÓ frontend, sem migration. Medição de produção: 517 notas e cada
+  recurso contado — rateio 0, tags 0, comentários 0, gravações de voz 0)*.
+  Confirmado item a item com o Guilherme (ele MANTEVE a tela Contas
+  recorrentes e o checkbox "recorrente"):
+  - **Cards "Rateio" e "Anotações internas" do DetalheNota** agora só aparecem
+    se a nota TIVER dado gravado (nota antiga com rateio/tag segue visível);
+    rotas e dados intactos.
+  - **Voz do aprovador desligada**: `MODO_RESPOSTA_INICIAL = 'texto'` em
+    `PaginaGestor.tsx` — recusar/ressalvar abre DIRETO no campo de texto (um
+    toque a menos). Religar = trocar pra 'escolha'; todo o pipeline
+    (gravador, Whisper, R2, player) continua no código.
+  - Validado no navegador (detalhe sem os cards, recusa direto no textarea,
+    console limpo), deploy só do site com `--branch=main`, bundle conferido.
+  - **Pendentes de decisão dele (da mesma análise):** domínio pro "boleto por
+    email → vencimento automático" (plano pronto: Email Routing grátis +
+    handler no próprio Worker; recomendei comprar domínio dedicado ~R$60/ano —
+    opção b); auto-aprovação (12 sugestões na tela Regras; recomendei começar
+    por Open Tech/Dagoberto/Thermo/Wendler, tetos ≤R$900); categorizar o
+    gasto (2/517 com categoria — 3 lentes do Custo cegas); PIN nos 7
+    aprovadores sem PIN.
+- [x] **BOLETO POR EMAIL → vencimento automático** *(29/07/2026 — NO AR;
+  migration **0069**; domínio novo **boletosbluetransportes.com** comprado
+  pelo Guilherme na conta Cloudflare)*. Decisões dele na conversa: auto-
+  aprovação RECUSADA (não oferecer de novo); boletos chegam TODOS no email
+  dele via 3 listas de distribuição do Outlook; sistema recebe tudo e filtra.
+  - **Infra:** Email Routing habilitado no domínio; regra
+    `boletos@boletosbluetransportes.com` → Worker `autorizanf-api`
+    (action worker); catch-all = drop. Criado via `wrangler email routing`
+    (comando beta).
+  - **`lib/boleto.ts`** (21 testes, `testa-boleto` — npm test = 19 suítes):
+    decodifica a LINHA DIGITÁVEL por regra, sem IA — módulo 10 nos 3 campos,
+    valor = 10 últimos dígitos JÁ em centavos, vencimento pelo fator (testa a
+    base antiga 07/10/1997 E a nova 22/02/2025=1000, janela de plausibilidade
+    ±). Arrecadação 48 dígitos: valor do código, vencimento por regex do
+    texto. CNPJ do beneficiário = qualquer CNPJ fora da raiz Barbieri (mesmo
+    truque da DANFSe).
+  - **`lib/email-boletos.ts`** (processador): postal-mime; allowlist **SÓ pelo
+    ENVELOPE** (meta.from @bluetransportes.com.br — o cabeçalho From interno é
+    forjável, PROVADO no e2e; por isso a regra do Outlook deve ser
+    ENCAMINHAR, nunca "redirecionar", que preserva o envelope do fornecedor);
+    dedupe por SHA-256 do anexo (`email_anexos`); XML → MESMO funil do robô
+    (`processarXmlImportado`, userAgent 'boleto-email'); PDF com linha
+    digitável → casa por CNPJ+valor com nota recebida/enviada/autorizada →
+    COALESCE preenche vencimento/valor/boleto_r2_key (nunca sobrescreve o que
+    o admin pôs) + evento + aviso; 0 candidatas → aviso pendente; 2+ → aviso
+    ambíguo (NÃO escolhe sozinho); PDF sem linha → só registro. Auditoria
+    integral em `emails_recebidos`. **Email NUNCA decide nada** (não aprova,
+    não paga, não muda valor de nota).
+  - **Avisos novos** (0069 recria avisos, 7ª vez, base 0068):
+    `boleto_casado` (nível LOG) e `boleto_pendente` (ATENÇÃO); rótulos no
+    sino/Configurações.
+  - **Rota de teste/reprocesso:** `POST /api/importar/email-teste` (X-API-Key
+    do robô; corpo = MIME cru, headers x-mail-from/x-mail-to) — o Email
+    Routing não tem gatilho local; foi assim que o e2e rodou.
+  - **Validado:** 21 testes novos + suíte 19/19; e2e local (MIME com PDF de
+    boleto sintético gerado por pdf-lib): casou (venc 05/08 + valor + PDF na
+    nota + aviso log), dedupe (2º envio = duplicado), allowlist (envelope
+    gmail → ignorado sem abrir), órfão (aviso atenção com CNPJ/valor).
+    Migration 0069 aplicada e registrada no remoto (o migrar.ps1 deu o exit
+    255 de sempre — registrada à mão), deploy API+Pages `--branch=main`,
+    health 200.
+  - **1º EMAIL REAL processado em produção (29/07, minutos após o deploy)** —
+    o Guilherme encaminhou um email da PERIM com 4 anexos: imagem ignorada,
+    **XML da NF-e 135953 ENTROU sozinho** (R$ 2.901,24), DANFE reconhecido
+    como não-boleto, e o boleto ficou pendente — revelando os 2 casos reais
+    que o casamento v1 não cobria: **boleto PARCELADO** (R$ 967,08 = nota ÷ 3)
+    e **cobrança TERCEIRIZADA** (CNPJ do beneficiário ≠ emitente). **v2 no ar
+    na mesma hora:** 2º estágio de casamento por **NÚMERO DA NOTA** (extraído
+    do assunto/nome do arquivo/texto — `numerosCandidatos`) confirmado pela
+    **prova matemática** `valorExplicaNota` (valor igual OU divide a nota em
+    2..24 parcelas EXATAS, centavos inteiros, sem tolerância). Parcela NÃO
+    grava `boleto_valor` (a fila a pagar somaria a parcela no lugar do total);
+    só vencimento + PDF; aviso diz "parcela de R$ X — 1 de N". 28 testes no
+    testa-boleto; e2e local reproduziu o caso PERIM exato (casou como
+    parcela). Hash do boleto pendente apagado em produção + aviso arquivado →
+    **reencaminhar o mesmo email reprocessa** (XML/DANFE deduplicam, boleto
+    casa). Regra do Outlook dele ainda pendente.
+- [x] **Área BOLETOS no menu** *(29/07/2026 — NO AR; SEM migration; API +
+  web)*: tela `/boletos` (`pages/Boletos.tsx`, lazy; rota
+  `GET /api/emails/boletos` em `routes/emails.ts`, grupo operacional) — a
+  vitrine do que chegou no boletos@: **Casados com a nota** (verde, link pra
+  nota com vencimento), **Precisam de avaliação** (âmbar — sem nota/ambíguo/
+  ilegível), **XMLs que viraram nota** e **Descartados** (recolhido — imagens,
+  PDFs que não são boleto). Fonte: emails_recebidos + email_anexos. Leitura
+  pura; agir continua sendo pelo sino/nota. Item "Boletos" no menu principal.
+  **Contexto do dia (canal já em uso real):** o Power Automate FUROU a trava
+  de encaminhamento externo do M365 (a regra nativa do Outlook era bloqueada
+  com 550 5.7.520; o flow "Quando um novo email chegar → Encaminhar (V2)"
+  passa porque conta como envio do usuário) — 1º boleto real casou sozinho
+  (NF 13155 EDISON BARACIOLI, venc 27/08) e emails do time (gustavo@,
+  carlos.macedo@) já entram pela allowlist do domínio. Achados reais
+  registrados: fotos de comprovante (pagamento de chapa) chegam como JPEG e
+  são ignoradas — leitura de imagem é evolução possível; email de remetente
+  externo é barrado ANTES do registro (não aparece na área).
+  Validado: tsc API+web, tela conferida no navegador com seeds (4 seções +
+  link NF + console limpo), deploy API+Pages `--branch=main` (o deploy.ps1
+  abortou no warning cosmético PLUGIN_TIMINGS do stderr — build/publicação
+  concluídos na mão, bundle conferido no ar), rota 401 sem sessão.
+- [x] **Área Boletos — AÇÕES (ver/excluir/reprocessar/bloquear fornecedor)**
+  *(29/07/2026 — NO AR; migration **0070** aplicada e registrada no remoto
+  — exit 255 de sempre, registrada à mão; API + Pages `--branch=main`)*:
+  - **0070:** `email_anexos` ganhou `r2_key` (agora TODO anexo ≤10 MB é
+    guardado no R2 em `emails/{emailId}/…` — é o que permite ver/reprocessar)
+    + `cnpj_beneficiario`/`valor_centavos`/`vencimento` (dados lidos, pra tela
+    e pras ações) + tabela **`boleto_bloqueios`** (CNPJ bloqueado).
+  - **Rotas** (routes/emails.ts, grupo operacional): `GET /anexo/:hash` (ver o
+    arquivo, inline+nosniff), `DELETE /anexo/:hash` (excluir inútil — casado
+    não deixa), `POST /anexo/:hash/reprocessar` ("puxar de volta": roda o
+    arquivo guardado de novo — provado: boleto órfão casou depois que a nota
+    chegou), `POST /anexo/:hash/descartar` {bloquear_fornecedor} (marca
+    descartado_manual + arquiva o aviso pendente + opcionalmente bloqueia o
+    CNPJ), `GET/DELETE /bloqueios` (desbloquear).
+  - **Processador:** checa `boleto_bloqueios` ANTES do casamento — boleto de
+    CNPJ bloqueado vira resultado 'bloqueado' (descartados), SEM aviso.
+  - **UI (Boletos.tsx):** botões Ver (fetch+blob) / Reprocessar / Descartar
+    (confirmação inline com checkbox "bloquear o fornecedor CNPJ X") /
+    Excluir (confirmação), card "Fornecedores bloqueados" com Desbloquear.
+  - **2 bugs pegos no e2e:** (1) o regex de CNPJ do beneficiário aceitava um
+    PEDAÇO da linha digitável como CNPJ — agora `normalizarCnpjValido` (DV
+    obrigatório) + fronteira de dígito (lookbehind/lookahead); (2) **D1 limita
+    o padrão de LIKE a 50 BYTES** ("LIKE pattern too complex") — o pattern com
+    prefixo+UUID estourava; ficou só `%uuid%` (38). Regra que fica: LIKE no
+    D1 com bind longo = conferir os 50 bytes.
+  - **Validado:** 29 testes no testa-boleto (19/19 suítes), e2e local do ciclo
+    inteiro (órfão com r2_key+dados → Ver 200 pdf → nota chega → Reprocessar
+    casa → Descartar+bloquear → boleto novo do CNPJ vira 'bloqueado' sem aviso
+    → Desbloquear → Excluir some), UI conferida no navegador (console limpo),
+    seeds limpos, `.env.local` APAGADO, deploy conferido no ar.
+- [x] **"Acerto"/"Reembolso" de motorista nunca mais é pendência de boleto**
+  *(29/07/2026 — NO AR; SEM migration; API + web)*. Medido em produção: as
+  **7 pendências** existentes em `boleto_pendente` eram TODAS recibo de
+  viagem de motorista ("RES: ACERTO 6648-...", "RES: Reembolso de acertos"),
+  não boleto de fornecedor — chegam como foto/scan sem texto, por isso
+  "ilegível". `assuntoDeAcerto()` em `email-boletos.ts` detecta "acerto" ou
+  "reembolso" no ASSUNTO (case-insensitive) e descarta ANTES de tentar ler o
+  PDF — resultado `descartado_auto:acerto`, sem aviso nenhum, email original
+  intacto na caixa de quem mandou. As 7 pendências antigas foram migradas por
+  SQL direto (`resultado='descartado_auto:acerto'`, avisos correspondentes
+  arquivados) — produção conferida: 0 pendências, 7 nos descartados. Rótulo
+  bonito na tela Boletos. tsc limpo, 19/19 suítes, deploy API+Pages
+  `--branch=main`, bundle conferido no ar.
+- [x] **Filtro ROBUSTO do email de boletos (lista branca)** *(29/07/2026 — NO
+  AR; SEM migration; API + web. Decisões do Guilherme na conversa: "nada que
+  não seja boleto PARA a Barbieri ou nota PARA a Barbieri deve entrar")*:
+  - **Boleto — prova do pagador** (`ehPagadorBarbieri` em lib/boleto.ts): só
+    passa boleto com o CNPJ da raiz 07063949 impresso OU o nome
+    (BARBIERI/BLUE TRANSPORTES) no texto do PDF. Sem prova →
+    `descartado_auto:nao_barbieri`, com registro, sem aviso.
+  - **XML — destinatário do grupo** (opt `exigirDestinatarioGrupo` em
+    processarXmlImportado, ligado nos DOIS caminhos de email): NF-e cujo
+    dest/CNPJ não começa com raiz do grupo → lixeira da importação
+    (`nao_destinatario`, recuperável 90 dias), sem aviso. Fecha o furo achado
+    na investigação: o caminho do email não tem o header X-Empresa-Cnpj do
+    robô, então a checagem antiga nunca rodava. XML sem <dest> passa (não dá
+    pra provar — documentado).
+  - **Assuntos de descarte EDITÁVEIS**: config `boletos_assuntos_descarte`
+    (default acerto+reembolso; 3–40 chars, máx 30) substitui o hardcode de
+    acerto — lida por `assuntoNaListaDeDescarte` no processador (resultado
+    `descartado_auto:assunto`). Seção **"Boletos por email"** em Configurações
+    (chips com ✕ + adicionar por Enter). PUT /api/configuracoes valida.
+  - **Bônus:** rótulos novos na tela Boletos pros 3 resultados.
+  - **Validado:** 34 testes no testa-boleto (5 novos da lista branca), 19/19
+    suítes, tsc API+web; e2e local das 4 travas (boleto sem Barbieri →
+    descartado; com Barbieri → flui; palavra "chapa" adicionada por PUT →
+    assunto descartado; XML com dest 99888777000166 → lixeira com motivo
+    certo); seção de Configurações conferida no navegador (chips carregando a
+    lista salva, Enter adiciona, console limpo); deploy API+Pages
+    `--branch=main`, bundle conferido no ar.
+- [x] **SP (0002) atrasada + a "hora perdida" do robô + bloqueio de carga no
+  upload manual** *(29/07/2026 — resolvido no dia; robô local + API no ar)*.
+  Relato do Guilherme: NF-e de 27/07 no KMM mas não no sistema (SC ok, SP não).
+  - **Diagnóstico (medido):** filial 0002 com **968 NSUs de atraso** (ultNSU
+    477.029 vs maxNSU 477.997) — KMM consumindo na frente. E a recuperação
+    andava METADE do possível: a cota de 20 consNSU/h da SEFAZ é por **janela
+    MÓVEL de 60 min** — a rodada horária seguinte caía 1 min dentro da janela
+    anterior, tomava 656 e perdia a hora (padrão 20/zero/20/zero no log).
+  - **Consertos no robô local:** (1) `baixar-nfe.ps1` — ao esgotar o teto
+    LIMPO, marca o próprio `bloqueado-ate` (+65min): a rodada seguinte dentro
+    da janela PULA sem queimar 656; (2) **tarefa agendada de 60 → 70 min**
+    (`Set-ScheduledTask`, Repetition PT1H10M — a RepetitionDuration não aceita
+    TimeSpan::MaxValue, usar dias finitos). Efeito: ~410 docs/dia de
+    recuperação vs ~211 novos/dia → atraso zera em ~5 dias e não reabre. A
+    recuperação é cronológica: as notas antigas caem primeiro.
+  - **Resgate imediato:** ZIP do KMM (183 XML) via `importar-lote-zip.ps1
+    -DataMinima 2026-07-27` → **15 entraram** (as que faltavam), 147
+    filtradas, 21 duplicadas, 0 erros.
+  - **Notas de carga (Barbieri transportadora):** scan dos 269 snapshots de
+    upload manual = **0 notas de carga dentro** (252 dest=grupo, 17 sem
+    <dest> — CT-e/PDF); o que ele viu era provavelmente o bug antigo da fila
+    /p/ (corrigido 26/07). Mesmo assim o buraco preventivo foi fechado:
+    `POST /api/notas` e `/analisar` agora RECUSAM NF-e XML com destinatário
+    fora da raiz 07063949 (`RAIZES_GRUPO` em notas.ts, espelho do
+    RAIZES_PROPRIAS de importar.ts) com erro claro "é carga transportada" —
+    o robô e o email já barravam; o upload manual/lote era o único caminho
+    aberto. Deploy da API feito (19/19 suítes).
+- [x] **Boleto: DV geral (mata o valor absurdo) + ver boleto/NF/DANFE na tela**
+  *(29/07/2026 — NO AR; SEM migration; API + Pages `--branch=main`, bundle
+  `index-SfXK76C0.js` conferido no ar)*. Relato do Guilherme: chegou um **DANFE
+  de garantia** (que por lógica não tem boleto) e o sistema leu como boleto de
+  **R$ 4.425.501,00** (o real era R$ 4.139,51).
+  - **Causa raiz:** `lerLinhaDigitavel` varre janelas de 40–80 dígitos e testava
+    todo recorte de 47, conferindo SÓ os 3 DVs de campo (módulo 10) — fracos
+    (1/10 cada). Num DANFE cheio de número (chave de 44 dígitos + protocolo +
+    valores), um pedaço aleatório passava por coincidência e os 10 últimos
+    dígitos viravam o "valor" (0442550100 = R$ 4.425.501,00). **Faltava o DV
+    GERAL** — o módulo 11 sobre as 43 posições do código de barras, que é a
+    trava de verdade.
+  - **Correção:** `modulo11Barra()` em `lib/boleto.ts` + validação no
+    `decodificarBancario` (reconstrói o código de barras 44 do layout FEBRABAN
+    — banco+moeda, DV geral, fator+valor, 3 campos livres — e confere o DV da
+    posição 5). Belt-and-suspenders: `casarBoletoPdf` reconhece DANFE por texto
+    (`/DANFE|DOCUMENTO AUXILIAR DA NOTA FISCAL/i`) e nem tenta ler boleto. O
+    boleto ruim de produção some ao clicar **Reprocessar** (vira
+    `pdf_sem_linha_digitavel` → descartados).
+  - **Visualização (pedido junto):** cada linha da área Boletos agora tem
+    **"Ver boleto"** (arquivo do email) **e "Ver NF"** quando há nota casada —
+    abre o **DANFE** se a nota tem (`nota_tem_danfe`), senão o documento
+    original (PDF). Os **XMLs que viraram nota** passaram a guardar o `nota_id`
+    (o ingestor de XML do email agora devolve `nota_id`; captado em
+    `email_anexos.nota_id`) e mostram **"Ver NF" (DANFE) em vez do XML cru** — o
+    "Ver" do XML foi escondido. Backend: `GET /api/emails/boletos` devolve
+    `nota_tem_danfe`/`nota_arquivo_r2_key`; helper `caminhoArquivoNota` no front.
+  - **Validado:** `modulo11Barra` + reconstrução conferidos contra o layout
+    FEBRABAN e por linha sintética auto-consistente (o gerador do teste calcula
+    o DV geral); **testa-boleto 37/37** (novos: DV geral válido decodifica, DV
+    geral trocado rejeita, sopa de números de DANFE não vira boleto),
+    **19/19 suítes**, tsc limpo (API+web), build limpo. Deploy API + Pages,
+    health/DB 200 (9 gestores). ⚠️ A prova final com boleto REAL (o PERIM etc.)
+    é o Guilherme reenviar/reprocessar — a decodificação segue o padrão
+    FEBRABAN, então boleto de verdade continua casando.
 - [ ] **Depois:** repositório GitHub + CI/CD (ainda não criado — só git
   local).
 

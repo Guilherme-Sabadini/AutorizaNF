@@ -25,6 +25,12 @@ export interface Configuracoes {
    * ao kill switch da auto-aprovacao, ligar e decisao do dono.
    */
   janela_envio_min: number;
+  /**
+   * Boletos por email (29/07): ASSUNTO que contém qualquer destas palavras é
+   * descartado direto (recibo de motorista etc.) — sem aviso, com registro.
+   * Editável em Configurações; minúsculas, comparação case-insensitive.
+   */
+  boletos_assuntos_descarte: string[];
   /** Liga/desliga cada tipo de aviso do sino */
   avisos_ativos: Record<TipoAviso, boolean>;
   /**
@@ -41,12 +47,17 @@ export const CONFIG_PADRAO: Configuracoes = {
   prazo_aprovador_horas: 48,
   auto_aprovacao_ativa: false,
   janela_envio_min: 0,
+  boletos_assuntos_descarte: ['acerto', 'reembolso'],
   login_mestre_ativo: true,
   avisos_ativos: {
     duplicata: true,
-    filial: true,
+    // Diagnóstico 28/07 (decisão do Guilherme): filial, divergencia e
+    // fornecedor_novo nasceram ligados e ele NUNCA resolveu nenhum (40
+    // abertos, 100% lidos e ignorados) — viraram ruído que ensinou a ignorar
+    // o sino. Desligados por padrão; religa em Configurações se mudar de ideia.
+    filial: false,
     nome_parecido: true,
-    divergencia: true,
+    divergencia: false,
     fornecedor_bloqueado: true,
     sla_parada: true,
     conta_recorrente: true,
@@ -55,7 +66,7 @@ export const CONFIG_PADRAO: Configuracoes = {
     troca_precipitada: true,
     preco_acima_padrao: true,
     preco_acordado_furado: true,
-    fornecedor_novo: true,
+    fornecedor_novo: false, // desligado 28/07 (decisão do Guilherme, ver `filial`)
     robo_mudo: true,
     ingestao_atrasada: true,
     resumo_descartes: true,
@@ -64,6 +75,8 @@ export const CONFIG_PADRAO: Configuracoes = {
     aplicacao_divergente: true,
     nota_devolvida: true,
     envio_agendado: true,
+    boleto_casado: true,
+    boleto_pendente: true,
   },
 };
 
@@ -90,6 +103,8 @@ export const TIPOS_AVISO = [
   'aplicacao_divergente',
   'nota_devolvida',
   'envio_agendado',
+  'boleto_casado',
+  'boleto_pendente',
 ] as const;
 
 /** Prefixo canônico: 1–8 caracteres A–Z/0–9, maiúsculo. null se inválido. */
@@ -130,6 +145,14 @@ export async function lerConfiguracoes(db: D1Database): Promise<Configuracoes> {
       } else if (linha.chave === 'janela_envio_min') {
         if (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 1440) {
           config.janela_envio_min = v;
+        }
+      } else if (linha.chave === 'boletos_assuntos_descarte') {
+        if (Array.isArray(v)) {
+          config.boletos_assuntos_descarte = v
+            .filter((x): x is string => typeof x === 'string')
+            .map((x) => x.trim().toLowerCase())
+            .filter((x) => x.length >= 3 && x.length <= 40)
+            .slice(0, 30);
         }
       } else if (linha.chave === 'auto_aprovacao_ativa') {
         if (typeof v === 'boolean') config.auto_aprovacao_ativa = v;

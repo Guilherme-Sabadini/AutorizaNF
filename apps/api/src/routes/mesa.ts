@@ -184,6 +184,9 @@ mesaRouter.get('/', async (c) => {
     pagarTotal,
     lixeiraRes,
     avisosRes,
+    recusadasLista,
+    recusadasTotal,
+    avisosAcionaveis,
   ] = await c.env.DB.batch([
     // Bloco 1 — esperando VOCÊ: as mais velhas primeiro
     c.env.DB.prepare(
@@ -227,6 +230,27 @@ mesaRouter.get('/', async (c) => {
     c.env.DB.prepare(
       `SELECT COUNT(*) AS q FROM avisos
         WHERE status = 'aberto' AND tipo NOT IN (${TIPOS_LOG_SQL})`
+    ),
+    // Bloco NOVO (diagnóstico 28/07, item 10) — RECUSADAS: recusa é trabalho
+    // (corrigir e reenviar, ou arquivar), e nenhuma tela as mostrava como
+    // pendência (produção tinha 15 paradas, uma há 15 dias). Mais velhas
+    // primeiro, com o motivo à vista.
+    c.env.DB.prepare(
+      `SELECT id, emitente_nome, valor, motivo_recusa, respondida_em, atualizada_em
+         FROM notas WHERE status = 'recusada' AND descartada = 0
+        ORDER BY COALESCE(respondida_em, atualizada_em) ASC LIMIT 8`
+    ),
+    c.env.DB.prepare(
+      `SELECT COUNT(*) AS q, COALESCE(SUM(COALESCE(valor, 0)), 0) AS soma
+         FROM notas WHERE status = 'recusada' AND descartada = 0`
+    ),
+    // Item 9 (28/07): aviso acionável vira TAREFA — a Mesa lista os primeiros
+    // (crítico antes, depois os mais antigos) pra resolver dali mesmo.
+    c.env.DB.prepare(
+      `SELECT id, tipo, severidade, titulo, criado_em FROM avisos
+        WHERE status = 'aberto' AND tipo NOT IN (${TIPOS_LOG_SQL})
+        ORDER BY CASE severidade WHEN 'critico' THEN 0 ELSE 1 END, criado_em ASC
+        LIMIT 6`
     ),
   ]);
 
@@ -275,6 +299,16 @@ mesaRouter.get('/', async (c) => {
     revisar: {
       lixeira: Number((lixeiraRes.results?.[0] as { q: number } | undefined)?.q ?? 0),
       avisos: Number((avisosRes.results?.[0] as { q: number } | undefined)?.q ?? 0),
+      // Item 9: os primeiros acionáveis, pra resolver direto da Mesa
+      avisos_lista: (avisosAcionaveis.results ?? []) as Array<Record<string, unknown>>,
+    },
+    recusadas: {
+      total: Number((recusadasTotal.results?.[0] as { q: number } | undefined)?.q ?? 0),
+      soma: Number((recusadasTotal.results?.[0] as { soma: number } | undefined)?.soma ?? 0),
+      notas: ((recusadasLista.results ?? []) as Array<Record<string, unknown>>).map((n) => ({
+        ...n,
+        dias_paradas: idadeDias((n.respondida_em ?? n.atualizada_em) as string | null),
+      })),
     },
   });
 });

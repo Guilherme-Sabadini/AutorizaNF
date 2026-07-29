@@ -23,6 +23,7 @@ import { normalizarCnpj, normalizarCnpjValido } from '../lib/cnpj';
 import { escolherPlacaComFrota, calcularPlacaAusente } from '../lib/placa';
 import { carregarFrota } from '../lib/frota';
 import { filtrarNfeCombustivel } from '../lib/filtro-nfe';
+import { processarEmailBoletos } from '../lib/email-boletos';
 import { criarAviso, gerarAvisoPrecoEntrada, gerarAvisoAcordadoFurado, gerarAvisoFornecedorNovo } from '../lib/avisos';
 import {
   autoAprovarSePermitido,
@@ -221,6 +222,13 @@ export type OpcoesImportacao = {
   waitUntil: (p: Promise<unknown>) => void;
   /** true = recuperação da lixeira: pula os filtros de descarte. */
   ignorarFiltros?: boolean;
+  /**
+   * Lista branca do EMAIL (29/07): exige que o destinatário da nota seja da
+   * raiz do grupo (RAIZES_PROPRIAS) mesmo SEM o header X-Empresa-Cnpj — o
+   * caminho do email não tem certificado pra dizer "quem somos", então a
+   * régua é a raiz. Nota endereçada a outro CNPJ → lixeira (nao_destinatario).
+   */
+  exigirDestinatarioGrupo?: boolean;
 };
 
 export type ResultadoImportacao =
@@ -408,6 +416,28 @@ export async function processarXmlImportado(
     }
 
     const destinatarioCnpj = 'destinatario_cnpj' in dados ? dados.destinatario_cnpj : null;
+
+    // Lista branca do EMAIL: destinatário precisa ser da raiz do grupo.
+    // (O caminho do robô já cobre isso pelo header do certificado, abaixo.)
+    if (
+      opts.exigirDestinatarioGrupo &&
+      destinatarioCnpj &&
+      !RAIZES_PROPRIAS.some((raiz) => destinatarioCnpj.startsWith(raiz))
+    ) {
+      const descarteId = await registrarDescarte(env, bytes, {
+        ...baseDescarte,
+        categoria: 'nao_destinatario',
+        motivo: `destinatario ${destinatarioCnpj} fora do grupo (chegou por email)`,
+        destinatario_cnpj: destinatarioCnpj,
+      });
+      return {
+        resultado: 'ignorada',
+        motivo: 'nao_somos_destinatario',
+        detalhe: `destinatário ${destinatarioCnpj} não é do grupo`,
+        descarte_id: descarteId,
+      };
+    }
+
     const nossoCnpj = normalizarCnpj(opts.empresaCnpjHeader ?? '');
     if (nossoCnpj && destinatarioCnpj && destinatarioCnpj.slice(0, 8) !== nossoCnpj.slice(0, 8)) {
       const descarteId = await registrarDescarte(env, bytes, {
@@ -1130,6 +1160,46 @@ importarRouter.post('/rodada-dfe', async (c) => {
   };
   const resumos = await executarRodadaDfe(c.env, ingestorDfe(c.env, waitUntil));
   return c.json({ ok: true, cnpjs: resumos.length, resumos });
+});
+
+// POST /api/importar/email-teste — simula a chegada de um email no
+// boletos@ (Email Routing não tem gatilho local): corpo = MIME cru, headers
+// x-mail-from / x-mail-to. Mesma chave X-API-Key do robô. Serve pro e2e local
+// e pra reprocessar um email problemático em produção sem esperar reenvio.
+importarRouter.post('/email-teste', async (c) => {
+  const raw = await c.req.arrayBuffer();
+  if (raw.byteLength === 0) return c.json({ ok: false, erro: 'Envie o MIME cru no corpo.' }, 400);
+  const waitUntil = (p: Promise<unknown>) => {
+    try {
+      c.executionCtx.waitUntil(p);
+    } catch {
+      void p;
+    }
+  };
+  await processarEmailBoletos(
+    c.env,
+    raw,
+    {
+      from: c.req.header('x-mail-from') ?? 'teste@bluetransportes.com.br',
+      to: c.req.header('x-mail-to') ?? 'boletos@boletosbluetransportes.com',
+    },
+    (bytes, nomeArquivo) =>
+      processarXmlImportado(c.env, bytes, {
+        nomeArquivo,
+        empresaCnpjHeader: null,
+        ip: null,
+        userAgent: 'boleto-email',
+        exigirDestinatarioGrupo: true,
+        waitUntil,
+      }).then((r) => ({
+        resultado: r.resultado,
+        nota_id: 'nota_id' in r ? r.nota_id : null,
+      }))
+  );
+  const registro = await c.env.DB.prepare(
+    'SELECT * FROM emails_recebidos ORDER BY criado_em DESC LIMIT 1'
+  ).first();
+  return c.json({ ok: true, email: registro });
 });
 
 export default importarRouter;

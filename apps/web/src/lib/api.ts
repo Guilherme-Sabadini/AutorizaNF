@@ -3034,6 +3034,24 @@ export interface MesaNotaPagar {
   boleto_vencimento: string | null
 }
 
+// Item 10 (28/07): recusa é trabalho — corrigir e reenviar, ou arquivar
+export interface MesaNotaRecusada {
+  id: string
+  emitente_nome: string | null
+  valor: number | null
+  motivo_recusa: string | null
+  dias_paradas: number
+}
+
+// Item 9 (28/07): aviso acionável vira tarefa — resolve direto da Mesa
+export interface MesaAviso {
+  id: string
+  tipo: string
+  severidade: string
+  titulo: string
+  criado_em: string
+}
+
 export interface Mesa {
   prazo_aprovador_horas: number
   /** Item 1 — janela de arrependimento em minutos (0 = desligada) */
@@ -3047,12 +3065,103 @@ export interface Mesa {
     sem_vencimento: number
     notas: MesaNotaPagar[]
   }
-  revisar: { lixeira: number; avisos: number }
+  revisar: { lixeira: number; avisos: number; avisos_lista: MesaAviso[] }
+  recusadas: { total: number; soma: number; notas: MesaNotaRecusada[] }
+}
+
+// ---------- Área Boletos (29/07): o que chegou no boletos@ ----------
+export interface AnexoEmail {
+  hash: string
+  nome: string | null
+  resultado: string | null
+  nota_id: string | null
+  criado_em: string
+  r2_key: string | null
+  cnpj_beneficiario: string | null
+  valor_centavos: number | null
+  vencimento: string | null
+  assunto: string | null
+  remetente: string | null
+  nota_numero: string | null
+  nota_emitente: string | null
+  boleto_vencimento: string | null
+  nota_tem_danfe: number | null
+  nota_arquivo_r2_key: string | null
+}
+
+export interface BoletoBloqueio {
+  cnpj: string
+  nome: string | null
+  criado_em: string
+}
+
+/** Caminho do arquivo do anexo (fetch autenticado + blob, padrão dos downloads). */
+export function caminhoAnexoEmail(hash: string): string {
+  return `/api/emails/anexo/${hash}`
+}
+
+export async function excluirAnexoEmail(hash: string): Promise<void> {
+  await requisitar(`/api/emails/anexo/${hash}`, { method: 'DELETE' })
+}
+
+export async function reprocessarAnexoEmail(
+  hash: string,
+): Promise<{ resultado: string; nota_id: string | null }> {
+  return requisitar(`/api/emails/anexo/${hash}/reprocessar`, { method: 'POST' })
+}
+
+export async function descartarAnexoEmail(
+  hash: string,
+  bloquearFornecedor: boolean,
+): Promise<{ bloqueado: string | null }> {
+  return requisitar(`/api/emails/anexo/${hash}/descartar`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ bloquear_fornecedor: bloquearFornecedor }),
+  })
+}
+
+export async function listarBloqueiosBoleto(): Promise<BoletoBloqueio[]> {
+  const d = await requisitar<{ ok: true; bloqueios: BoletoBloqueio[] }>('/api/emails/bloqueios')
+  return d.bloqueios
+}
+
+export async function desbloquearBoleto(cnpj: string): Promise<void> {
+  await requisitar(`/api/emails/bloqueios/${cnpj}`, { method: 'DELETE' })
+}
+
+export interface AreaBoletos {
+  resumo: {
+    total: number
+    casados: number
+    pendentes: number
+    xmls: number
+    emails_ignorados: number
+  } | null
+  casados: AnexoEmail[]
+  avaliar: AnexoEmail[]
+  xmls: AnexoEmail[]
+  descartados: AnexoEmail[]
+}
+
+export async function obterAreaBoletos(): Promise<AreaBoletos> {
+  return requisitar<{ ok: true } & AreaBoletos>('/api/emails/boletos')
 }
 
 export async function obterMesa(): Promise<Mesa> {
   const dados = await requisitar<{ ok: true } & Mesa>('/api/mesa')
   return dados
+}
+
+// Item 6 (28/07): o boleto chega DEPOIS, por email/WhatsApp — este é o campo
+// rápido da fila de pagamento (aceita nota já autorizada, ao contrário do PUT
+// geral). null limpa.
+export async function salvarVencimentoNota(id: string, vencimento: string | null): Promise<void> {
+  await requisitar(`/api/notas/${id}/vencimento`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ vencimento }),
+  })
 }
 
 // ---------- Item 2: "estou esperando" (aging de APROVAÇÃO) ----------
@@ -3173,6 +3282,11 @@ export function caminhoSnapshot(id: string): string {
 /** DANFE (documento auxiliar gerado do XML de NF-e) — abrir via blob protegido. */
 export function caminhoDanfe(id: string): string {
   return `/api/notas/${id}/danfe`
+}
+
+/** Documento ORIGINAL da nota (o arquivo que entrou — PDF ou XML). */
+export function caminhoArquivoNota(id: string): string {
+  return `/api/notas/${id}/arquivo`
 }
 
 /** (Re)gera o DANFE de uma nota XML de NF-e já cadastrada (botão do detalhe). */
@@ -3343,11 +3457,31 @@ export interface ItemEstoque {
   resumo_ia: string | null
 }
 
-export async function buscarFilaEstoque(): Promise<ItemEstoque[]> {
-  const dados = await requisitar<{ ok: true; fila: ItemEstoque[]; total: number }>(
+export interface FilaEstoque {
+  fila: ItemEstoque[]
+  /** Item 7 (28/07): aprovadores ativos pro "não é minha" do estoque */
+  aprovadores: { id: string; nome: string }[]
+}
+
+export async function buscarFilaEstoque(): Promise<FilaEstoque> {
+  const dados = await requisitar<{ ok: true; fila: ItemEstoque[]; total: number; aprovadores?: { id: string; nome: string }[] }>(
     '/api/estoque/fila',
   )
-  return dados.fila
+  return { fila: dados.fila, aprovadores: dados.aprovadores ?? [] }
+}
+
+/** Item 7 (28/07): o "não é minha" do estoque — destino null = devolver pro
+ *  escritório (triagem). */
+export async function naoEMinhaEstoque(
+  notaId: string,
+  destino: string | null,
+  observacao?: string,
+): Promise<{ destino_nome: string | null; sem_conhecimento: boolean }> {
+  return requisitar(`/api/estoque/${notaId}/nao-e-minha`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ destino, observacao: observacao || undefined }),
+  })
 }
 
 export async function autorizarEstoque(
@@ -3818,6 +3952,8 @@ export type TipoAviso =
   | 'aplicacao_divergente'
   | 'nota_devolvida'
   | 'envio_agendado'
+  | 'boleto_casado'
+  | 'boleto_pendente'
 export type SeveridadeAviso = 'info' | 'atencao'
 export type StatusAviso = 'aberto' | 'resolvido' | 'ignorado'
 
@@ -3986,6 +4122,8 @@ export interface Configuracoes {
   auto_aprovacao_ativa: boolean
   /** Item 1 — janela de arrependimento em MINUTOS (0 = desligada) */
   janela_envio_min: number
+  /** Boletos por email: palavras de ASSUNTO que descartam direto */
+  boletos_assuntos_descarte: string[]
   /** Liga/desliga cada tipo de aviso do sino */
   avisos_ativos: Record<TipoAviso, boolean>
   /** Entrada de emergência (senha mestre) ligada? (Fase de usuários) */
@@ -4286,6 +4424,24 @@ export interface RegraApi {
 /** Corpo de criação/edição — a regra inteira (o form manda tudo). */
 export type RegraCorpo = Omit<RegraApi, 'id' | 'criado_em' | 'atualizado_em' | 'ativa'> & {
   ativa?: boolean
+}
+
+// F3-14 (29/07): sugestão de regra a partir do histórico real — fornecedor
+// com 5+ decididas, 0 recusas/ressalvas e sem regra ativa. Só sugestão: o
+// botão pré-preenche o formulário; salvar continua manual.
+export interface SugestaoRegra {
+  cnpj: string
+  nome: string | null
+  decididas: number
+  valor_max: number
+  soma: number
+  ultima_em: string | null
+  teto_sugerido: number
+}
+
+export async function listarSugestoesRegra(): Promise<SugestaoRegra[]> {
+  const dados = await requisitar<{ ok: true; sugestoes: SugestaoRegra[] }>('/api/regras/sugestoes')
+  return dados.sugestoes
 }
 
 export async function listarRegras(): Promise<RegraApi[]> {
