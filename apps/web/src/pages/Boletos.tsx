@@ -4,12 +4,15 @@
 // REPROCESSAR ("puxar de volta" — ex.: a nota chegou depois do boleto) e
 // DESCARTAR com opção de BLOQUEAR o fornecedor (CNPJ do beneficiário nunca
 // mais gera pendência). Email continua nunca decidindo nada.
-import { useState } from 'react'
-import { CheckCircle, EnvelopeSimple, Eye, FileText, FileX, Prohibit, Question, Trash } from '@phosphor-icons/react'
+import { useEffect, useMemo, useState } from 'react'
+import { CheckCircle, EnvelopeSimple, Eye, FileText, FileX, Handshake, MagnifyingGlass, Prohibit, Question, Trash, X } from '@phosphor-icons/react'
 import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useAreaBoletos, useBloqueiosBoleto } from '../hooks/queries'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useAreaBoletos, useBloqueiosBoleto, useSecaoBoletos } from '../hooks/queries'
+import Paginador from '../components/Paginador'
+import { casarAnexoEmail, listarNotas, type SecaoBoletos } from '../lib/api'
+import { STATUS_LABEL } from '../lib/formato'
 import { dataBr, dataHoraBr, dinheiro, cnpj as fmtCnpj } from '../lib/formato'
 import { useTitulo } from '../lib/titulo'
 import {
@@ -28,6 +31,8 @@ import Colapsavel from '../components/Colapsavel'
 const ROTULO_RESULTADO: Record<string, string> = {
   casado: 'casado com a nota',
   'casado:parcela': 'casado (boleto parcelado)',
+  'casado:soma': 'casado (soma de várias notas)',
+  'casado:manual': 'casado por você',
   'pendente:sem_nota': 'sem nota correspondente',
   'pendente:ambiguo': 'pode ser de mais de uma nota',
   'pendente:ilegivel': 'PDF ilegível',
@@ -38,6 +43,7 @@ const ROTULO_RESULTADO: Record<string, string> = {
   'descartado_auto:acerto': 'acerto/reembolso de motorista (não é boleto)',
   'descartado_auto:assunto': 'assunto na lista de descarte (Configurações)',
   'descartado_auto:nao_barbieri': 'pagador não é Barbieri/Blue',
+  'descartado_auto:ilegivel': 'scan/foto sem texto (comprovante, não boleto)',
 }
 
 function rotulo(r: string | null): string {
@@ -78,6 +84,181 @@ function BotaoMini({
   )
 }
 
+/** CASAMENTO MANUAL (30/07): você aponta a(s) nota(s) do boleto na mão —
+ *  absoluto (vale mesmo com valor diferente: juros, desconto, parcela).
+ *  Multi-seleção cobre o caso "um boleto pra NFE + NFS-e do fornecedor". */
+function ModalCasarBoleto({ a, onFechar }: { a: AnexoEmail; onFechar: () => void }) {
+  const qc = useQueryClient()
+  const [busca, setBusca] = useState('')
+  const [buscaDeb, setBuscaDeb] = useState('')
+  const [escolhidas, setEscolhidas] = useState<Map<string, { numero: string | null; valor: number | null; emitente: string | null }>>(new Map())
+
+  useEffect(() => {
+    const t = setTimeout(() => setBuscaDeb(busca.trim()), 300)
+    return () => clearTimeout(t)
+  }, [busca])
+
+  // Sem busca digitada: sugere as notas do CNPJ do beneficiário (quando lido).
+  const { data, isPending } = useQuery({
+    queryKey: ['emails', 'casar-busca', a.hash, buscaDeb] as const,
+    queryFn: () =>
+      listarNotas(
+        buscaDeb
+          ? { busca: buscaDeb, pagina: 1, por_pagina: 10 }
+          : { fornecedor: a.cnpj_beneficiario ?? undefined, pagina: 1, por_pagina: 10 },
+      ),
+    enabled: buscaDeb.length > 0 || !!a.cnpj_beneficiario,
+    staleTime: 30_000,
+  })
+  const notas = data?.notas ?? []
+
+  const casar = useMutation({
+    mutationFn: () => casarAnexoEmail(a.hash, [...escolhidas.keys()]),
+    onSuccess: () => {
+      toast.success(
+        escolhidas.size === 1
+          ? 'Boleto casado com a nota.'
+          : `Boleto casado com ${escolhidas.size} notas.`,
+      )
+      void qc.invalidateQueries({ queryKey: ['emails'] })
+      void qc.invalidateQueries({ queryKey: ['notas'] })
+      onFechar()
+    },
+    onError: (e) => toast.error(e instanceof Error ? e.message : 'Não foi possível casar.'),
+  })
+
+  const soma = useMemo(
+    () => [...escolhidas.values()].reduce((s, n) => s + (n.valor ?? 0), 0),
+    [escolhidas],
+  )
+  const valorBate = a.valor_centavos !== null && soma === a.valor_centavos
+
+  function alternar(id: string, info: { numero: string | null; valor: number | null; emitente: string | null }) {
+    setEscolhidas((atual) => {
+      const novo = new Map(atual)
+      if (novo.has(id)) novo.delete(id)
+      else if (novo.size < 6) novo.set(id, info)
+      return novo
+    })
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+      onClick={onFechar}
+    >
+      <div
+        className="card max-h-[85vh] w-full max-w-lg overflow-y-auto p-5"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h3 className="text-base font-semibold text-[var(--texto)]">Casar boleto com nota(s)</h3>
+            <p className="mt-0.5 truncate text-xs text-[var(--texto-2)]" title={a.nome ?? ''}>
+              {a.nome ?? 'boleto'}
+              {a.valor_centavos !== null && <> · <span className="font-medium">{dinheiro(a.valor_centavos)}</span></>}
+              {a.vencimento && <> · vence {dataBr(a.vencimento)}</>}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onFechar}
+            className="rounded-full p-2 text-[var(--texto-2)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
+            aria-label="Fechar"
+          >
+            <X size={16} />
+          </button>
+        </div>
+
+        <label className="mt-4 flex items-center gap-2 rounded-2xl border border-[var(--separador-forte)] bg-[var(--fundo-elevado)] px-3 py-2">
+          <MagnifyingGlass size={15} className="shrink-0 text-[var(--texto-2)]" aria-hidden />
+          <input
+            value={busca}
+            onChange={(e) => setBusca(e.target.value)}
+            placeholder="Buscar por emitente, número ou chave…"
+            className="w-full bg-transparent text-sm text-[var(--texto)] outline-none"
+            autoFocus
+          />
+        </label>
+        {!buscaDeb && a.cnpj_beneficiario && (
+          <p className="mt-1.5 text-[11px] text-[var(--texto-2)]">
+            Mostrando as notas do CNPJ do beneficiário ({fmtCnpj(a.cnpj_beneficiario)}) — busque acima pra achar outras.
+          </p>
+        )}
+
+        <div className="mt-3 max-h-64 divide-y divide-[var(--separador)] overflow-y-auto rounded-2xl border border-[var(--separador)]">
+          {isPending && (buscaDeb || a.cnpj_beneficiario) ? (
+            <div className="skeleton m-3 h-8" />
+          ) : notas.length === 0 ? (
+            <p className="p-4 text-sm text-[var(--texto-2)]">
+              {buscaDeb || a.cnpj_beneficiario
+                ? 'Nenhuma nota encontrada — tente buscar pelo número ou pelo nome do fornecedor.'
+                : 'Digite acima pra buscar a nota.'}
+            </p>
+          ) : (
+            notas.map((n) => (
+              <label
+                key={n.id}
+                className="flex cursor-pointer items-center gap-3 px-3 py-2.5 transition-colors hover:bg-[var(--fundo-sutil)]"
+              >
+                <input
+                  type="checkbox"
+                  checked={escolhidas.has(n.id)}
+                  onChange={() =>
+                    alternar(n.id, { numero: n.numero, valor: n.valor, emitente: n.emitente_nome })
+                  }
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm font-medium text-[var(--texto)]">
+                    NF {n.numero ?? 's/nº'} · {n.emitente_nome ?? '(sem emitente)'}
+                  </span>
+                  <span className="block text-xs text-[var(--texto-2)]">
+                    {n.valor !== null ? dinheiro(n.valor) : 'sem valor'} · {STATUS_LABEL[n.status] ?? n.status}
+                  </span>
+                </span>
+              </label>
+            ))
+          )}
+        </div>
+
+        {escolhidas.size > 0 && (
+          <div
+            className={`mt-3 rounded-2xl px-3 py-2 text-xs ${
+              valorBate ? 'bg-green-50 text-green-800' : 'bg-amber-50 text-amber-800'
+            }`}
+          >
+            {escolhidas.size} nota(s) · soma {dinheiro(soma)}
+            {a.valor_centavos !== null &&
+              (valorBate
+                ? ' — bate exatamente com o boleto.'
+                : ` — o boleto é ${dinheiro(a.valor_centavos)} (diferente; pode ser parcela/juros — você decide).`)}
+          </div>
+        )}
+
+        <div className="mt-4 flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={onFechar}
+            className="rounded-full px-4 py-2 text-sm font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
+          >
+            Cancelar
+          </button>
+          <button
+            type="button"
+            onClick={() => casar.mutate()}
+            disabled={escolhidas.size === 0 || casar.isPending}
+            className="rounded-full bg-blue-600 px-5 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
+          >
+            {casar.isPending
+              ? 'Casando…'
+              : `Casar com ${escolhidas.size || '…'} nota(s)`}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function Linha({
   a,
   corChip,
@@ -86,11 +267,23 @@ function Linha({
   a: AnexoEmail
   corChip: string
   /** quais ações mostrar nesta seção */
-  comAcoes?: { excluir?: boolean; reprocessar?: boolean; descartar?: boolean }
+  comAcoes?: { excluir?: boolean; reprocessar?: boolean; descartar?: boolean; casar?: boolean }
 }) {
   const qc = useQueryClient()
   const [confirmando, setConfirmando] = useState<'excluir' | 'descartar' | null>(null)
   const [bloquear, setBloquear] = useState(false)
+  const [casando, setCasando] = useState(false)
+
+  // Boleto que casou com VÁRIAS notas: a lista completa vem em notas_json.
+  const notasCasadas = useMemo(() => {
+    if (!a.notas_json) return null
+    try {
+      const lista = JSON.parse(a.notas_json) as { id: string; numero: string | null }[]
+      return Array.isArray(lista) && lista.length > 1 ? lista : null
+    } catch {
+      return null
+    }
+  }, [a.notas_json])
 
   const invalidar = () => void qc.invalidateQueries({ queryKey: ['emails'] })
   const excluir = useMutation({
@@ -164,7 +357,18 @@ function Linha({
           <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${corChip}`}>
             {rotulo(a.resultado)}
           </span>
-          {a.nota_id && (
+          {notasCasadas ? (
+            // um boleto pra VÁRIAS notas — um chip por nota
+            notasCasadas.map((n) => (
+              <Link
+                key={n.id}
+                to={`/notas/${n.id}`}
+                className="rounded-full bg-blue-600 px-3 py-1 text-xs font-semibold text-white transition-colors hover:bg-blue-700"
+              >
+                NF {n.numero ?? 's/nº'}
+              </Link>
+            ))
+          ) : a.nota_id ? (
             <Link
               to={`/notas/${a.nota_id}`}
               className="rounded-full bg-blue-600 px-3 py-1 text-xs font-semibold text-white transition-colors hover:bg-blue-700"
@@ -172,7 +376,7 @@ function Linha({
               {a.nota_numero ? `NF ${a.nota_numero}` : 'Abrir nota'}
               {a.boleto_vencimento ? ` · vence ${dataBr(a.boleto_vencimento)}` : ''}
             </Link>
-          )}
+          ) : null}
           {a.r2_key && !ehXmlRow && (
             <BotaoMini onClick={ver} tom="acao" title="Ver o arquivo que chegou no email">
               <Eye size={13} /> {a.resultado?.startsWith('casado') ? 'Ver boleto' : 'Ver'}
@@ -181,6 +385,17 @@ function Linha({
           {podeVerNf && (
             <BotaoMini onClick={verNf} tom="acao" title="Ver a nota fiscal (DANFE)">
               <FileText size={13} /> Ver NF
+            </BotaoMini>
+          )}
+          {comAcoes?.casar &&
+            !a.resultado?.startsWith('casado') &&
+            (a.nome?.toLowerCase().endsWith('.pdf') ?? false) && (
+            <BotaoMini
+              onClick={() => setCasando(true)}
+              tom="acao"
+              title="Escolher na mão qual(is) nota(s) este boleto paga"
+            >
+              <Handshake size={13} /> Casar com nota…
             </BotaoMini>
           )}
           {comAcoes?.reprocessar && a.r2_key && (
@@ -234,7 +449,51 @@ function Linha({
           <BotaoMini onClick={() => setConfirmando(null)}>Cancelar</BotaoMini>
         </div>
       )}
+
+      {casando && <ModalCasarBoleto a={a} onFechar={() => setCasando(false)} />}
     </div>
+  )
+}
+
+/** Uma seção da área, paginada no servidor (25 por página) — cada uma tem a
+ *  própria página e o próprio Paginador, pra tela nunca baixar tudo de uma vez. */
+function ListaSecao({
+  secao,
+  corChip,
+  comAcoes,
+  vazio,
+}: {
+  secao: SecaoBoletos
+  corChip: string
+  comAcoes?: { excluir?: boolean; reprocessar?: boolean; descartar?: boolean; casar?: boolean }
+  vazio: string
+}) {
+  const [pagina, setPagina] = useState(1)
+  const { data, isPending } = useSecaoBoletos(secao, pagina)
+
+  if (isPending) {
+    return <div className="skeleton my-3 h-10 w-full" />
+  }
+  const itens = data?.itens ?? []
+  if (itens.length === 0) {
+    return <p className="py-4 text-sm text-[var(--texto-2)]">{vazio}</p>
+  }
+  return (
+    <>
+      {itens.map((a) => (
+        <Linha key={a.hash} a={a} corChip={corChip} comAcoes={comAcoes} />
+      ))}
+      {data?.paginacao && data.paginacao.total_paginas > 1 && (
+        <Paginador
+          pagina={data.paginacao.pagina}
+          totalPaginas={data.paginacao.total_paginas}
+          total={data.paginacao.total}
+          onMudar={setPagina}
+          rotulo={{ singular: 'arquivo', plural: 'arquivos' }}
+          className="py-3"
+        />
+      )}
+    </>
   )
 }
 
@@ -267,7 +526,7 @@ export default function Boletos() {
     return <div className="card p-8 text-center text-sm text-[var(--texto-2)]">Não consegui carregar a área de boletos.</div>
   }
 
-  const { casados, avaliar, xmls, descartados, resumo } = data
+  const { contagens, resumo } = data
 
   return (
     <div className="animate-fade-in space-y-5">
@@ -287,18 +546,14 @@ export default function Boletos() {
         <div className="p-5 pb-2">
           <h2 className="flex items-center gap-2 text-base font-semibold text-green-700">
             <CheckCircle size={20} weight="fill" aria-hidden />
-            Casados com a nota — {casados.length}
+            Casados com a nota — {contagens?.casados ?? 0}
           </h2>
           <p className="mt-1 text-xs text-[var(--texto-2)]">
             Boleto lido, nota encontrada, vencimento preenchido e PDF anexado. Nada a fazer.
           </p>
         </div>
         <div className="divide-y divide-[var(--separador)] border-t border-[var(--separador)] px-5">
-          {casados.length === 0 ? (
-            <p className="py-4 text-sm text-[var(--texto-2)]">Nenhum ainda.</p>
-          ) : (
-            casados.map((a) => <Linha key={a.hash} a={a} corChip="bg-green-100 text-green-800" />)
-          )}
+          <ListaSecao secao="casados" corChip="bg-green-100 text-green-800" vazio="Nenhum ainda." />
         </div>
       </div>
 
@@ -307,40 +562,37 @@ export default function Boletos() {
         <div className="p-5 pb-2">
           <h2 className="flex items-center gap-2 text-base font-semibold text-amber-700">
             <Question size={20} weight="fill" aria-hidden />
-            Precisam de avaliação — {avaliar.length}
+            Precisam de avaliação — {contagens?.avaliar ?? 0}
           </h2>
           <p className="mt-1 text-xs text-[var(--texto-2)]">
-            Boleto lido mas sem nota que case (ou ambíguo/ilegível). Veja o arquivo, reprocesse
+            Boleto lido mas sem nota que case (ou ambíguo). Veja o arquivo, reprocesse
             quando a nota chegar, ou descarte — com a opção de bloquear o fornecedor.
           </p>
         </div>
         <div className="divide-y divide-[var(--separador)] border-t border-[var(--separador)] px-5">
-          {avaliar.length === 0 ? (
-            <p className="py-4 text-sm text-[var(--texto-2)]">Nenhuma pendência.</p>
-          ) : (
-            avaliar.map((a) => (
-              <Linha
-                key={a.hash}
-                a={a}
-                corChip="bg-amber-100 text-amber-800"
-                comAcoes={{ reprocessar: true, descartar: true }}
-              />
-            ))
-          )}
+          <ListaSecao
+            secao="avaliar"
+            corChip="bg-amber-100 text-amber-800"
+            comAcoes={{ reprocessar: true, descartar: true, casar: true }}
+            vazio="Nenhuma pendência."
+          />
         </div>
       </div>
 
       {/* XMLs que viraram nota (bônus do canal) */}
-      {xmls.length > 0 && (
+      {(contagens?.xmls ?? 0) > 0 && (
         <div className="card p-5">
           <h2 className="flex items-center gap-2 text-base font-semibold text-[var(--texto)]">
             <EnvelopeSimple size={20} aria-hidden />
-            XMLs que viraram nota — {xmls.length}
+            XMLs que viraram nota — {contagens?.xmls ?? 0}
           </h2>
           <div className="mt-2 divide-y divide-[var(--separador)]">
-            {xmls.map((a) => (
-              <Linha key={a.hash} a={a} corChip="bg-blue-100 text-blue-700" />
-            ))}
+            <ListaSecao
+              secao="xmls"
+              corChip="bg-blue-100 text-blue-700"
+              comAcoes={{ reprocessar: true }}
+              vazio="Nenhum ainda."
+            />
           </div>
         </div>
       )}
@@ -373,22 +625,16 @@ export default function Boletos() {
 
       {/* 3 — DESCARTADOS (recolhido) */}
       <Colapsavel
-        titulo={`Descartados — ${descartados.length} (imagens, PDFs que não são boleto, bloqueados)`}
+        titulo={`Descartados — ${contagens?.descartados ?? 0} (imagens, comprovantes, PDFs que não são boleto, bloqueados)`}
         id="boletos-descartados"
       >
         <div className="divide-y divide-[var(--separador)]">
-          {descartados.length === 0 ? (
-            <p className="py-3 text-sm text-[var(--texto-2)]">Nada descartado.</p>
-          ) : (
-            descartados.map((a) => (
-              <Linha
-                key={a.hash}
-                a={a}
-                corChip="bg-[var(--fundo-sutil-2)] text-[var(--texto-2)]"
-                comAcoes={{ excluir: true, reprocessar: true }}
-              />
-            ))
-          )}
+          <ListaSecao
+            secao="descartados"
+            corChip="bg-[var(--fundo-sutil-2)] text-[var(--texto-2)]"
+            comAcoes={{ excluir: true, reprocessar: true, casar: true }}
+            vazio="Nada descartado."
+          />
         </div>
         <p className="mt-3 flex items-center gap-1.5 text-xs text-[var(--texto-2)]">
           <Trash size={13} aria-hidden />

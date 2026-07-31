@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowBendUpRight,
   ArrowLeft,
@@ -21,6 +21,7 @@ import {
   Prohibit,
   Receipt,
   Signature,
+  SortAscending,
   Trash,
   Warning,
   WhatsappLogo,
@@ -443,6 +444,7 @@ export default function ListaNotas() {
   const rotaEstoque = useTelas((s) => s.notasRotaEstoque)
   const pedeCodigo = useTelas((s) => s.notasPedeCodigo)
   const despesasGerais = useTelas((s) => s.notasDespesasGerais)
+  const verOrganizado = useTelas((s) => s.notasOrganizado)
   const setFiltro = useTelas((s) => s.setNotasFiltro)
   const limparFiltros = useTelas((s) => s.limparFiltrosNotas)
 
@@ -542,6 +544,8 @@ export default function ListaNotas() {
       rota_estoque: rotaEstoque || undefined,
       pede_codigo: pedeCodigo || undefined,
       despesas_gerais: despesasGerais || undefined,
+      // Modo de VISUALIZAÇÃO (não filtro): a tela na ordem do PDF organizado
+      ordenar: verOrganizado ? ('organizado' as const) : undefined,
       pagina,
       por_pagina: POR_PAGINA,
       descartada: verDescartadas || undefined,
@@ -550,7 +554,7 @@ export default function ListaNotas() {
       status, tipo, gestorId, empresa, dataDe, dataAte, buscaDebounced,
       categoria, criadaDe, criadaAte, valorMin, valorMax, placaDebounced,
       semPlaca, comRessalva, recorrente, comRetencao, rotaEstoque, pedeCodigo,
-      despesasGerais, pagina, POR_PAGINA, verDescartadas,
+      despesasGerais, verOrganizado, pagina, POR_PAGINA, verDescartadas,
     ],
   )
 
@@ -1128,7 +1132,7 @@ export default function ListaNotas() {
               type="button"
               onClick={() => handleBaixarLote(true)}
               disabled={baixandoLote || baixandoOrganizado}
-              title="PDF único com página separadora, agrupado por dia > fornecedor > filial"
+              title="PDF único agrupado por dia > fornecedor > filial — o boleto de cada nota sai logo atrás dela"
               className="inline-flex items-center gap-1.5 rounded-full border border-[var(--separador-forte)] bg-[var(--fundo-elevado)] px-4 py-2 text-xs font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil-2)] disabled:opacity-50"
             >
               {baixandoOrganizado ? (
@@ -1139,6 +1143,21 @@ export default function ListaNotas() {
                   Baixar organizado (dia/fornecedor/filial)
                 </>
               )}
+            </button>
+            {/* 30/07: a TELA na mesma ordem do PDF organizado — liga/desliga e
+                fica lembrado; pra conferir contra o PDF sem pesquisar nota a nota. */}
+            <button
+              type="button"
+              onClick={() => setFiltro('notasOrganizado', !verOrganizado)}
+              title="Mostra a lista na mesma ordem do PDF organizado: dia de emissão > fornecedor > filial"
+              className={`inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-medium transition-colors ${
+                verOrganizado
+                  ? 'bg-blue-600 text-white hover:bg-blue-700'
+                  : 'border border-[var(--separador-forte)] bg-[var(--fundo-elevado)] text-[var(--texto-medio)] hover:bg-[var(--fundo-sutil-2)]'
+              }`}
+            >
+              <SortAscending size={14} />
+              {verOrganizado ? 'Vendo organizado' : 'Ver organizado'}
             </button>
           </>
         )}
@@ -1593,25 +1612,46 @@ export default function ListaNotas() {
                   </td>
                 </tr>
               ) : (
-                notas.map((nota) => (
-                  <LinhaNota
-                    key={nota.id}
-                    nota={nota}
-                    marcada={selecionadas.has(nota.id)}
-                    podeSelecionar={
-                      !somenteLeitura && (ENVIAVEIS.has(nota.status) || PAGAVEIS.has(nota.status))
-                    }
-                    onAlternar={alternar}
-                    onAbrir={abrir}
-                    onPrefetch={prefetchNota}
-                    gestores={gestores}
-                    onTrocarAprovador={trocarAprovador}
-                    onDefinirPadrao={definirPadraoAprovador}
-                    salvandoAprovador={editarNotaMut.isPending || padraoMut.isPending}
-                    onCancelarAgendamento={cancelarAgendamento}
-                    agendamentoOcupado={agendamentoMut.isPending}
-                  />
-                ))
+                notas.map((nota, i) => {
+                  // No modo organizado, um separador discreto abre cada DIA de
+                  // emissão — a tela fica com a mesma cara do PDF organizado.
+                  const dia = nota.data_emissao?.slice(0, 10) ?? null
+                  const diaAnterior = i > 0 ? (notas[i - 1].data_emissao?.slice(0, 10) ?? null) : undefined
+                  const mostrarDia = verOrganizado && dia !== diaAnterior
+                  const linha = (
+                    <LinhaNota
+                      key={nota.id}
+                      nota={nota}
+                      marcada={selecionadas.has(nota.id)}
+                      podeSelecionar={
+                        !somenteLeitura && (ENVIAVEIS.has(nota.status) || PAGAVEIS.has(nota.status))
+                      }
+                      onAlternar={alternar}
+                      onAbrir={abrir}
+                      onPrefetch={prefetchNota}
+                      gestores={gestores}
+                      onTrocarAprovador={trocarAprovador}
+                      onDefinirPadrao={definirPadraoAprovador}
+                      salvandoAprovador={editarNotaMut.isPending || padraoMut.isPending}
+                      onCancelarAgendamento={cancelarAgendamento}
+                      agendamentoOcupado={agendamentoMut.isPending}
+                    />
+                  )
+                  if (!mostrarDia) return linha
+                  return (
+                    <Fragment key={`grupo-${nota.id}`}>
+                      <tr className="border-t border-[var(--separador)] bg-[var(--fundo-sutil-2)]">
+                        <td
+                          colSpan={NUM_COLUNAS}
+                          className="px-4 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--texto-2)]"
+                        >
+                          {dia ? `Emitidas em ${dataBr(dia)}` : 'Sem data de emissão'}
+                        </td>
+                      </tr>
+                      {linha}
+                    </Fragment>
+                  )
+                })
               )}
             </tbody>
           </table>

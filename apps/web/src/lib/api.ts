@@ -2267,6 +2267,8 @@ export interface FiltrosNotas {
   /** Despesas Gerais: sem placa OU placa que não está na frota (não é de um
    *  caminhão específico) */
   despesas_gerais?: boolean
+  /** Ordem da tela igual ao PDF "Baixar organizado": dia > fornecedor > filial */
+  ordenar?: 'organizado'
   /** Paginação (Fase 1) — ausente = traz tudo (compat) */
   pagina?: number
   por_pagina?: number
@@ -2813,6 +2815,7 @@ function queryFiltrosNotas(filtros: FiltrosNotas): URLSearchParams {
   if (filtros.pede_codigo) params.set('pede_codigo', '1')
   if (filtros.despesas_gerais) params.set('despesas_gerais', '1')
   if (filtros.descartada) params.set('descartada', '1')
+  if (filtros.ordenar) params.set('ordenar', filtros.ordenar)
   return params
 }
 
@@ -3087,6 +3090,8 @@ export interface AnexoEmail {
   boleto_vencimento: string | null
   nota_tem_danfe: number | null
   nota_arquivo_r2_key: string | null
+  /** JSON [{id, numero}] quando o boleto casou com mais de uma nota */
+  notas_json: string | null
 }
 
 export interface BoletoBloqueio {
@@ -3102,6 +3107,19 @@ export function caminhoAnexoEmail(hash: string): string {
 
 export async function excluirAnexoEmail(hash: string): Promise<void> {
   await requisitar(`/api/emails/anexo/${hash}`, { method: 'DELETE' })
+}
+
+/** CASAMENTO MANUAL (30/07): aponta 1..6 notas pro boleto — decisão absoluta
+ *  do humano; vale mesmo com valor diferente (juros/parcela/desconto). */
+export async function casarAnexoEmail(
+  hash: string,
+  notaIds: string[],
+): Promise<{ resultado: string; nota_id: string | null }> {
+  return requisitar(`/api/emails/anexo/${hash}/casar`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ nota_ids: notaIds }),
+  })
 }
 
 export async function reprocessarAnexoEmail(
@@ -3138,14 +3156,32 @@ export interface AreaBoletos {
     xmls: number
     emails_ignorados: number
   } | null
-  casados: AnexoEmail[]
-  avaliar: AnexoEmail[]
-  xmls: AnexoEmail[]
-  descartados: AnexoEmail[]
+  /** Quantos anexos em cada seção (pros títulos, sem baixar as listas) */
+  contagens: {
+    casados: number
+    avaliar: number
+    xmls: number
+    descartados: number
+  } | null
 }
 
+/** Resumo + contagens (leve). As LISTAS vêm por seção, paginadas.
+ *  `secao=resumo` de propósito: a URL SEM parâmetro mantém o formato antigo
+ *  (4 listas) pra aba aberta com bundle velho não quebrar (lição de 30/07). */
 export async function obterAreaBoletos(): Promise<AreaBoletos> {
-  return requisitar<{ ok: true } & AreaBoletos>('/api/emails/boletos')
+  return requisitar<{ ok: true } & AreaBoletos>('/api/emails/boletos?secao=resumo')
+}
+
+export type SecaoBoletos = 'casados' | 'avaliar' | 'xmls' | 'descartados'
+
+/** Uma seção da área de Boletos, paginada (25 por página no servidor). */
+export async function obterSecaoBoletos(
+  secao: SecaoBoletos,
+  pagina: number,
+): Promise<{ itens: AnexoEmail[]; paginacao: Paginacao }> {
+  return requisitar<{ ok: true; itens: AnexoEmail[]; paginacao: Paginacao }>(
+    `/api/emails/boletos?secao=${secao}&pagina=${pagina}`,
+  )
 }
 
 export async function obterMesa(): Promise<Mesa> {

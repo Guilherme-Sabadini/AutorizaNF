@@ -27,6 +27,7 @@ import {
   ehPagadorBarbieri,
   numerosCandidatos,
   valorExplicaNota,
+  combinacoesQueSomam,
   type BoletoLido,
 } from './boleto';
 
@@ -59,6 +60,24 @@ export type DadosBoletoLidos = {
   vencimento: string | null;
 };
 
+/** O anexo é XML? Extensão .xml OU mime de xml DE VERDADE. ⚠️ Não usar
+ *  includes('xml') no mime: o do Excel é
+ *  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" —
+ *  contém "xml" e um .xlsx entrava como XML (caso real de produção, 29/07:
+ *  "Vales do dia 29-07.xlsx" → xml:erro). */
+export function pareceXml(nome: string, mime?: string | null): boolean {
+  if (nome.toLowerCase().endsWith('.xml')) return true;
+  const m = (mime ?? '').toLowerCase().split(';')[0].trim();
+  return m === 'text/xml' || m === 'application/xml';
+}
+
+/** O anexo é PDF? Extensão .pdf OU mime exato. */
+export function parecePdf(nome: string, mime?: string | null): boolean {
+  if (nome.toLowerCase().endsWith('.pdf')) return true;
+  const m = (mime ?? '').toLowerCase().split(';')[0].trim();
+  return m === 'application/pdf';
+}
+
 /** Content-type pelo nome (o mimeType do email nem sempre vem certo). */
 export function contentTypeDoNome(nome: string, mime?: string | null): string {
   const n = nome.toLowerCase();
@@ -83,10 +102,11 @@ function remetenteAceito(endereco: string | null | undefined): boolean {
   return DOMINIOS_ACEITOS.includes(dominio);
 }
 
-type NotaCandidata = {
+export type NotaCandidata = {
   id: string;
   numero: string | null;
   emitente_nome: string | null;
+  emitente_cnpj: string | null;
   valor: number | null;
   boleto_valor: number | null;
   boleto_vencimento: string | null;
@@ -160,10 +180,9 @@ export async function processarEmailBoletos(
           let resultado = 'ignorado';
           let notaId: string | null = null;
           let dados: DadosBoletoLidos | null = null;
-          const ehXml =
-            nome.toLowerCase().endsWith('.xml') || (anexo.mimeType ?? '').includes('xml');
-          const ehPdf =
-            nome.toLowerCase().endsWith('.pdf') || (anexo.mimeType ?? '').includes('pdf');
+          let notasJson: string | null = null;
+          const ehXml = pareceXml(nome, anexo.mimeType);
+          const ehPdf = parecePdf(nome, anexo.mimeType);
 
           // 0070: TODO anexo (≤10 MB) fica guardado no R2 — é o que permite
           // "ver o boleto", reprocessar ("puxar de volta") e auditar depois.
@@ -196,6 +215,7 @@ export async function processarEmailBoletos(
             resultado = casamento.resultado;
             notaId = casamento.notaId;
             dados = casamento.dados;
+            notasJson = casamento.notasJson ?? null;
             if (casamento.resultado.startsWith('casado')) contas.casados++;
             else if (casamento.resultado.startsWith('pendente')) contas.pendentes++;
           }
@@ -203,8 +223,8 @@ export async function processarEmailBoletos(
           await env.DB.prepare(
             `INSERT OR IGNORE INTO email_anexos
                (hash, email_id, nome, resultado, nota_id, r2_key,
-                cnpj_beneficiario, valor_centavos, vencimento, criado_em)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+                cnpj_beneficiario, valor_centavos, vencimento, notas_json, criado_em)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           )
             .bind(
               hash,
@@ -216,6 +236,7 @@ export async function processarEmailBoletos(
               dados?.cnpj ?? null,
               dados?.valor ?? null,
               dados?.vencimento ?? null,
+              notasJson,
               agora
             )
             .run();
@@ -261,7 +282,13 @@ export async function casarBoletoPdf(
   bytes: ArrayBuffer,
   nome: string,
   origem: { emailId: string; remetente: string | null; assunto: string | null }
-): Promise<{ resultado: string; notaId: string | null; dados: DadosBoletoLidos | null }> {
+): Promise<{
+  resultado: string;
+  notaId: string | null;
+  dados: DadosBoletoLidos | null;
+  /** JSON [{id, numero}] quando o boleto casou com nota(s) */
+  notasJson?: string;
+}> {
   // ASSUNTO na lista de descarte (editável em Configurações; padrão
   // acerto/reembolso = recibo de motorista — as 7 pendências de produção de
   // 29/07 eram todas isso). Descarta direto, sem aviso — o e-mail original
@@ -271,14 +298,14 @@ export async function casarBoletoPdf(
     return { resultado: 'descartado_auto:assunto', notaId: null, dados: null };
   }
 
+  // PDF sem camada de texto (scan/foto) = na prática é comprovante de
+  // descarga/chapa ou recibo — NUNCA foi boleto de fornecedor em produção
+  // (medido 30/07: 5 de 5 eram comprovantes). Vai pros DESCARTADOS, sem
+  // aviso no sino; se um dia um boleto escaneado real aparecer, ele fica lá
+  // visível e o "Reprocessar" recupera.
   const texto = await extrairTextoPdf(bytes).catch(() => null);
   if (!texto) {
-    await avisoPendente(env, {
-      titulo: `Boleto por email que não consegui ler — "${nome}"`,
-      descricao: `O PDF veio sem texto legível (escaneado?). O email original continua na sua caixa (assunto: "${origem.assunto ?? 'sem assunto'}").`,
-      chave: `boleto_pendente:ilegivel:${origem.emailId}:${nome}`,
-    });
-    return { resultado: 'pendente:ilegivel', notaId: null, dados: null };
+    return { resultado: 'descartado_auto:ilegivel', notaId: null, dados: null };
   }
 
   // DANFE (nota impressa) não é boleto — mesmo que o Guilherme receba um DANFE
@@ -319,77 +346,103 @@ export async function casarBoletoPdf(
     if (bloqueado) return { resultado: 'bloqueado', notaId: null, dados };
   }
 
-  // 1º estágio: CNPJ do beneficiário + valor exato (o caso simples).
-  let candidatas = await buscarNotasCandidatas(env.DB, cnpjs, boleto.valor);
+  // ---------------- ESCADA DE CASAMENTO (30/07) ----------------
+  // Para na PRIMEIRA regra que casa; qualquer ambiguidade vira pendência —
+  // o sistema nunca chuta. Degraus, do mais forte pro mais fraco:
+  //  1. CNPJ do beneficiário (ou RAIZ — matriz cobra pela filial) + valor exato
+  //  2. NÚMERO da nota (assunto/arquivo/texto) + prova de valor (exato/parcela)
+  //  3. NÚMERO da nota + CNPJ/raiz do beneficiário = emitente (dupla âncora)
+  //  4. SOMA exata: boleto = 2..4 notas ABERTAS do fornecedor (uma combinação só)
+  //  5. Nada → pendente com "Casar com nota…" (decisão humana, absoluta)
+  const raizes = [...new Set(cnpjs.map((c) => c.slice(0, 8)))];
+
+  // 1º degrau: CNPJ/raiz + valor exato (o caso simples).
+  let candidatas = await buscarNotasCandidatas(env.DB, cnpjs, raizes, boleto.valor);
   let viaParcela = false;
 
-  // 2º estágio (aprendido com o 1º email REAL de produção, 29/07): boleto
-  // PARCELADO (valor = nota ÷ N) e/ou cobrança TERCEIRIZADA (CNPJ do
-  // beneficiário nem é o do emitente). A âncora vira o NÚMERO DA NOTA — que
-  // vem no assunto ("NF-e '000135953'"), no nome do arquivo ("bl-135953-1-…")
-  // ou no próprio texto — confirmado pela prova matemática: o valor do boleto
-  // é igual ao da nota OU divide em N parcelas EXATAS.
+  // 2º/3º degraus (aprendidos com casos REAIS de produção, 29-30/07): boleto
+  // PARCELADO (valor = nota ÷ N), cobrança TERCEIRIZADA, e parcela com
+  // ARREDONDAMENTO (R$ 9.934,94 ÷ 3 não dá centavo exato — caso NORS 338148).
   if (candidatas.length === 0) {
     const numeros = numerosCandidatos([origem.assunto, nome, texto]);
     const porNumero = await buscarNotasPorNumero(env.DB, numeros);
+    // Prova matemática: valor igual OU divide em N parcelas EXATAS…
     const explicadas = porNumero.filter(
       (n) =>
         valorExplicaNota(boleto.valor, n.valor) !== null ||
         valorExplicaNota(boleto.valor, n.boleto_valor) === 'exato'
     );
+    // …OU DUPLA ÂNCORA: o NÚMERO da nota está no arquivo/assunto E o CNPJ (ou
+    // a raiz) do BENEFICIÁRIO é o EMITENTE — duas provas independentes.
+    // Nunca grava boleto_valor nesse caminho (o valor não foi provado igual).
+    const duplaAncora =
+      explicadas.length > 0
+        ? []
+        : porNumero.filter(
+            (n) =>
+              n.emitente_cnpj !== null &&
+              (cnpjs.includes(n.emitente_cnpj) ||
+                raizes.includes(n.emitente_cnpj.slice(0, 8)))
+          );
     if (explicadas.length >= 1) {
       candidatas = explicadas;
       viaParcela = explicadas.some((n) => valorExplicaNota(boleto.valor, n.valor) === 'parcela');
+    } else if (duplaAncora.length >= 1) {
+      candidatas = duplaAncora;
+      viaParcela = true; // trata como parcela: vencimento + PDF sim, boleto_valor não
+    }
+  }
+
+  // 4º degrau — SOMA: um boleto pras DUAS (ou mais) notas do fornecedor
+  // (NFE + NFS-e do mesmo serviço, por exemplo). Só notas ABERTAS e ainda sem
+  // boleto anexado; só casa se existir EXATAMENTE UMA combinação que some o
+  // valor — 2+ combinações = ambíguo, cai na pendência.
+  if (candidatas.length === 0 && raizes.length > 0) {
+    const abertas = await buscarNotasAbertasDaRaiz(env.DB, raizes);
+    const combos = combinacoesQueSomam(
+      abertas.map((n) => n.valor ?? 0),
+      boleto.valor
+    );
+    if (combos.length === 1) {
+      const notas = combos[0].map((i) => abertas[i]);
+      const r = await aplicarCasamento(env, {
+        notas,
+        bytes,
+        nome,
+        vencimento,
+        valorBoleto: boleto.valor,
+        remetente: origem.remetente,
+        gravarValor: false, // o valor do boleto é a SOMA, não o valor de cada nota
+      });
+      return { resultado: 'casado:soma', notaId: r.notaId, dados, notasJson: r.notasJson };
     }
   }
 
   if (candidatas.length === 1) {
     const nota = candidatas[0];
     const parcela = viaParcela || valorExplicaNota(boleto.valor, nota.valor) === 'parcela';
-    const r2Key = `boletos-email/${nota.id}/${Date.now()}-${nome.replace(/[^\w.\-]/g, '_')}`;
-    await env.STORAGE.put(r2Key, bytes, { httpMetadata: { contentType: 'application/pdf' } });
-
-    const agora = new Date().toISOString();
-    await env.DB.batch([
-      // Preenche SEM apagar o que o admin já pôs (COALESCE). Boleto PARCELADO
-      // não grava boleto_valor: a fila "pra pagar" soma boleto_valor ?? valor,
-      // e a parcela mascararia o total real da nota — só o vencimento (da 1ª
-      // parcela) e o PDF entram.
-      env.DB.prepare(
-        `UPDATE notas SET
-            boleto_vencimento = COALESCE(boleto_vencimento, ?),
-            boleto_valor = COALESCE(boleto_valor, ?),
-            boleto_r2_key = COALESCE(boleto_r2_key, ?),
-            atualizada_em = ?
-          WHERE id = ? AND descartada = 0`
-      ).bind(vencimento, parcela ? null : boleto.valor, r2Key, agora, nota.id),
-      env.DB.prepare(
-        `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
-         VALUES (?, ?, 'nota_editada', ?, NULL, 'boleto-email', ?)`
-      ).bind(
-        crypto.randomUUID(),
-        nota.id,
-        JSON.stringify({
-          origem: 'boleto_email',
-          remetente: origem.remetente,
-          boleto_valor: boleto.valor,
-          boleto_vencimento: vencimento,
-          ja_tinha_vencimento: nota.boleto_vencimento !== null,
-          arquivo: nome,
-        }),
-        agora
-      ),
-    ]);
-
-    await avisoCasado(env, nota, vencimento, parcela ? boleto.valor : null);
-    return { resultado: parcela ? 'casado:parcela' : 'casado', notaId: nota.id, dados };
+    const r = await aplicarCasamento(env, {
+      notas: [nota],
+      bytes,
+      nome,
+      vencimento,
+      valorBoleto: boleto.valor,
+      remetente: origem.remetente,
+      gravarValor: !parcela,
+    });
+    return {
+      resultado: parcela ? 'casado:parcela' : 'casado',
+      notaId: r.notaId,
+      dados,
+      notasJson: r.notasJson,
+    };
   }
 
   const valorTxt = `R$ ${(boleto.valor / 100).toFixed(2).replace('.', ',')}`;
   if (candidatas.length === 0) {
     await avisoPendente(env, {
       titulo: `Boleto de ${valorTxt} sem nota correspondente`,
-      descricao: `Chegou por email (assunto: "${origem.assunto ?? 'sem assunto'}")${vencimento ? `, vence ${vencimento.split('-').reverse().join('/')}` : ''}${cnpjs.length > 0 ? `, CNPJ ${cnpjs[0]}` : ''} — mas nenhuma nota no sistema casa por CNPJ + valor. O email original está na sua caixa.`,
+      descricao: `Chegou por email (assunto: "${origem.assunto ?? 'sem assunto'}")${vencimento ? `, vence ${vencimento.split('-').reverse().join('/')}` : ''}${cnpjs.length > 0 ? `, CNPJ ${cnpjs[0]}` : ''} — nenhuma nota casa pelas regras automáticas. Na área Boletos dá pra CASAR NA MÃO ("Casar com nota…") ou reprocessar quando a nota chegar.`,
       chave: `boleto_pendente:sem_nota:${origem.emailId}:${nome}`,
     });
     return { resultado: 'pendente:sem_nota', notaId: null, dados };
@@ -400,10 +453,133 @@ export async function casarBoletoPdf(
     descricao: `O boleto casa com mais de uma nota (${candidatas
       .slice(0, 3)
       .map((n) => `NF ${n.numero ?? 's/nº'} · ${n.emitente_nome ?? ''}`)
-      .join(' | ')}). Preencha o vencimento na nota certa — não escolhi sozinho de propósito.`,
+      .join(' | ')}). Na área Boletos, use "Casar com nota…" pra apontar a certa — não escolhi sozinho de propósito.`,
     chave: `boleto_pendente:ambiguo:${origem.emailId}:${nome}`,
   });
   return { resultado: 'pendente:ambiguo', notaId: null, dados };
+}
+
+/**
+ * APLICA o casamento (o único lugar que escreve) — usado pela escada
+ * automática E pelo "Casar com nota…" manual. Pra CADA nota: vencimento e PDF
+ * entram só se estavam vazios (COALESCE — nunca sobrescreve o que o admin
+ * pôs); `boleto_valor` SÓ quando `gravarValor` (nota única com valor provado
+ * igual — parcela/soma/manual nunca, senão a fila "pra pagar" mentiria).
+ * Auditado nota a nota.
+ */
+export async function aplicarCasamento(
+  env: EnvBoletos,
+  opts: {
+    notas: NotaCandidata[];
+    /** bytes do PDF do boleto (null = sem arquivo guardado, só dados) */
+    bytes: ArrayBuffer | null;
+    nome: string;
+    vencimento: string | null;
+    valorBoleto: number | null;
+    remetente: string | null;
+    gravarValor: boolean;
+    /** true = escolhido pelo humano na tela (auditoria diz isso) */
+    manual?: boolean;
+  }
+): Promise<{ notaId: string; notasJson: string }> {
+  const agora = new Date().toISOString();
+  const lote: D1PreparedStatement[] = [];
+
+  for (const nota of opts.notas) {
+    let r2Key: string | null = null;
+    if (opts.bytes) {
+      // um objeto POR nota (cada nota aponta o próprio boleto_r2_key)
+      r2Key = `boletos-email/${nota.id}/${Date.now()}-${opts.nome.replace(/[^\w.\-]/g, '_')}`;
+      await env.STORAGE.put(r2Key, opts.bytes, {
+        httpMetadata: { contentType: 'application/pdf' },
+      });
+    }
+    lote.push(
+      env.DB.prepare(
+        `UPDATE notas SET
+            boleto_vencimento = COALESCE(boleto_vencimento, ?),
+            boleto_valor = COALESCE(boleto_valor, ?),
+            boleto_r2_key = COALESCE(boleto_r2_key, ?),
+            atualizada_em = ?
+          WHERE id = ? AND descartada = 0`
+      ).bind(
+        opts.vencimento,
+        opts.gravarValor && opts.notas.length === 1 ? opts.valorBoleto : null,
+        r2Key,
+        agora,
+        nota.id
+      ),
+      env.DB.prepare(
+        `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+         VALUES (?, ?, 'nota_editada', ?, NULL, ?, ?)`
+      ).bind(
+        crypto.randomUUID(),
+        nota.id,
+        JSON.stringify({
+          origem: opts.manual ? 'boleto_email_manual' : 'boleto_email',
+          remetente: opts.remetente,
+          boleto_valor: opts.valorBoleto,
+          boleto_vencimento: opts.vencimento,
+          notas_do_boleto: opts.notas.map((n) => n.numero ?? 's/nº'),
+          ja_tinha_vencimento: nota.boleto_vencimento !== null,
+          arquivo: opts.nome,
+        }),
+        opts.manual ? 'boleto-email-manual' : 'boleto-email',
+        agora
+      )
+    );
+  }
+  await env.DB.batch(lote);
+
+  // Aviso no sino só no automático (manual foi o próprio Guilherme).
+  if (!opts.manual) {
+    if (opts.notas.length === 1) {
+      await avisoCasado(
+        env,
+        opts.notas[0],
+        opts.vencimento,
+        opts.gravarValor ? null : opts.valorBoleto
+      );
+    } else {
+      const lista = opts.notas.map((n) => `NF ${n.numero ?? 's/nº'}`).join(' + ');
+      await criarAviso(env.DB, {
+        tipo: 'boleto_casado',
+        severidade: 'info',
+        titulo: `Boleto de R$ ${((opts.valorBoleto ?? 0) / 100).toFixed(2).replace('.', ',')} casou com ${opts.notas.length} notas (${lista})${opts.vencimento ? ` — vence ${opts.vencimento.split('-').reverse().join('/')}` : ''}`,
+        descricao:
+          'O valor do boleto é a SOMA exata dessas notas do mesmo fornecedor. Vencimento e PDF entraram em cada uma; o valor de cada nota não foi alterado.',
+        payload: { nota_id: opts.notas[0].id },
+        chave: `boleto_casado:soma:${opts.notas.map((n) => n.id).join(':')}`.slice(0, 200),
+      });
+    }
+  }
+
+  return {
+    notaId: opts.notas[0].id,
+    notasJson: JSON.stringify(opts.notas.map((n) => ({ id: n.id, numero: n.numero }))),
+  };
+}
+
+/** 4º degrau: notas ABERTAS (sem boleto anexado) das raízes do beneficiário. */
+async function buscarNotasAbertasDaRaiz(
+  db: D1Database,
+  raizes: string[]
+): Promise<NotaCandidata[]> {
+  const marcadores = raizes.slice(0, 10).map(() => `substr(emitente_cnpj, 1, 8) = ?`).join(' OR ');
+  const { results } = await db
+    .prepare(
+      `SELECT id, numero, emitente_nome, emitente_cnpj, valor, boleto_valor, boleto_vencimento, boleto_r2_key, status
+         FROM notas
+        WHERE descartada = 0
+          AND status IN ('recebida', 'enviada_gestor', 'autorizada')
+          AND boleto_r2_key IS NULL
+          AND valor IS NOT NULL
+          AND (${marcadores})
+        ORDER BY criada_em DESC LIMIT 30`
+    )
+    .bind(...raizes.slice(0, 10))
+    .all<NotaCandidata>();
+  return results ?? [];
 }
 
 /** 2º estágio: notas pelos NÚMEROS candidatos (assunto/arquivo/texto). */
@@ -412,7 +588,7 @@ async function buscarNotasPorNumero(db: D1Database, numeros: string[]): Promise<
   const marcadores = numeros.slice(0, 30).map(() => '?').join(',');
   const { results } = await db
     .prepare(
-      `SELECT id, numero, emitente_nome, valor, boleto_valor, boleto_vencimento, boleto_r2_key, status
+      `SELECT id, numero, emitente_nome, emitente_cnpj, valor, boleto_valor, boleto_vencimento, boleto_r2_key, status
          FROM notas
         WHERE descartada = 0
           AND status IN ('recebida', 'enviada_gestor', 'autorizada')
@@ -427,23 +603,38 @@ async function buscarNotasPorNumero(db: D1Database, numeros: string[]): Promise<
 async function buscarNotasCandidatas(
   db: D1Database,
   cnpjs: string[],
+  raizes: string[],
   valorCentavos: number
 ): Promise<NotaCandidata[]> {
   if (cnpjs.length === 0) return [];
-  const marcadores = cnpjs.slice(0, 20).map(() => '?').join(',');
+  const marcCnpj = cnpjs.slice(0, 20).map(() => '?').join(',');
+  // Raiz também (30/07): matriz cobrando pela filial / NFE e NFS-e de CNPJs
+  // irmãos. CNPJ exato tem PRIORIDADE: se casar exato E por raiz, o ORDER BY
+  // põe o exato primeiro e a regra do "1 candidato" segue estrita.
+  const marcRaiz = raizes.slice(0, 10).map(() => `substr(emitente_cnpj, 1, 8) = ?`).join(' OR ');
   const { results } = await db
     .prepare(
-      `SELECT id, numero, emitente_nome, valor, boleto_valor, boleto_vencimento, boleto_r2_key, status
+      `SELECT id, numero, emitente_nome, emitente_cnpj, valor, boleto_valor, boleto_vencimento, boleto_r2_key, status
          FROM notas
         WHERE descartada = 0
           AND status IN ('recebida', 'enviada_gestor', 'autorizada')
-          AND emitente_cnpj IN (${marcadores})
+          AND (emitente_cnpj IN (${marcCnpj}) OR ${marcRaiz})
           AND (valor = ? OR boleto_valor = ?)
-        ORDER BY criada_em DESC LIMIT 5`
+        ORDER BY (emitente_cnpj IN (${marcCnpj})) DESC, criada_em DESC LIMIT 5`
     )
-    .bind(...cnpjs.slice(0, 20), valorCentavos, valorCentavos)
+    .bind(
+      ...cnpjs.slice(0, 20),
+      ...raizes.slice(0, 10),
+      valorCentavos,
+      valorCentavos,
+      ...cnpjs.slice(0, 20)
+    )
     .all<NotaCandidata>();
-  return results ?? [];
+  const linhas = results ?? [];
+  // Estrita: com CNPJ EXATO casando, os por-raiz saem da conta (não viram
+  // ambiguidade artificial).
+  const exatas = linhas.filter((n) => n.emitente_cnpj !== null && cnpjs.includes(n.emitente_cnpj));
+  return exatas.length > 0 ? exatas : linhas;
 }
 
 async function avisoCasado(

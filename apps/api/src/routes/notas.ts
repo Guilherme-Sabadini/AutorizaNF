@@ -2484,6 +2484,15 @@ notasRouter.get('/', async (c) => {
     ...parametros
   );
 
+  // ?ordenar=organizado (30/07, pedido do Guilherme): a tela na MESMA ordem do
+  // "Baixar organizado" (dia de emissão > fornecedor > filial) — pra conferir
+  // contra o PDF baixado sem pesquisar nota a nota. Padrão continua criada_em.
+  const organizado = c.req.query('ordenar') === 'organizado';
+  const ordem = organizado
+    ? `ORDER BY (substr(n.data_emissao, 1, 10) IS NULL), substr(n.data_emissao, 1, 10) ASC,
+               n.emitente_nome COLLATE NOCASE ASC, n.empresa_cnpj ASC, n.criada_em ASC`
+    : `ORDER BY n.criada_em DESC`;
+
   const sqlLista = `SELECT n.id, n.tipo, n.numero, n.serie, n.emitente_nome, n.emitente_cnpj,
             n.uf_emitente, n.valor, n.status, n.data_emissao, n.criada_em,
             n.gestor_id, g.nome AS gestor_nome, n.boleto_vencimento,
@@ -2506,7 +2515,7 @@ notasRouter.get('/', async (c) => {
      LEFT JOIN gestores gp ON gp.id = f.destinatario_id
      LEFT JOIN veiculos vv ON vv.placa = n.placa
      ${where}
-     ORDER BY n.criada_em DESC`;
+     ${ordem}`;
 
   const stmtLista = pag.paginado
     ? c.env.DB.prepare(`${sqlLista} LIMIT ? OFFSET ?`).bind(...parametros, pag.porPagina, pag.offset)
@@ -2666,7 +2675,9 @@ notasRouter.post('/backfill-vencimentos', async (c) => {
 // GET /api/notas/lote-pdf — junta os PDF (DANFE/DANFSe) das notas filtradas num
 // PDF ÚNICO. Ordem padrão: a MESMA da lista (criada_em DESC). Com
 // ?ordenar=organizado: agrupa por DIA (emissão) > FORNECEDOR > FILIAL (só muda a
-// ORDEM em que as notas entram no arquivo — SEM página separadora). Usa os
+// ORDEM em que as notas entram no arquivo — SEM página separadora) e o BOLETO
+// da nota (quando existe em PDF) entra LOGO ATRÁS dela (30/07, pedido do
+// Guilherme — imprimir a conferência já com nota + boleto juntos). Usa os
 // MESMOS filtros da listagem. Só entram notas com PDF.
 notasRouter.get('/lote-pdf', async (c) => {
   const { condicoes, parametros } = montarFiltrosNotas(c.req);
@@ -2684,11 +2695,11 @@ notasRouter.get('/lote-pdf', async (c) => {
     : `ORDER BY n.criada_em DESC`;
 
   const { results } = await c.env.DB.prepare(
-    `SELECT n.id, n.danfe_r2_key
+    `SELECT n.id, n.danfe_r2_key, n.boleto_r2_key
      FROM notas n ${where} ${ordem} LIMIT ${MAX + 1}`
   )
     .bind(...parametros)
-    .all<{ id: string; danfe_r2_key: string }>();
+    .all<{ id: string; danfe_r2_key: string; boleto_r2_key: string | null }>();
 
   if (results.length === 0) {
     return c.json({ ok: false, erro: 'Nenhuma nota com PDF no filtro escolhido.' }, 404);
@@ -2704,17 +2715,27 @@ notasRouter.get('/lote-pdf', async (c) => {
   const saida = await PDFDocument.create();
   let incluidas = 0;
 
-  for (const n of results) {
-
-    const obj = await c.env.STORAGE.get(n.danfe_r2_key);
-    if (!obj) continue;
+  /** Copia as páginas de um PDF do R2 pro documento de saída (tolerante:
+   *  arquivo ausente/corrompido só é pulado, nunca derruba o lote). */
+  async function anexarPdfDoR2(chave: string): Promise<boolean> {
+    const obj = await c.env.STORAGE.get(chave);
+    if (!obj) return false;
     try {
       const src = await PDFDocument.load(await obj.arrayBuffer());
       const paginas = await saida.copyPages(src, src.getPageIndices());
       paginas.forEach((p) => saida.addPage(p));
-      incluidas++;
+      return true;
     } catch {
-      // PDF corrompido/ilegível: pula essa nota, não derruba o lote inteiro.
+      return false; // corrompido/não-PDF (ex.: boleto em imagem): pula
+    }
+  }
+
+  for (const n of results) {
+    if (await anexarPdfDoR2(n.danfe_r2_key)) incluidas++;
+    // No ORGANIZADO, o boleto da nota vem colado atrás dela — a pilha
+    // impressa sai pronta pra conferir e repassar (nota, boleto, nota, …).
+    if (organizado && n.boleto_r2_key) {
+      await anexarPdfDoR2(n.boleto_r2_key);
     }
   }
   if (incluidas === 0) {

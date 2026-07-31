@@ -32,6 +32,8 @@ interface EstadoTelas {
   notasRotaEstoque: boolean
   notasPedeCodigo: boolean
   notasDespesasGerais: boolean
+  /** Ver a lista na ordem do PDF "Baixar organizado" (dia > fornecedor > filial) */
+  notasOrganizado: boolean
   notasSelecionadas: string[]
   notasPagina: number
   setNotasFiltro: (
@@ -55,7 +57,8 @@ interface EstadoTelas {
       | 'notasComRetencao'
       | 'notasRotaEstoque'
       | 'notasPedeCodigo'
-      | 'notasDespesasGerais',
+      | 'notasDespesasGerais'
+      | 'notasOrganizado',
     valor: string | boolean,
   ) => void
   setNotasSelecionadas: (ids: string[]) => void
@@ -138,6 +141,7 @@ export const useTelas = create<EstadoTelas>()(
       notasRotaEstoque: false,
       notasPedeCodigo: false,
       notasDespesasGerais: false,
+      notasOrganizado: false,
       notasSelecionadas: [],
       notasPagina: 1,
       // Mudar filtro/busca volta pra página 1 (o conjunto de resultados muda)

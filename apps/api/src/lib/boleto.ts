@@ -231,6 +231,47 @@ export function valorExplicaNota(
   return null;
 }
 
+/**
+ * Combinações de 2..maxTam valores que somam EXATAMENTE o alvo (centavos
+ * inteiros, sem tolerância) — o caso "um boleto pra NFE + NFS do mesmo
+ * fornecedor". Devolve os ÍNDICES de cada combinação; para de procurar ao
+ * achar `maxCombos` (só precisamos saber se a solução é ÚNICA — 2+ = ambíguo,
+ * o sistema não chuta). Busca com poda: valores ordenados, corta o ramo
+ * quando a soma passa do alvo.
+ */
+export function combinacoesQueSomam(
+  valores: number[],
+  alvo: number,
+  maxTam = 4,
+  maxCombos = 2
+): number[][] {
+  const ordem = valores
+    .map((v, i) => ({ v, i }))
+    .filter((x) => Number.isInteger(x.v) && x.v > 0 && x.v < alvo)
+    .sort((a, b) => a.v - b.v);
+  const achadas: number[][] = [];
+  const atual: number[] = [];
+
+  function busca(inicio: number, soma: number) {
+    if (achadas.length >= maxCombos) return;
+    for (let k = inicio; k < ordem.length; k++) {
+      const nova = soma + ordem[k].v;
+      if (nova > alvo) return; // ordenado: os próximos só crescem
+      atual.push(ordem[k].i);
+      if (nova === alvo) {
+        if (atual.length >= 2) achadas.push([...atual]);
+      } else if (atual.length < maxTam) {
+        busca(k + 1, nova);
+      }
+      atual.pop();
+      if (achadas.length >= maxCombos) return;
+    }
+  }
+
+  busca(0, 0);
+  return achadas;
+}
+
 /** Data "vencimento dd/mm/aaaa" solta no texto (fallback da arrecadação). */
 export function vencimentoDoTexto(texto: string): string | null {
   const m = texto.match(/venc[a-zç]*\s*[:.]?\s*(\d{2})\/(\d{2})\/(\d{4})/i);
