@@ -18,12 +18,15 @@ import { Hono } from 'hono';
 import { parseDocumentoFiscal, type DadosDocumentoFiscal } from '../lib/parser-fiscal';
 import { parseNfseNacional } from '../lib/parser-nfse-nacional';
 import { extrairNfseTextoComIa } from '../lib/ia-extracao';
-import type { DadosDocumentoAmplo } from '../lib/parser-pdf';
+import { analisarPdfFiscal, extrairTextoPdf, type DadosDocumentoAmplo } from '../lib/parser-pdf';
+import { ehPagadorBarbieri } from '../lib/boleto';
 import { normalizarCnpj, normalizarCnpjValido } from '../lib/cnpj';
 import { escolherPlacaComFrota, calcularPlacaAusente } from '../lib/placa';
 import { carregarFrota } from '../lib/frota';
 import { filtrarNfeCombustivel } from '../lib/filtro-nfe';
-import { processarEmailBoletos } from '../lib/email-boletos';
+import { processarEmailBoletos, casarBoletoPdf } from '../lib/email-boletos';
+import { baixarDocumentoDoLink, dominioDoLink } from '../lib/links-email.ts';
+import { classificarSombraLote, type CriadorDeFatura } from '../lib/ia-classificador';
 import { criarAviso, gerarAvisoPrecoEntrada, gerarAvisoAcordadoFurado, gerarAvisoFornecedorNovo } from '../lib/avisos';
 import {
   autoAprovarSePermitido,
@@ -38,6 +41,7 @@ import {
   enriquecerNotaEmBackground,
   gerarEGuardarDanfe,
   carregarRegrasAtivas,
+  classeValida,
 } from './notas';
 import { escolherRegra } from '../lib/regras';
 import { atribuirCanonicosDeNotas } from '../lib/canonico';
@@ -67,6 +71,13 @@ const TAMANHO_MAXIMO = 10 * 1024 * 1024; // 10 MB
 // — não é conta a pagar, então é ignorada. Hoje só Barbieri (matriz + filial,
 // mesma raiz). A Blue tem raiz própria e entra na Fatia 3 (multi-empresa).
 const RAIZES_PROPRIAS = ['07063949'];
+
+/**
+ * Empresas cuja NFS-e o baixador do ADN já traz (são as que têm certificado —
+ * a ADN identifica a empresa PELO CERTIFICADO, não por CNPJ na URL). O que
+ * chega por email pra elas é duplicata do que o robô vai trazer melhor.
+ */
+const CNPJS_ROBO_NFSE = new Set(['07063949000180', '07063949000260']);
 
 /** Comparação de chave em tempo ~constante (evita vazar tamanho/prefixo). */
 function chavesConferem(a: string, b: string): boolean {
@@ -99,7 +110,9 @@ export type CategoriaDescarte =
   | 'propria_empresa'
   | 'nota_de_entrada'
   | 'nao_destinatario'
-  | 'combustivel_posto';
+  | 'combustivel_posto'
+  /** NFS-e das empresas cobertas pelo baixador do ADN — vem melhor pelo robô */
+  | 'nfse_do_robo';
 
 /** Categorias que valem revisão humana na tela Lixeira. As demais são lixo
  *  legítimo em volume — registradas, mas fora da tela por padrão.
@@ -229,6 +242,25 @@ export type OpcoesImportacao = {
    * régua é a raiz. Nota endereçada a outro CNPJ → lixeira (nao_destinatario).
    */
   exigirDestinatarioGrupo?: boolean;
+  /**
+   * PRIORIDADE DO ROBÔ (06/08): NFS-e das empresas que o baixador do ADN cobre
+   * (CNPJS_ROBO_NFSE) não entra por este caminho — o robô traz a mesma nota com
+   * o XML oficial. Ligado nos caminhos do EMAIL; desligado no robô e no upload
+   * manual (lá o Guilherme está mandando de propósito).
+   */
+  deixarNfseProRobo?: boolean;
+  /**
+   * PDF já lido (06/08/2026 — "nota que chega por email tem que virar nota").
+   * Quando vem, pula o parse de XML e usa estes dados: assim o PDF de NFS-e/
+   * DANFE recebido no boletos@ passa pela MESMA esteira do XML (filtros de
+   * carga/combustível, dedupe, gestor sugerido, política do fornecedor,
+   * filial, lixeira, avisos) — nada duplicado, nada reinventado.
+   */
+  documentoPdf?: {
+    dados: DadosDocumentoAmplo;
+    /** texto extraído do PDF (busca de placa); null em PDF escaneado */
+    texto: string | null;
+  };
 };
 
 export type ResultadoImportacao =
@@ -256,18 +288,26 @@ export async function processarXmlImportado(
 ): Promise<ResultadoImportacao> {
   const nomeArquivo = opts.nomeArquivo;
   const ignorarFiltros = opts.ignorarFiltros === true;
+  // PDF (06/08): o documento já vem lido; o "texto" pra placa é o do PDF.
+  const ehPdf = opts.documentoPdf !== undefined;
+  const extensao = ehPdf ? 'pdf' : 'xml';
+  const contentTypeArquivo = ehPdf ? 'application/pdf' : 'application/xml';
 
-  const xmlTexto = new TextDecoder().decode(bytes);
+  const xmlTexto = ehPdf ? (opts.documentoPdf?.texto ?? '') : new TextDecoder().decode(bytes);
   // Descarta cedo o que claramente não é XML (evita gravar lixo).
-  if (!xmlTexto.trimStart().startsWith('<')) {
+  if (!ehPdf && !xmlTexto.trimStart().startsWith('<')) {
     return { resultado: 'erro', http: 400, erro: 'O conteúdo não parece ser XML.' };
   }
 
   // --- lê a nota: NF-e/CT-e por estrutura > NFS-e nacional por estrutura >
-  //     NFS-e municipal por IA (reserva). ---
+  //     NFS-e municipal por IA (reserva). PDF já chega lido. ---
   let dados: DadosDocumentoFiscal | DadosDocumentoAmplo;
   let origemLeitura: 'xml' | 'nfse-nacional' | 'ia';
 
+  if (opts.documentoPdf) {
+    dados = opts.documentoPdf.dados;
+    origemLeitura = 'ia';
+  } else {
   const nfeCte = parseDocumentoFiscal(xmlTexto);
   if (nfeCte.ok) {
     dados = nfeCte.dados;
@@ -334,6 +374,7 @@ export async function processarXmlImportado(
       origemLeitura = 'ia';
     }
   }
+  } // fim do parse de XML (PDF já chegou lido)
 
   // Normaliza o CNPJ do emitente (mesma regra do cadastro manual).
   let emitenteCnpj: string | null = null;
@@ -594,19 +635,48 @@ export async function processarXmlImportado(
   });
 
   // Empresa (tomadora) dona da nota: vem do header X-Empresa-Cnpj que o
-  // baixador manda (ele sabe de qual pasta/CNPJ o XML saiu). Normaliza; se vier
-  // torto/ausente, fica NULL (empresa desconhecida) — não bloqueia o cadastro.
-  const empresaCnpj = empresaCnpjNormalizado;
+  // baixador manda (ele sabe de qual pasta/CNPJ o XML saiu). Quando NÃO vem
+  // header — nota que chega pelo EMAIL (boletos@) — cai no DESTINATÁRIO do
+  // próprio XML, que, tendo passado o filtro "é nossa compra?", é a filial dona
+  // da nota. Sem isso a nota entrava com filial NULL e SUMIA quando o admin
+  // filtrava a lista por filial (o filtro é empresa_cnpj = ?, e NULL nunca
+  // casa). Só aceita o destinatário se for uma RAIZ NOSSA — nunca grava CNPJ de
+  // cliente como nossa filial.
+  const destRaw =
+    'destinatario_cnpj' in dados ? normalizarCnpjValido(dados.destinatario_cnpj ?? '') : null;
+  const destinatarioDoGrupo =
+    destRaw && RAIZES_PROPRIAS.some((raiz) => destRaw.startsWith(raiz)) ? destRaw : null;
+  const empresaCnpj = empresaCnpjNormalizado ?? destinatarioDoGrupo;
+
+  // PRIORIDADE DO ROBÔ (06/08/2026, pedido do Guilherme): NFS-e das duas
+  // empresas que o baixador do ADN cobre (matriz/SC e a filial de SP — são as
+  // que têm certificado) NÃO entra pelo email. O robô traz a mesma nota com o
+  // XML oficial e, quando o endpoint deixa, o DANFSe oficial junto; deixar o
+  // email cadastrar antes só criaria a corrida de duplicata. Para as outras
+  // filiais o email continua sendo o único caminho — essas passam.
+  if (opts.deixarNfseProRobo && tipo === 'nfse' && empresaCnpj && CNPJS_ROBO_NFSE.has(empresaCnpj)) {
+    const descarteId = await registrarDescarte(env, bytes, {
+      ...baseDescarte,
+      categoria: 'nfse_do_robo',
+      motivo: `NFS-e de ${empresaCnpj} — o baixador do ADN cobre esta empresa`,
+    });
+    return {
+      resultado: 'ignorada',
+      motivo: 'nfse_do_robo',
+      detalhe: 'NFS-e desta empresa vem pelo robô (com o XML oficial)',
+      descarte_id: descarteId,
+    };
+  }
 
   // --- grava arquivo + snapshot no R2 ---
   const id = crypto.randomUUID();
   const agora = new Date().toISOString();
-  const arquivoKey = `notas/${id}/documento.xml`;
-  await env.STORAGE.put(arquivoKey, bytes, { httpMetadata: { contentType: 'application/xml' } });
+  const arquivoKey = `notas/${id}/documento.${extensao}`;
+  await env.STORAGE.put(arquivoKey, bytes, { httpMetadata: { contentType: contentTypeArquivo } });
   const snapshotHash = await sha256Hex(bytes);
-  const snapshotKey = `snapshots/${agora.slice(0, 4)}/${id}/original.xml`;
+  const snapshotKey = `snapshots/${agora.slice(0, 4)}/${id}/original.${extensao}`;
   if (!(await env.STORAGE.head(snapshotKey))) {
-    await env.STORAGE.put(snapshotKey, bytes, { httpMetadata: { contentType: 'application/xml' } });
+    await env.STORAGE.put(snapshotKey, bytes, { httpMetadata: { contentType: contentTypeArquivo } });
   }
 
   // --- insere a nota (status "recebida") ---
@@ -619,8 +689,8 @@ export async function processarXmlImportado(
          boleto_vencimento, boleto_valor, gestor_id, recorrente, recorrencia, categoria,
          snapshot_hash, snapshot_r2_key, snapshot_criado_em, placa, placas, placa_origem, placa_ausente,
          estoque, rota_estoque, itens_json, resumo_ia, descartada, descartada_em, empresa_cnpj,
-         motivo_roteamento, motivo_roteamento_ref, status, criada_em, atualizada_em
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, 0, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, ?, ?, ?, ?, ?, ?, 'recebida', ?, ?)`
+         motivo_roteamento, motivo_roteamento_ref, classe, status, criada_em, atualizada_em
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, 0, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, ?, ?, ?, ?, ?, ?, ?, 'recebida', ?, ?)`
     )
       .bind(
         id,
@@ -657,6 +727,9 @@ export async function processarXmlImportado(
         // Item 3 — carimbo de proveniência: por que foi pra essa pessoa
         motivoRoteamento,
         motivoRef,
+        // Fase 3: fatura/guia vêm da política do fornecedor (a CPFL marcada
+        // uma vez entra como fatura pra sempre). Sem política = nota normal.
+        classeValida(politica?.classe_padrao),
         agora,
         agora
       )
@@ -827,10 +900,14 @@ export async function processarXmlImportado(
     })
   );
 
-  // DANFE (documento auxiliar) a partir do XML de NF-e — em background. Gera o
-  // PDF que abre bonitinho no celular. montarDanfeNFe devolve null pra CT-e, então
-  // isso só age em NF-e. Não trava a resposta nem quebra o cadastro se falhar.
-  if (tipo === 'nfe') {
+  // Documento auxiliar a partir do XML — em background. Gera o PDF que abre
+  // bonitinho no celular: DANFE pra NF-e, DANFSe pra NFS-e (o robô traz o XML
+  // da NFS-e, mas o PDF oficial vem de outro endpoint que limita as consultas).
+  // CT-e devolve null lá dentro (DACTE fica pra depois). Não trava a resposta
+  // nem quebra o cadastro se falhar.
+  // (PDF não entra aqui: o próprio arquivo recebido JÁ é o documento visual —
+  // ele vira o danfe_r2_key logo abaixo, pra abrir e imprimir normal.)
+  if ((tipo === 'nfe' || tipo === 'nfse') && !ehPdf) {
     opts.waitUntil(
       gerarEGuardarDanfe(env, id, xmlTexto).catch((erro) => {
         console.error('Geração do DANFE na importação falhou (não bloqueia):', erro);
@@ -1042,6 +1119,439 @@ importarRouter.post('/backfill-vencimentos', async (c) => {
   return c.json({ ok: true, ...r });
 });
 
+/**
+ * Ingestor de PDF de NOTA FISCAL vindo do EMAIL (06/08/2026). Lê o PDF
+ * (regra + IA, o mesmo leitor do cadastro manual) e, se for mesmo uma nota,
+ * cadastra pela esteira do XML — o PDF recebido vira o documento da nota, que
+ * passa a abrir e imprimir como qualquer outra. Devolve 'ignorada' quando o
+ * PDF não é nota fiscal (contrato, propaganda, foto) — aí nada é criado.
+ */
+export function ingestorPdfNota(
+  env: Bindings,
+  waitUntil: (p: Promise<unknown>) => void
+): (bytes: ArrayBuffer, nomeArquivo: string) => Promise<{ resultado: string; nota_id?: string | null }> {
+  return async (bytes, nomeArquivo) => {
+    // TRAVA + FREIO (06/08, junto da abertura do funil a qualquer remetente):
+    // antes de gastar IA, extrai o texto (local e barato) e exige PROVA de que
+    // o documento é NOSSO — CNPJ da raiz do grupo ou o nome impresso. Sem isso,
+    // qualquer PDF que chegasse no boletos@ viraria conta a pagar. PDF
+    // escaneado (sem texto) não passa nesta trava — de propósito: melhor
+    // ficar na área Boletos pra revisão do que virar nota sem prova.
+    const textoPrevio = await extrairTextoPdf(bytes).catch(() => null);
+    if (!textoPrevio || !ehPagadorBarbieri(textoPrevio)) {
+      return { resultado: 'ignorada' };
+    }
+
+    const lido = await analisarPdfFiscal(bytes, env.ANTHROPIC_API_KEY);
+    if (!lido.ok) return { resultado: 'ignorada' };
+    // Sem valor não dá pra tratar como conta a pagar (evita criar nota vazia).
+    if (!lido.dados.valor || lido.dados.valor <= 0) return { resultado: 'ignorada' };
+
+    // FILIAL (empresa tomadora) pelo TEXTO do PDF — mesma regra do cadastro
+    // manual: o único CNPJ do documento que é de uma raiz NOSSA é a filial que
+    // recebeu. Sem isso a nota entra com filial vazia e SOME quando o admin
+    // filtra a lista por filial (lição de 31/07).
+    let empresaDoTexto: string | null = null;
+    const textoParaFilial = lido.texto ?? textoPrevio;
+    if (textoParaFilial) {
+      const digitos = textoParaFilial.replace(/\D/g, '');
+      const re = new RegExp(`(?:${RAIZES_PROPRIAS.join('|')})\\d{6}`, 'g');
+      const nossos = [...new Set([...digitos.matchAll(re)].map((m) => m[0]))];
+      if (nossos.length === 1) empresaDoTexto = nossos[0];
+    }
+
+    const r = await processarXmlImportado(env, bytes, {
+      nomeArquivo,
+      empresaCnpjHeader: empresaDoTexto,
+      ip: null,
+      userAgent: 'nota-pdf-email',
+      exigirDestinatarioGrupo: false, // PDF não traz o destinatário de forma confiável
+      deixarNfseProRobo: true,
+      waitUntil,
+      documentoPdf: { dados: lido.dados, texto: lido.texto ?? null },
+    });
+    return {
+      resultado: r.resultado,
+      nota_id: 'nota_id' in r ? r.nota_id : null,
+    };
+  };
+}
+
+/**
+ * Cadastra FATURA/GUIA a partir do que a IA leu (06/08/2026 — "quero que seja
+ * automático"). Conta de energia/telefone/água tem layout próprio de cada
+ * concessionária, então o parser fiscal não lê; mas o classificador já extrai
+ * fornecedor, CNPJ, valor e vencimento. Aqui esses dados viram uma nota pela
+ * MESMA esteira (dedupe, política do fornecedor, filial, lixeira, snapshot), com
+ * o PDF recebido como documento — dá pra ver e imprimir igual às outras.
+ * A `classe` ('fatura'/'guia') é gravada DEPOIS do insert, porque a esteira a
+ * define pela política do fornecedor (que na 1ª fatura ainda não existe).
+ */
+export function criadorDeFatura(
+  env: Bindings,
+  waitUntil: (p: Promise<unknown>) => void
+): CriadorDeFatura {
+  return async (bytes, nomeArquivo, dados) => {
+    const texto = await extrairTextoPdf(bytes).catch(() => null);
+    // Mesma trava do ingestor de nota: sem prova de que é nosso, não entra.
+    if (!texto || !ehPagadorBarbieri(texto)) return { resultado: 'ignorada' };
+
+    // Filial pelo texto (senão a nota nasce sem filial e some no filtro).
+    let empresaDoTexto: string | null = null;
+    const re = new RegExp(`(?:${RAIZES_PROPRIAS.join('|')})\\d{6}`, 'g');
+    const nossos = [...new Set([...texto.replace(/\D/g, '').matchAll(re)].map((m) => m[0]))];
+    if (nossos.length === 1) empresaDoTexto = nossos[0];
+
+    const r = await processarXmlImportado(env, bytes, {
+      nomeArquivo,
+      empresaCnpjHeader: empresaDoTexto,
+      ip: null,
+      userAgent: 'fatura-email-ia',
+      exigirDestinatarioGrupo: false,
+      waitUntil,
+      documentoPdf: {
+        texto,
+        dados: {
+          // 'nfse' é o valor TÉCNICO de compatibilidade — a interface exibe
+          // pela `classe` (fatura/guia), como manda o plano da Fase 3.
+          tipo: 'nfse',
+          chave_acesso: null,
+          numero: dados.numero,
+          serie: null,
+          emitente_nome: dados.emitente_nome,
+          emitente_cnpj: dados.emitente_cnpj,
+          uf_emitente: null,
+          valor: dados.valor_centavos,
+          valor_bruto: null,
+          natureza_operacao: dados.classe === 'guia' ? 'Tributo' : 'Fatura de consumo',
+          data_emissao: null,
+          vencimento: dados.vencimento,
+        },
+      },
+    });
+    const notaId = 'nota_id' in r ? r.nota_id : null;
+    // Carimba a classe (a esteira gravou 'nota' pela política do fornecedor).
+    if (r.resultado === 'criada' && notaId) {
+      await env.DB.prepare('UPDATE notas SET classe = ? WHERE id = ?')
+        .bind(dados.classe, notaId)
+        .run();
+    }
+    return { resultado: r.resultado, nota_id: notaId };
+  };
+}
+
+/**
+ * FASE 6 fatia 2 (06/08/2026) — tenta BAIXAR o documento por trás dos links
+ * pendentes e jogá-lo no funil normal (boleto → nota → fatura). Roda no cron e
+ * sob demanda.
+ *
+ * Honestidade sobre o alcance: portal que exige JavaScript ou login não vai
+ * ceder o PDF por aqui — esses continuam com o botão "Abrir" na tela, pra
+ * clique manual. O motivo da falha fica registrado (`link:nao_e_pdf` etc.) pra
+ * dar pra medir quais cobradores valem esforço extra.
+ */
+export async function baixarLinksPendentes(
+  env: Bindings,
+  waitUntil: (p: Promise<unknown>) => void,
+  teto = 5
+): Promise<{ tentados: number; baixados: number; viraramNota: number }> {
+  const { results } = await env.DB.prepare(
+    `SELECT a.hash, a.email_id, a.nome, a.campos_ia, e.assunto, e.remetente
+       FROM email_anexos a JOIN emails_recebidos e ON e.id = a.email_id
+      WHERE a.resultado = 'link:pendente'
+      ORDER BY a.criado_em DESC
+      LIMIT ?`
+  )
+    .bind(Math.max(1, Math.min(30, teto)))
+    .all<{
+      hash: string;
+      email_id: string;
+      nome: string | null;
+      campos_ia: string | null;
+      assunto: string | null;
+      remetente: string | null;
+    }>();
+
+  let tentados = 0;
+  let baixados = 0;
+  let viraramNota = 0;
+
+  for (const a of results ?? []) {
+    let links: string[] = [];
+    try {
+      links = (JSON.parse(a.campos_ia ?? '{}') as { links?: string[] }).links ?? [];
+    } catch {
+      links = [];
+    }
+    if (links.length === 0) continue;
+    tentados++;
+
+    let baixou: { bytes: ArrayBuffer; url: string } | null = null;
+    let ultimoMotivo = 'nao_e_pdf';
+    for (const url of links.slice(0, 3)) {
+      const r = await baixarDocumentoDoLink(url);
+      if (r.ok) {
+        baixou = { bytes: r.bytes, url: r.url };
+        break;
+      }
+      ultimoMotivo = r.motivo;
+    }
+
+    if (!baixou) {
+      // Registra o motivo pra não re-tentar sempre e pra dar pra medir depois.
+      await env.DB.prepare(
+        `UPDATE email_anexos SET resultado = ? WHERE hash = ? AND resultado = 'link:pendente'`
+      )
+        .bind(`link:${ultimoMotivo}`, a.hash)
+        .run();
+      continue;
+    }
+    baixados++;
+
+    // Guarda o PDF baixado e joga no MESMO funil dos anexos.
+    const nomePdf = `${dominioDoLink(baixou.url)}.pdf`;
+    let r2Key: string | null = `emails/${a.email_id}/link-${a.hash.slice(0, 8)}.pdf`;
+    try {
+      await env.STORAGE.put(r2Key, baixou.bytes, {
+        httpMetadata: { contentType: 'application/pdf' },
+      });
+    } catch {
+      r2Key = null;
+    }
+
+    const casamento = await casarBoletoPdf(env, baixou.bytes, nomePdf, {
+      emailId: a.email_id,
+      remetente: a.remetente,
+      assunto: a.assunto,
+    });
+    let resultado = casamento.resultado;
+    let notaId = casamento.notaId;
+
+    // Não é boleto? Pode ser a própria nota/fatura em PDF.
+    if (resultado === 'pdf_sem_linha_digitavel') {
+      const rn = await ingestorPdfNota(env, waitUntil)(baixou.bytes, nomePdf);
+      if (rn.resultado === 'criada' || rn.resultado === 'duplicada') {
+        resultado = `nota:${rn.resultado}`;
+        notaId = rn.nota_id ?? null;
+        viraramNota++;
+      }
+    } else if (resultado.startsWith('casado')) {
+      viraramNota++;
+    }
+
+    await env.DB.prepare(
+      `UPDATE email_anexos SET resultado = ?, nota_id = ?, r2_key = COALESCE(?, r2_key),
+              nome = ?, cnpj_beneficiario = COALESCE(?, cnpj_beneficiario),
+              valor_centavos = COALESCE(?, valor_centavos), vencimento = COALESCE(?, vencimento)
+        WHERE hash = ?`
+    )
+      .bind(
+        resultado,
+        notaId,
+        r2Key,
+        nomePdf,
+        casamento.dados?.cnpj ?? null,
+        casamento.dados?.valor ?? null,
+        casamento.dados?.vencimento ?? null,
+        a.hash
+      )
+      .run();
+  }
+  return { tentados, baixados, viraramNota };
+}
+
+// POST /api/importar/baixar-links?teto=5 — dispara a varredura acima na mão.
+importarRouter.post('/baixar-links', async (c) => {
+  const teto = Math.max(1, Math.min(30, parseInt(c.req.query('teto') ?? '5', 10) || 5));
+  const waitUntil = (p: Promise<unknown>) => {
+    try {
+      c.executionCtx.waitUntil(p);
+    } catch {
+      void p;
+    }
+  };
+  const r = await baixarLinksPendentes(c.env, waitUntil, teto);
+  return c.json({ ok: true, ...r });
+});
+
+/**
+ * Reprocessa em LOTE os PDFs que ficaram parados na área Boletos e são NOTA
+ * FISCAL (06/08/2026). Antes do ingestor de PDF eles nunca entravam no
+ * sistema; esta varredura os cadastra sozinha. Roda no cron das 03:00 e
+ * também sob demanda (rota abaixo). Teto por rodada — leitura de PDF é cara.
+ */
+export async function reprocessarPdfsDeNota(
+  env: Bindings,
+  waitUntil: (p: Promise<unknown>) => void,
+  teto = 10
+): Promise<{ lidos: number; criadas: number }> {
+  const { results } = await env.DB.prepare(
+    `SELECT hash, nome, r2_key FROM email_anexos
+      WHERE resultado = 'pdf_sem_linha_digitavel'
+        AND r2_key IS NOT NULL
+        AND nota_id IS NULL
+      ORDER BY criado_em DESC
+      LIMIT ?`
+  )
+    .bind(Math.max(1, Math.min(50, teto)))
+    .all<{ hash: string; nome: string | null; r2_key: string }>();
+
+  const ingerir = ingestorPdfNota(env, waitUntil);
+  let lidos = 0;
+  let criadas = 0;
+  for (const a of results ?? []) {
+    const obj = await env.STORAGE.get(a.r2_key);
+    if (!obj) continue;
+    lidos++;
+    try {
+      const r = await ingerir(await obj.arrayBuffer(), a.nome ?? 'anexo');
+      if (r.resultado === 'criada' || r.resultado === 'duplicada') {
+        await env.DB.prepare('UPDATE email_anexos SET resultado = ?, nota_id = ? WHERE hash = ?')
+          .bind(`nota:${r.resultado}`, r.nota_id ?? null, a.hash)
+          .run();
+        if (r.resultado === 'criada') criadas++;
+      } else {
+        // Não é nota (contrato, propaganda…): marca pra não re-tentar sempre.
+        await env.DB.prepare(
+          `UPDATE email_anexos SET resultado = 'pdf_nao_e_nota' WHERE hash = ? AND resultado = 'pdf_sem_linha_digitavel'`
+        )
+          .bind(a.hash)
+          .run();
+      }
+    } catch (erro) {
+      console.error('Reprocesso de PDF de nota falhou (segue nos outros):', erro);
+    }
+  }
+  return { lidos, criadas };
+}
+
+// POST /api/importar/reprocessar-notas-pdf?teto=10 — dispara a varredura acima
+// fora do horário do cron (chave do robô).
+importarRouter.post('/reprocessar-notas-pdf', async (c) => {
+  const teto = Math.max(1, Math.min(50, parseInt(c.req.query('teto') ?? '10', 10) || 10));
+  const waitUntil = (p: Promise<unknown>) => {
+    try {
+      c.executionCtx.waitUntil(p);
+    } catch {
+      void p;
+    }
+  };
+  const r = await reprocessarPdfsDeNota(c.env, waitUntil, teto);
+  return c.json({ ok: true, ...r });
+});
+
+/**
+ * Desenha o documento auxiliar das notas que entraram por XML e ficaram SEM
+ * PDF nenhum — na prática as NFS-e cujo DANFSe oficial não veio (o endpoint do
+ * ADN limita as consultas). Sem isso a nota não abre nem imprime.
+ *
+ * Conservador de propósito: só toca em nota com XML guardado e `danfe_r2_key`
+ * nulo, e o UPDATE fica dentro do gerarEGuardarDanfe. Se o DANFSe oficial
+ * chegar depois pelo robô, ele sobrescreve (o oficial sempre vence).
+ */
+export async function gerarDocumentosAuxiliaresFaltantes(
+  env: Bindings,
+  teto = 25,
+  /** true = REDESENHA também o que já foi desenhado antes (`danfse/…`), pra
+   *  reaplicar melhorias do layout. Nunca toca no PDF OFICIAL (`danfe/…`). */
+  redesenhar = false,
+  /** Cursor pra percorrer TODAS em lotes: continua do id seguinte a este.
+   *  Necessário no redesenho — refazer não muda o filtro, então sem cursor o
+   *  mesmo lote voltaria pra sempre. */
+  depoisDe: string | null = null
+): Promise<{
+  candidatas: number;
+  gerados: number;
+  sem_desenho: number;
+  erros: number;
+  ultimo_id: string | null;
+}> {
+  const condicao = redesenhar
+    ? "(danfe_r2_key IS NULL OR danfe_r2_key LIKE 'danfse/%')"
+    : 'danfe_r2_key IS NULL';
+  const { results } = await env.DB.prepare(
+    `SELECT id, arquivo_r2_key FROM notas
+      WHERE ${condicao}
+        AND arquivo_r2_key LIKE '%.xml'
+        AND id > ?
+      ORDER BY id
+      LIMIT ?`
+  )
+    .bind(depoisDe ?? '', teto)
+    .all<{ id: string; arquivo_r2_key: string }>();
+
+  const candidatas = results?.length ?? 0;
+  let gerados = 0;
+  let semDesenho = 0;
+  let erros = 0;
+
+  for (const nota of results ?? []) {
+    try {
+      const objeto = await env.STORAGE.get(nota.arquivo_r2_key);
+      if (!objeto) {
+        erros++;
+        continue;
+      }
+      const chave = await gerarEGuardarDanfe(env, nota.id, await objeto.text());
+      if (chave) gerados++;
+      else semDesenho++; // CT-e e afins: não há desenho, e tudo bem
+    } catch (erro) {
+      console.error('Documento auxiliar falhou (não bloqueia):', nota.id, erro);
+      erros++;
+    }
+  }
+
+  return {
+    candidatas,
+    gerados,
+    sem_desenho: semDesenho,
+    erros,
+    ultimo_id: results?.length ? results[results.length - 1].id : null,
+  };
+}
+
+// POST /api/importar/gerar-auxiliares?teto=25 — dispara a varredura acima
+// (chave do robô). Também roda no cron das 03:00, com teto menor.
+importarRouter.post('/gerar-auxiliares', async (c) => {
+  const teto = Math.max(1, Math.min(100, parseInt(c.req.query('teto') ?? '25', 10) || 25));
+  const redesenhar = c.req.query('redesenhar') === '1';
+  const r = await gerarDocumentosAuxiliaresFaltantes(
+    c.env,
+    teto,
+    redesenhar,
+    c.req.query('depois_de') ?? null
+  );
+  return c.json({ ok: true, ...r });
+});
+
+// GET /api/importar/nfse-sem-danfse — lista as NFS-e que ainda NÃO têm o PDF
+// OFICIAL do portal (chave do robô). Entram tanto as sem PDF nenhum quanto as
+// que hoje só têm o documento auxiliar DESENHADO por nós (`danfse/…`) — o
+// oficial é sempre melhor e sobrescreve. Quem consome é o baixador na máquina
+// local, que tem o certificado A1 pra falar com o ADN (o Worker não tem).
+importarRouter.get('/nfse-sem-danfse', async (c) => {
+  const teto = Math.max(1, Math.min(500, parseInt(c.req.query('teto') ?? '200', 10) || 200));
+  const { results } = await c.env.DB.prepare(
+    `SELECT chave_acesso, empresa_cnpj, data_emissao,
+            (danfe_r2_key IS NOT NULL) AS tem_desenho
+       FROM notas
+      WHERE descartada = 0
+        AND tipo = 'nfse'
+        AND chave_acesso IS NOT NULL
+        AND (danfe_r2_key IS NULL OR danfe_r2_key LIKE 'danfse/%')
+      ORDER BY data_emissao DESC
+      LIMIT ?`
+  )
+    .bind(teto)
+    .all<{
+      chave_acesso: string;
+      empresa_cnpj: string | null;
+      data_emissao: string | null;
+      tem_desenho: number;
+    }>();
+  return c.json({ ok: true, total: results?.length ?? 0, notas: results ?? [] });
+});
+
 // POST /api/importar/danfse — recebe o DANFSe OFICIAL (PDF) que o baixador
 // pegou da Receita e o associa à nota pela CHAVE. Guarda no R2 e grava em
 // notas.danfe_r2_key (a mesma coluna do "documento visual"; pra NF-e ela é o
@@ -1190,16 +1700,61 @@ importarRouter.post('/email-teste', async (c) => {
         ip: null,
         userAgent: 'boleto-email',
         exigirDestinatarioGrupo: true,
+          deixarNfseProRobo: true,
         waitUntil,
       }).then((r) => ({
         resultado: r.resultado,
         nota_id: 'nota_id' in r ? r.nota_id : null,
-      }))
+      })),
+    { waitUntil, ingerirPdfNota: ingestorPdfNota(c.env, waitUntil) }
   );
   const registro = await c.env.DB.prepare(
     'SELECT * FROM emails_recebidos ORDER BY criado_em DESC LIMIT 1'
   ).first();
   return c.json({ ok: true, email: registro });
+});
+
+// POST /api/importar/classificar-sombra?teto=10 — dispara UM lote do modo
+// sombra do classificador (Fase 2 do 2.0) fora do horário do cron. Mesma
+// chave X-API-Key do robô. Serve pra validar em produção e pra acelerar o
+// backfill do histórico sem esperar as madrugadas.
+// GET /api/importar/teste-ia — diagnóstico: faz UMA chamada mínima à IA e
+// devolve o que a Anthropic respondeu (status + corpo). Serve pra descobrir na
+// hora se é falta de crédito, chave inválida, rate limit ou schema recusado.
+importarRouter.get('/teste-ia', async (c) => {
+  if (!c.env.ANTHROPIC_API_KEY) return c.json({ ok: false, erro: 'sem ANTHROPIC_API_KEY no worker' });
+  try {
+    const r = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: {
+        'x-api-key': c.env.ANTHROPIC_API_KEY,
+        'anthropic-version': '2023-06-01',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: 'claude-haiku-4-5-20251001',
+        max_tokens: 16,
+        messages: [{ role: 'user', content: 'responda ok' }],
+      }),
+    });
+    const corpo = await r.text();
+    return c.json({ ok: r.ok, status: r.status, corpo: corpo.slice(0, 400) });
+  } catch (erro) {
+    return c.json({ ok: false, erro: erro instanceof Error ? erro.message : String(erro) });
+  }
+});
+
+importarRouter.post('/classificar-sombra', async (c) => {
+  const teto = Math.max(1, Math.min(50, parseInt(c.req.query('teto') ?? '10', 10) || 10));
+  const waitUntil = (p: Promise<unknown>) => {
+    try {
+      c.executionCtx.waitUntil(p);
+    } catch {
+      void p;
+    }
+  };
+  const r = await classificarSombraLote(c.env, teto, criadorDeFatura(c.env, waitUntil));
+  return c.json({ ok: true, ...r });
 });
 
 export default importarRouter;

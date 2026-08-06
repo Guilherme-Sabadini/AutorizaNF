@@ -80,7 +80,7 @@ async function scoresPorCnpj(db: D1Database): Promise<Map<string, ScoreFornecedo
 // (Fase 1, migration 0016) devolvidos em toda leitura de fornecedor
 const CAMPOS_PAGAMENTO = `f.pix_tipo, f.pix_chave, f.banco_nome, f.banco_agencia,
             f.banco_conta, f.banco_tipo_conta, f.banco_favorecido_nome, f.banco_favorecido_doc,
-            f.estoque, f.apelido, f.observacoes, f.estado, f.categoria_padrao,
+            f.estoque, f.apelido, f.observacoes, f.estado, f.categoria_padrao, f.classe_padrao,
             f.prazo_pagamento_dias, f.forma_pagamento, f.placa_obrigatoria,
             f.placa_dispensada, f.resumo_padrao, f.rota_estoque, f.descartar_importacao`;
 
@@ -793,6 +793,17 @@ fornecedoresRouter.put('/:id', async (c) => {
       nova = cat.nome;
     }
     mudou('categoria_padrao', nova);
+  }
+
+  // Fase 3 (06/08) — o que este fornecedor emite. Marcar a CPFL como 'fatura'
+  // UMA vez faz toda nota dela nascer fatura (conferir e pagar, sem aprovador).
+  // null/'nota' = documento normal, fluxo de aprovação de sempre.
+  if ('classe_padrao' in corpo) {
+    const bruto = textoOuNull(corpo.classe_padrao, 10);
+    if (bruto !== null && bruto !== 'fatura' && bruto !== 'guia' && bruto !== 'nota') {
+      return c.json({ ok: false, erro: 'classe_padrao deve ser fatura, guia, nota ou vazio.' }, 400);
+    }
+    mudou('classe_padrao', bruto === 'nota' ? null : bruto);
   }
 
   if ('prazo_pagamento_dias' in corpo) {

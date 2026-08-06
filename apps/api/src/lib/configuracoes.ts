@@ -39,6 +39,23 @@ export interface Configuracoes {
    * trancado fora. Pode ser desligada (só admin principal, via /api/usuarios).
    */
   login_mestre_ativo: boolean;
+  /**
+   * AUTO-DESCARTE de comprovante (Fase 2, 1ª ação do classificador — 04/08):
+   * anexo de email que a IA classifica como 'comprovante' com confiança alta
+   * (recibo de descarga/chapa/acerto — o reembolso de motorista que não é
+   * boleto) vai sozinho pros descartados e o aviso pendente é arquivado.
+   * SEMPRE recuperável (Reprocessar/reenvio). Aprovado pelo Guilherme 04/08 —
+   * nasce LIGADO. Boleto/nota/fatura NUNCA são tocados por isto.
+   */
+  auto_descarte_comprovante: boolean;
+  /**
+   * FATURA AUTOMÁTICA (06/08, pedido do Guilherme "quero que seja
+   * automático"): fatura de consumo e guia de tributo que a IA lê com
+   * confiança alta viram nota sozinhas (status 'recebida', pra conferir e
+   * pagar — nunca autorizadas nem pagas). Nasce LIGADO. Desligar faz elas
+   * voltarem a só aparecer na área Boletos.
+   */
+  fatura_automatica: boolean;
 }
 
 export const CONFIG_PADRAO: Configuracoes = {
@@ -49,6 +66,8 @@ export const CONFIG_PADRAO: Configuracoes = {
   janela_envio_min: 0,
   boletos_assuntos_descarte: ['acerto', 'reembolso'],
   login_mestre_ativo: true,
+  auto_descarte_comprovante: true,
+  fatura_automatica: true,
   avisos_ativos: {
     duplicata: true,
     // Diagnóstico 28/07 (decisão do Guilherme): filial, divergencia e
@@ -156,6 +175,10 @@ export async function lerConfiguracoes(db: D1Database): Promise<Configuracoes> {
         }
       } else if (linha.chave === 'auto_aprovacao_ativa') {
         if (typeof v === 'boolean') config.auto_aprovacao_ativa = v;
+      } else if (linha.chave === 'auto_descarte_comprovante') {
+        if (typeof v === 'boolean') config.auto_descarte_comprovante = v;
+      } else if (linha.chave === 'fatura_automatica') {
+        if (typeof v === 'boolean') config.fatura_automatica = v;
       } else if (linha.chave === 'login_mestre_ativo') {
         if (typeof v === 'boolean') config.login_mestre_ativo = v;
       } else if (linha.chave === 'avisos_ativos' && v && typeof v === 'object') {

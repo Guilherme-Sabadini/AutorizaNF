@@ -33,6 +33,7 @@ type LinhaNotaGuia = {
   data_emissao: string | null;
   resumo_ia: string | null;
   status: string;
+  garantia: number;
 };
 
 /** Próximo número da sequência do ano: {PREFIXO}-2026-0001… O prefixo vem das
@@ -78,7 +79,7 @@ guiasRouter.post('/', async (c) => {
   const placeholders = ids.map(() => '?').join(',');
   const { results: notas } = await c.env.DB.prepare(
     `SELECT id, numero, emitente_nome, emitente_cnpj, uf_emitente, valor,
-            boleto_valor, natureza_operacao, data_emissao, resumo_ia, status
+            boleto_valor, natureza_operacao, data_emissao, resumo_ia, status, garantia
      FROM notas WHERE id IN (${placeholders})`
   )
     .bind(...ids)
@@ -91,6 +92,17 @@ guiasRouter.post('/', async (c) => {
   if (recusadas.length > 0) {
     return c.json(
       { ok: false, erro: 'Nota RECUSADA pelo gestor não entra em guia de pagamento.' },
+      400
+    );
+  }
+  // Nota de GARANTIA (0071) nunca é paga — guia é o ato de pagar, então não entra.
+  const garantias = notas.filter((n) => n.garantia === 1);
+  if (garantias.length > 0) {
+    return c.json(
+      {
+        ok: false,
+        erro: `Nota ${garantias[0].numero ?? garantias[0].id} é de GARANTIA (natureza "${garantias[0].natureza_operacao ?? ''}") — garantia não se paga, não entra em guia.`,
+      },
       400
     );
   }

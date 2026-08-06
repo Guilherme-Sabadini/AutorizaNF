@@ -605,6 +605,8 @@ export default function FornecedorDetalhe() {
   const [favorecidoNome, setFavorecidoNome] = useState('')
   // Padrões
   const [categoriaPadrao, setCategoriaPadrao] = useState('')
+  // Fase 3: '' = nota fiscal normal; 'fatura' | 'guia' = sem aprovador
+  const [classePadrao, setClassePadrao] = useState('')
   const [aplicandoCategoria, setAplicandoCategoria] = useState(false)
   const [prazoDias, setPrazoDias] = useState('')
   const [formaPagamento, setFormaPagamento] = useState<FormaPagamento | ''>('')
@@ -628,6 +630,7 @@ export default function FornecedorDetalhe() {
     setBancoConta(f.banco_conta ?? '')
     setFavorecidoNome(f.banco_favorecido_nome ?? '')
     setCategoriaPadrao(f.categoria_padrao ?? '')
+    setClassePadrao(f.classe_padrao ?? '')
     setPrazoDias(f.prazo_pagamento_dias !== null ? String(f.prazo_pagamento_dias) : '')
     setFormaPagamento(f.forma_pagamento ?? '')
     setPlacaDispensada(f.placa_dispensada === 1)
@@ -704,6 +707,7 @@ export default function FornecedorDetalhe() {
     void salvar(
       {
         categoria_padrao: categoriaPadrao || null,
+        classe_padrao: classePadrao || null,
         prazo_pagamento_dias: prazo,
         forma_pagamento: (formaPagamento || null) as FormaPagamento | null,
         placa_dispensada: placaDispensada,
@@ -903,6 +907,26 @@ export default function FornecedorDetalhe() {
           </p>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            {/* Fase 3 (06/08): o que este fornecedor emite. Marcar UMA vez faz
+                toda nota dele nascer como fatura/tributo — sem aprovador. */}
+            <div>
+              <Rotulo>Este fornecedor emite</Rotulo>
+              <SelectBonito
+                rotulo="Este fornecedor emite"
+                valor={classePadrao}
+                aoMudar={setClassePadrao}
+                classeGatilho="w-full"
+                opcoes={[
+                  { valor: '', label: 'Nota fiscal (fluxo normal, com aprovador)' },
+                  { valor: 'fatura', label: 'Fatura — conta de consumo (sem aprovador)' },
+                  { valor: 'guia', label: 'Guia de tributo (sem aprovador)' },
+                ]}
+              />
+              <p className="mt-1 text-xs text-[var(--texto-2)]">
+                Fatura (energia, telefone, água, pedágio) e tributo não vão pro aprovador — você
+                confere e paga. Vale pras notas novas deste CNPJ.
+              </p>
+            </div>
             <div>
               <Rotulo>Categoria padrão</Rotulo>
               <SelectBonito

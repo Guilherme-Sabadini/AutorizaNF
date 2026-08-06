@@ -1105,6 +1105,14 @@ export default function DetalheNota() {
                   <Package className="inline align-[-0.15em]" /> pede códigos
                 </span>
               )}
+              {nota.garantia && (
+                <span
+                  className="rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-medium text-emerald-800"
+                  title={`Natureza de garantia ("${nota.natureza_operacao ?? ''}") — garantia nunca se paga: fica fora da fila a pagar, da guia e do casamento de boleto`}
+                >
+                  garantia — não se paga
+                </span>
+              )}
               {/* Destino da nota: a ROTA vence o nome do gestor (nota da fila
                   do estoque é do estoque, mesmo que reste um gestor_id antigo
                   na linha) — senão o chip dizia que o gestor era o aprovador. */}
@@ -1466,7 +1474,14 @@ export default function DetalheNota() {
         <div className="card p-6">
           <h2 className="text-sm font-semibold text-[var(--texto)]">Pagamento</h2>
 
-          {nota.status === 'autorizada' ? (
+          {nota.garantia ? (
+            <p className="mt-2 text-sm text-[var(--texto-2)]">
+              Esta nota tem natureza de <strong>garantia</strong> — garantia nunca se
+              paga, então ela fica fora da fila a pagar, não entra em guia de
+              pagamento e boleto de email não casa com ela. Se isso estiver errado,
+              corrija a natureza da operação no “Editar” acima.
+            </p>
+          ) : nota.status === 'autorizada' ? (
             <p className="mt-2 text-sm text-[var(--texto-2)]">
               Nota autorizada — está na fila{' '}
               <Link to="/autorizados" className="font-medium text-blue-600 hover:underline">
@@ -1487,6 +1502,7 @@ export default function DetalheNota() {
 
           <div className="mt-4 flex flex-wrap items-center gap-3">
             {nota.status === 'autorizada' ? (
+              nota.garantia ? null : (
               <button
                 type="button"
                 onClick={() => acaoFinanceiro('enviar')}
@@ -1495,6 +1511,7 @@ export default function DetalheNota() {
               >
                 {processandoFinanceiro ? 'Marcando…' : 'Marcar como paga'}
               </button>
+              )
             ) : (
               <button
                 type="button"
@@ -1866,29 +1883,35 @@ export default function DetalheNota() {
           >
             {nota.arquivo_r2_key?.endsWith('.xml') ? 'Ver XML' : 'Ver documento'}
           </button>
-          {/* Nota que entrou como XML de NF-e e ainda não tem DANFE: gerar.
-              (NFS-e não: o DANFSe oficial vem pronto do baixador, não é gerado.) */}
-          {nota.tipo === 'nfe' && nota.arquivo_r2_key?.endsWith('.xml') && !nota.danfe_r2_key && (
-            <button
-              type="button"
-              disabled={gerarDanfe.isPending}
-              onClick={() =>
-                gerarDanfe.mutate(nota.id, {
-                  onSuccess: () => toast.success('DANFE gerado.'),
-                  onError: (e) => toast.error((e as Error).message),
-                })
-              }
-              className="rounded-full border border-blue-200 bg-blue-50 px-5 py-2 text-sm font-medium text-blue-700 transition-colors hover:bg-blue-100 disabled:opacity-50"
-            >
-              {gerarDanfe.isPending ? (
-                'Gerando…'
-              ) : (
-                <>
-                  <Receipt className="inline align-[-0.15em]" /> Gerar DANFE
-                </>
-              )}
-            </button>
-          )}
+          {/* Nota que entrou como XML e ainda não tem PDF: desenha o documento
+              auxiliar (DANFE pra NF-e, DANFSe pra NFS-e). Na NFS-e o PDF
+              oficial nem sempre vem do baixador — o endpoint dele limita as
+              consultas —, e sem isso a nota não abre nem imprime. */}
+          {(nota.tipo === 'nfe' || nota.tipo === 'nfse') &&
+            nota.arquivo_r2_key?.endsWith('.xml') &&
+            !nota.danfe_r2_key && (
+              <button
+                type="button"
+                disabled={gerarDanfe.isPending}
+                onClick={() =>
+                  gerarDanfe.mutate(nota.id, {
+                    onSuccess: () =>
+                      toast.success(nota.tipo === 'nfse' ? 'DANFSe gerado.' : 'DANFE gerado.'),
+                    onError: (e) => toast.error((e as Error).message),
+                  })
+                }
+                className="rounded-full border border-blue-200 bg-blue-50 px-5 py-2 text-sm font-medium text-blue-700 transition-colors hover:bg-blue-100 disabled:opacity-50"
+              >
+                {gerarDanfe.isPending ? (
+                  'Gerando…'
+                ) : (
+                  <>
+                    <Receipt className="inline align-[-0.15em]" />{' '}
+                    {nota.tipo === 'nfse' ? 'Gerar DANFSe' : 'Gerar DANFE'}
+                  </>
+                )}
+              </button>
+            )}
           {nota.boleto_r2_key && (
             <button
               type="button"

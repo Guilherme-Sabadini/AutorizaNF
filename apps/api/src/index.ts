@@ -19,10 +19,19 @@ import lembretesRouter from './routes/lembretes';
 import postitsRouter from './routes/postits';
 import publicoRouter from './routes/publico';
 import aprovadorRouter from './routes/aprovador';
-import importarRouter, { ingestorDfe, processarXmlImportado } from './routes/importar';
+import importarRouter, {
+  baixarLinksPendentes,
+  criadorDeFatura,
+  ingestorDfe,
+  ingestorPdfNota,
+  processarXmlImportado,
+  gerarDocumentosAuxiliaresFaltantes,
+  reprocessarPdfsDeNota,
+} from './routes/importar';
 import { executarRodadaDfe } from './lib/dfe-robo';
 import { enviarAgendados } from './lib/janela-envio';
-import { processarEmailBoletos } from './lib/email-boletos';
+import { processarEmailBoletos, reprocessarOrfaos } from './lib/email-boletos';
+import { classificarSombraLote } from './lib/ia-classificador';
 import descartesRouter from './routes/descartes';
 import emailsRouter from './routes/emails';
 import mesaRouter from './routes/mesa';
@@ -239,11 +248,22 @@ export default {
           ip: null,
           userAgent: 'boleto-email',
           exigirDestinatarioGrupo: true,
+          deixarNfseProRobo: true,
           waitUntil: (p) => ctx.waitUntil(p),
         }).then((r) => ({
           resultado: r.resultado,
           nota_id: 'nota_id' in r ? r.nota_id : null,
-        }))
+        })),
+      // Fase 2 (modo sombra): a IA classifica em background o que a regra não
+      // resolveu — só grava a opinião, nunca age.
+      // ingerirPdfNota (06/08): PDF que é NOTA FISCAL (NFS-e/DANFE) vira nota
+      // no sistema, com o próprio PDF como documento — pra ver e imprimir.
+      {
+        waitUntil: (p) => ctx.waitUntil(p),
+        ingerirPdfNota: ingestorPdfNota(env, (p) => ctx.waitUntil(p)),
+        // Fatura de consumo / guia lida pela IA vira nota sozinha (06/08).
+        criarFatura: criadorDeFatura(env, (p) => ctx.waitUntil(p)),
+      }
     );
   },
   scheduled(
@@ -347,6 +367,72 @@ export default {
       gerarAvisosAplicacaoDivergente(env.DB, new Date()).catch((erro) => {
         console.error('Avisos de aplicação divergente falharam:', erro);
       })
+    );
+    // Item A (boleto): auto-reprocesso do boleto órfão. Boleto chega antes da
+    // nota (robô atrasa) e fica "sem nota"; à noite recasa sozinho quando a
+    // nota já entrou. Pré-filtra por CNPJ+valor antes de baixar PDF; teto por
+    // rodada. Nunca no robô — só aqui.
+    ctx.waitUntil(
+      reprocessarOrfaos(env)
+        .then((r) => {
+          if (r.casados > 0)
+            console.log(`Auto-reprocesso de boletos: ${r.casados} casado(s) de ${r.baixados} lido(s)`);
+        })
+        .catch((erro) => {
+          console.error('Auto-reprocesso de boletos falhou:', erro);
+        })
+    );
+    // Fase 6 (06/08): tenta baixar o documento por trás dos links de fatura/
+    // nota que chegaram sem anexo. O que não ceder o PDF (portal com login/JS)
+    // fica na tela pra clique manual, com o motivo registrado.
+    ctx.waitUntil(
+      baixarLinksPendentes(env, (p) => ctx.waitUntil(p), 5)
+        .then((r) => {
+          if (r.tentados > 0)
+            console.log(
+              `Links: ${r.baixados} baixado(s) de ${r.tentados} tentado(s), ${r.viraramNota} viraram nota/boleto`
+            );
+        })
+        .catch((erro) => {
+          console.error('Busca de links falhou:', erro);
+        })
+    );
+    // 06/08: PDF de NOTA FISCAL que chegou por email e ficou parado vira nota
+    // no sistema (com o próprio PDF), aos poucos, toda madrugada.
+    ctx.waitUntil(
+      reprocessarPdfsDeNota(env, (p) => ctx.waitUntil(p), 10)
+        .then((r) => {
+          if (r.criadas > 0) console.log(`Notas em PDF do email: ${r.criadas} cadastrada(s)`);
+        })
+        .catch((erro) => {
+          console.error('Reprocesso de PDFs de nota falhou:', erro);
+        })
+    );
+    // 06/08: nota que entrou por XML e ficou sem PDF nenhum (NFS-e cujo DANFSe
+    // oficial não veio) ganha o documento auxiliar DESENHADO, pra abrir e
+    // imprimir. Se o oficial chegar depois pelo robô, ele sobrescreve.
+    ctx.waitUntil(
+      gerarDocumentosAuxiliaresFaltantes(env, 25)
+        .then((r) => {
+          if (r.gerados > 0) console.log(`Documentos auxiliares: ${r.gerados} desenhado(s)`);
+        })
+        .catch((erro) => {
+          console.error('Geração de documentos auxiliares falhou:', erro);
+        })
+    );
+    // Fase 2 (modo sombra): a IA classifica aos poucos o BACKLOG de anexos que
+    // a regra não resolveu (scans, fotos, PDFs mudos) — só grava a opinião.
+    ctx.waitUntil(
+      classificarSombraLote(env, 10, criadorDeFatura(env, (p) => ctx.waitUntil(p)))
+        .then((r) => {
+          if (r.processados > 0)
+            console.log(
+              `Sombra: ${r.sugeridos} sugestão(ões) em ${r.processados} anexo(s), ${r.faturas} fatura(s) cadastrada(s)`
+            );
+        })
+        .catch((erro) => {
+          console.error('Classificador em sombra falhou:', erro);
+        })
     );
   },
 };

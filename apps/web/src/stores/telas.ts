@@ -34,6 +34,10 @@ interface EstadoTelas {
   notasDespesasGerais: boolean
   notasSelecionadas: string[]
   notasPagina: number
+  /** true = lista na ordem do PDF "Baixar organizado" (dia > fornecedor >
+   *  filial), só as notas com PDF — pra conferir a pilha impressa. */
+  notasOrganizado: boolean
+  setNotasOrganizado: (valor: boolean) => void
   setNotasFiltro: (
     campo:
       | 'notasStatus'
@@ -140,6 +144,11 @@ export const useTelas = create<EstadoTelas>()(
       notasDespesasGerais: false,
       notasSelecionadas: [],
       notasPagina: 1,
+      notasOrganizado: false,
+      // Trocar a ordem muda o conjunto (o modo organizado só traz nota com PDF)
+      // e a posição de tudo — voltar pra página 1 é o único comportamento que
+      // não deixa você no meio de uma sequência que mudou.
+      setNotasOrganizado: (valor) => set({ notasOrganizado: valor, notasPagina: 1 }),
       // Mudar filtro/busca volta pra página 1 (o conjunto de resultados muda)
       setNotasFiltro: (campo, valor) => set({ [campo]: valor, notasPagina: 1 }),
       setNotasSelecionadas: (ids) => set({ notasSelecionadas: ids }),

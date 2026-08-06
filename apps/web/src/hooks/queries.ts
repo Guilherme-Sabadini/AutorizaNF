@@ -9,6 +9,7 @@ import {
   adicionarNotasAoLinkLote,
   atualizarPlacaNota,
   autorizarNotaAdmin,
+  conferirConta,
   buscarFilaEstoque,
   enviarAnexoNota,
   removerAnexoNota,
@@ -1029,6 +1030,20 @@ export function useAutorizarAdmin() {
   return useMutation({
     mutationFn: ({ id, observacao }: { id: string; observacao?: string }) =>
       autorizarNotaAdmin(id, observacao),
+    onSuccess: (nota) => {
+      qc.setQueryData(chaves.nota(nota.id), nota)
+      invalidar(nota.id)
+    },
+  })
+}
+
+/** Confere uma conta (fatura/guia) — o fluxo sem aprovador da Fase 3. */
+export function useConferirConta() {
+  const invalidar = useInvalidarAposStatus()
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, observacao }: { id: string; observacao?: string }) =>
+      conferirConta(id, observacao),
     onSuccess: (nota) => {
       qc.setQueryData(chaves.nota(nota.id), nota)
       invalidar(nota.id)

@@ -166,6 +166,48 @@ function decodificarArrecadacao(lin: string): BoletoLido | null {
   return { valor, vencimento: null, tipo: 'arrecadacao', linha_digitavel: lin };
 }
 
+export type GuiaTributo = {
+  /** identificador curto do tipo (vira o sufixo do resultado 'guia:<tipo>') */
+  tipo: 'gnre' | 'darf' | 'das' | 'gps' | 'fgts' | 'dae' | 'gare';
+  /** nome por extenso pra tela/aviso */
+  rotulo: string;
+};
+
+/**
+ * Guia de TRIBUTO não é boleto de fornecedor (04/08/2026 — o "rateio certo"
+ * da área Boletos). GNRE/DARF etc. têm código de barras de ARRECADAÇÃO e o
+ * CNPJ da Barbieri impresso (como contribuinte) — sem esta checagem, entravam
+ * no casamento de boleto: passavam na lista branca do pagador, podiam casar
+ * com nota por número/chave e sujavam o balde de pendências. Detecção por
+ * TEXTO PADRONIZADO do layout (determinística, sem IA); nomes por extenso
+ * têm prioridade e a sigla solta só vale quando é inconfundível (GNRE, DARF,
+ * GARE — "DAS"/"GPS"/"DAE" soltos são palavras comuns demais).
+ */
+export function identificarGuiaTributo(texto: string): GuiaTributo | null {
+  if (/GNRE|GUIA\s+NACIONAL\s+DE\s+RECOLHIMENTO/i.test(texto)) {
+    return { tipo: 'gnre', rotulo: 'GNRE (tributo estadual)' };
+  }
+  if (/DOCUMENTO\s+DE\s+ARRECADA[ÇC][ÃA]O\s+DE\s+RECEITAS\s+FEDERAIS|\bDARF\b/i.test(texto)) {
+    return { tipo: 'darf', rotulo: 'DARF (tributo federal)' };
+  }
+  if (/DOCUMENTO\s+DE\s+ARRECADA[ÇC][ÃA]O\s+DO\s+SIMPLES\s+NACIONAL/i.test(texto)) {
+    return { tipo: 'das', rotulo: 'DAS (Simples Nacional)' };
+  }
+  if (/GUIA\s+DA\s+PREVID[ÊE]NCIA\s+SOCIAL/i.test(texto)) {
+    return { tipo: 'gps', rotulo: 'GPS (Previdência)' };
+  }
+  if (/GUIA\s+DE\s+RECOLHIMENTO\s+DO\s+FGTS|\bGRF\b.*\bFGTS\b|\bFGTS\b.*\bGRF\b/is.test(texto)) {
+    return { tipo: 'fgts', rotulo: 'FGTS (GRF)' };
+  }
+  if (/DOCUMENTO\s+DE\s+ARRECADA[ÇC][ÃA]O\s+ESTADUAL/i.test(texto)) {
+    return { tipo: 'dae', rotulo: 'DAE (tributo estadual)' };
+  }
+  if (/\bGARE\b/i.test(texto)) {
+    return { tipo: 'gare', rotulo: 'GARE (tributo de SP)' };
+  }
+  return null;
+}
+
 /**
  * O boleto é PRA Barbieri/Blue pagar? (filtro de lista branca, 29/07 —
  * decisão do Guilherme: "nada que não seja boleto para a Barbieri deve

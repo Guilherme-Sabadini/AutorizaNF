@@ -6,14 +6,19 @@
 // (campos que a leitura por rótulo não bate, de emissor pra emissor). A chave
 // de acesso da NF-e/CT-e NUNCA passa por IA — ela vem por regra fixa
 // (posição + dígito verificador), que é estruturalmente confiável.
-import { UFS_VALIDAS } from './parser-fiscal';
-import { ufPorCep } from './cep';
-import { normalizarPlaca } from './placa';
+// COM extensão — o Node com strip-types não resolve sem ela (lição do
+// testa-avisos, 08/07): o testa-classificador importa este módulo.
+import { UFS_VALIDAS } from './parser-fiscal.ts';
+import { ufPorCep } from './cep.ts';
+import { normalizarPlaca } from './placa.ts';
 
 const MODELO_EXTRACAO = 'claude-haiku-4-5-20251001';
 
-type BlocoConteudo =
+// Exportado (04/08/2026): o classificador de documentos (ia-classificador.ts)
+// usa a MESMA chamada — e ganhou o bloco de IMAGEM (foto/scan de boleto/OS).
+export type BlocoConteudo =
   | { type: 'document'; source: { type: 'base64'; media_type: 'application/pdf'; data: string } }
+  | { type: 'image'; source: { type: 'base64'; media_type: 'image/jpeg' | 'image/png'; data: string } }
   | { type: 'text'; text: string };
 
 // Exportado: também usado pra mandar o ÁUDIO da recusa por voz pro Whisper
@@ -33,8 +38,9 @@ export function arrayBufferParaBase64(buffer: ArrayBuffer): string {
  * vem sempre no formato do schema, sem texto solto pra interpretar. Nunca
  * lança: devolve null em qualquer falha (rede, HTTP, resposta sem tool_use).
  * Quem chama valida/normaliza os campos do jeito que espera.
+ * Exportada (04/08/2026): o classificador de documentos reusa a MESMA chamada.
  */
-async function chamarIaComFerramenta(
+export async function chamarIaComFerramenta(
   apiKey: string,
   conteudo: BlocoConteudo[],
   ferramenta: { name: string; description: string; input_schema: Record<string, unknown> }

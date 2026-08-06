@@ -697,36 +697,39 @@ export async function gerarAvisosIngestao(db: D1Database, agora: Date): Promise<
       .prepare(
         `SELECT origem, cnpj, COUNT(*) AS rodadas,
                 SUM(bloqueado_656) AS bloqueios,
+                SUM(COALESCE(novos, 0)) AS baixados,
                 MAX(criado_em) AS ultima
            FROM robo_rodadas WHERE criado_em >= ?
           GROUP BY origem, cnpj`
       )
       .bind(corte48h)
-      .all<{ origem: string; cnpj: string; rodadas: number; bloqueios: number; ultima: string }>();
+      .all<{ origem: string; cnpj: string; rodadas: number; bloqueios: number; baixados: number; ultima: string }>();
 
     for (const c of porCnpj ?? []) {
-      // Duas últimas rodadas deste cnpj/origem: a atual dá a fila; a anterior
-      // (se também atrasada) prova que o atraso PERSISTE entre rodadas — pega
-      // trecho pequeno travado que o limiar de 100 NSUs deixava passar (foi o
-      // caso real da filial 0002 em 25-27/07: 426 NSUs comidos pelo KMM e 3
-      // rodadas 656, abaixo do gatilho antigo de 5).
+      // Fila da última rodada deste cnpj/origem (max−ultimo NSU na Receita).
       const { results: ultimas2 } = await db
         .prepare(
           `SELECT COALESCE(max_nsu, 0) - COALESCE(ultimo_nsu, 0) AS fila, criado_em
              FROM robo_rodadas
-            WHERE origem = ? AND cnpj = ? ORDER BY criado_em DESC LIMIT 2`
+            WHERE origem = ? AND cnpj = ? ORDER BY criado_em DESC LIMIT 1`
         )
         .bind(c.origem, c.cnpj)
         .all<{ fila: number; criado_em: string }>();
       const filaAtual = Math.max(0, Number(ultimas2?.[0]?.fila ?? 0));
-      const filaAnterior = Math.max(0, Number(ultimas2?.[1]?.fila ?? 0));
       // fome: TODAS as rodadas de 48h bloqueadas (bastam 3 — o gatilho antigo
       // de 5 deixou a filial 0002 passar batida quando um relatório falhou)
       const fome = c.rodadas >= 3 && c.bloqueios >= c.rodadas;
-      // atrasada: fila grande AGORA, ou QUALQUER fila que sobreviveu de uma
-      // rodada pra outra (o robô drena/recupera no mesmo dia quando consegue —
-      // atraso que persiste é sinal de trecho preso na cota compartilhada)
-      const atrasada = filaAtual > FILA_ATRASADA_NSU || (filaAtual > 0 && filaAnterior > 0);
+      // atrasada: fila grande E o robô NÃO conseguiu baixar NADA em 48h. A fila
+      // da Receita (max−ultimo NSU) conta TODO documento — e a maioria do que
+      // uma transportadora recebe é combustível/carga que o servidor FILTRA
+      // (medido 30/07: 147 de 183 num export eram filtradas). Fila grande com o
+      // robô DRENANDO (baixados > 0) é o normal de filial de alto volume, não
+      // atraso — alarmar aí era gritar por lixo (a 0002 gerava aviso todo dia).
+      // Só é atraso de verdade quando a fila é grande E nada entra: o robô está
+      // travado (a nota pode passar dos 90 dias). O `fome` cobre o travamento
+      // por 656; este pega o travamento SEM 656 (ex.: erro persistente).
+      const drenando = Number(c.baixados) > 0;
+      const atrasada = !drenando && filaAtual > FILA_ATRASADA_NSU;
       if (!fome && !atrasada) continue;
       await criarAviso(db, {
         tipo: 'ingestao_atrasada',

@@ -208,10 +208,11 @@ mesaRouter.get('/', async (c) => {
         WHERE n.status = 'enviada_gestor'
         GROUP BY n.gestor_id ORDER BY esperando_desde ASC`
     ),
-    // Bloco 3 — pra PAGAR: autorizadas por vencimento (sem vencimento no fim)
+    // Bloco 3 — pra PAGAR: autorizadas por vencimento (sem vencimento no fim).
+    // Nota de GARANTIA (0071) fica de fora: nunca se paga, não é pendência.
     c.env.DB.prepare(
       `SELECT id, emitente_nome, valor, boleto_valor, boleto_vencimento
-         FROM notas WHERE status = 'autorizada'
+         FROM notas WHERE status = 'autorizada' AND garantia = 0
         ORDER BY (boleto_vencimento IS NULL), boleto_vencimento ASC LIMIT 8`
     ),
     c.env.DB.prepare(
@@ -219,7 +220,7 @@ mesaRouter.get('/', async (c) => {
               COALESCE(SUM(COALESCE(boleto_valor, valor, 0)), 0) AS soma,
               COALESCE(SUM(CASE WHEN boleto_vencimento IS NOT NULL AND boleto_vencimento < ? THEN 1 ELSE 0 END), 0) AS vencidas,
               COALESCE(SUM(CASE WHEN boleto_vencimento IS NULL THEN 1 ELSE 0 END), 0) AS sem_vencimento
-         FROM notas WHERE status = 'autorizada'`
+         FROM notas WHERE status = 'autorizada' AND garantia = 0`
     ).bind(hoje),
     // Bloco 4 — pra REVISAR
     c.env.DB.prepare(

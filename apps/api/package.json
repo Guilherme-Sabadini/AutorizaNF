@@ -13,6 +13,7 @@
     "hono": "^4.12.27",
     "pdf-lib": "^1.17.1",
     "postal-mime": "^2.7.5",
+    "qrcode-generator": "^2.0.4",
     "unpdf": "^1.6.2"
   },
   "devDependencies": {

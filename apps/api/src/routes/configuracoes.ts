@@ -327,6 +327,22 @@ configuracoesRouter.put('/', async (c) => {
     aGravar.push({ chave: 'auto_aprovacao_ativa', valor: v });
   }
 
+  if ('auto_descarte_comprovante' in corpo) {
+    const v = corpo.auto_descarte_comprovante;
+    if (typeof v !== 'boolean') {
+      return c.json({ ok: false, erro: 'auto_descarte_comprovante deve ser true ou false.' }, 400);
+    }
+    aGravar.push({ chave: 'auto_descarte_comprovante', valor: v });
+  }
+
+  if ('fatura_automatica' in corpo) {
+    const v = corpo.fatura_automatica;
+    if (typeof v !== 'boolean') {
+      return c.json({ ok: false, erro: 'fatura_automatica deve ser true ou false.' }, 400);
+    }
+    aGravar.push({ chave: 'fatura_automatica', valor: v });
+  }
+
   if ('avisos_ativos' in corpo) {
     const v = corpo.avisos_ativos;
     if (!v || typeof v !== 'object' || Array.isArray(v)) {

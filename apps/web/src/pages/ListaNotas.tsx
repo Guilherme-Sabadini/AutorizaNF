@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowBendUpRight,
   ArrowLeft,
@@ -77,6 +77,7 @@ import Paginador from '../components/Paginador'
 import SelectBonito from '../components/SelectBonito'
 
 import { usePreferencias } from '../stores/preferencias'
+import { useTitulo } from '../lib/titulo'
 import {
   dataBr,
   dataHoraBr,
@@ -245,6 +246,9 @@ function ModalResultado({
 // é o que mantém a rolagem/interação fluida com a lista cheia.
 type LinhaNotaProps = {
   nota: NotaResumo
+  /** Posição na sequência do PDF organizado (global entre páginas). null =
+   *  ordem normal da tela, sem numeração. */
+  posicao: number | null
   marcada: boolean
   podeSelecionar: boolean
   onAlternar: (id: string) => void
@@ -264,6 +268,7 @@ type LinhaNotaProps = {
 
 const LinhaNota = memo(function LinhaNota({
   nota,
+  posicao,
   marcada,
   podeSelecionar,
   onAlternar,
@@ -285,19 +290,57 @@ const LinhaNota = memo(function LinhaNota({
       }`}
     >
       <td className="px-4 py-2.5" onClick={(e) => e.stopPropagation()}>
-        <input
-          type="checkbox"
-          checked={marcada}
-          disabled={!podeSelecionar}
-          onChange={() => onAlternar(nota.id)}
-          className="h-4 w-4 accent-blue-600 disabled:opacity-40"
-          aria-label={`Selecionar nota de ${nota.emitente_nome ?? 'emitente'}`}
-          title=""
-        />
+        <div className="flex items-center gap-2">
+          <input
+            type="checkbox"
+            checked={marcada}
+            disabled={!podeSelecionar}
+            onChange={() => onAlternar(nota.id)}
+            className="h-4 w-4 accent-blue-600 disabled:opacity-40"
+            aria-label={`Selecionar nota de ${nota.emitente_nome ?? 'emitente'}`}
+            title=""
+          />
+          {posicao !== null &&
+            (nota.sai_no_pdf === 0 ? (
+              // 06/08: nota SEM PDF (NFS-e cujo documento a Receita ainda não
+              // entregou). Antes ela era ESCONDIDA deste modo — e sumir da tela
+              // é pior que ficar fora da pilha. Agora aparece, marcada.
+              <span
+                className="text-xs text-amber-600"
+                title="Esta nota NÃO sai no PDF organizado (ainda sem documento em PDF) — mas está no sistema"
+              >
+                —
+              </span>
+            ) : (
+              <span
+                className="mono text-xs tabular-nums text-[var(--texto-2)]"
+                title="Posição na lista, na mesma ordem do PDF organizado"
+              >
+                {posicao}
+              </span>
+            ))}
+        </div>
       </td>
       <td className="max-w-72 px-4 py-2.5">
         <div className="flex items-center gap-2">
           <NomeCompleto texto={nota.emitente_nome} className="font-medium text-[var(--texto)]" />
+          {/* Fase 3: fatura (conta de consumo) não vai pro aprovador — é conferir e pagar */}
+          {nota.classe === 'fatura' && (
+            <span
+              className="shrink-0 rounded-full bg-teal-100 px-2 py-0.5 text-[11px] font-medium text-teal-800"
+              title="Fatura (conta de consumo) — não precisa de aprovador, é conferir e pagar"
+            >
+              fatura
+            </span>
+          )}
+          {nota.classe === 'guia' && (
+            <span
+              className="shrink-0 rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-medium text-indigo-800"
+              title="Guia de tributo"
+            >
+              tributo
+            </span>
+          )}
           {nota.placa_ausente ? (
             <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800">
               <Warning size={12} weight="fill" />
@@ -360,7 +403,17 @@ const LinhaNota = memo(function LinhaNota({
           <span className="text-xs text-[var(--texto-2)]">sem placa</span>
         )}
       </td>
-      <td className="px-4 py-2.5 font-medium text-[var(--texto)]">{dinheiro(nota.valor)}</td>
+      <td
+        className="px-4 py-2.5 font-medium text-[var(--texto)]"
+        title={nota.garantia ? 'Natureza de garantia — não se paga (fora da fila a pagar)' : undefined}
+      >
+        {dinheiro(nota.valor)}
+        {nota.garantia && (
+          <span className="ml-1.5 rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-800">
+            garantia
+          </span>
+        )}
+      </td>
       <td className="px-4 py-2.5 text-[var(--texto-medio)]">
         <CelulaAprovador
           nota={nota}
@@ -417,6 +470,7 @@ const LinhaNota = memo(function LinhaNota({
 })
 
 export default function ListaNotas() {
+  useTitulo('Notas · AutorizaNF')
   const navigate = useNavigate()
   const qc = useQueryClient()
 
@@ -467,6 +521,10 @@ export default function ListaNotas() {
   const setSelecionadas = (nova: Set<string>) => setSelecionadasArray([...nova])
   const pagina = useTelas((s) => s.notasPagina)
   const setPagina = useTelas((s) => s.setNotasPagina)
+  // Ordem do PDF organizado (dia > fornecedor > filial) pra conferir a pilha
+  // impressa nota por nota, sem pesquisar uma a uma.
+  const organizado = useTelas((s) => s.notasOrganizado)
+  const setOrganizado = useTelas((s) => s.setNotasOrganizado)
   const POR_PAGINA = usePreferencias((s) => s.porPagina)
   const setPorPagina = usePreferencias((s) => s.setPorPagina)
   const somenteLeitura = ehSomenteLeitura(useSessao((s) => s.usuario?.papel ?? null))
@@ -545,12 +603,15 @@ export default function ListaNotas() {
       pagina,
       por_pagina: POR_PAGINA,
       descartada: verDescartadas || undefined,
+      // Na área "Descartadas" a ordem organizada não faz sentido (não é pilha
+      // que se imprime) — fica só na lista normal.
+      ordenar: organizado && !verDescartadas ? ('organizado' as const) : undefined,
     }),
     [
       status, tipo, gestorId, empresa, dataDe, dataAte, buscaDebounced,
       categoria, criadaDe, criadaAte, valorMin, valorMax, placaDebounced,
       semPlaca, comRessalva, recorrente, comRetencao, rotaEstoque, pedeCodigo,
-      despesasGerais, pagina, POR_PAGINA, verDescartadas,
+      despesasGerais, pagina, POR_PAGINA, verDescartadas, organizado,
     ],
   )
 
@@ -580,7 +641,9 @@ export default function ListaNotas() {
       a.com_retencao !== filtros.com_retencao ||
       a.rota_estoque !== filtros.rota_estoque ||
       a.pede_codigo !== filtros.pede_codigo ||
-      a.despesas_gerais !== filtros.despesas_gerais
+      a.despesas_gerais !== filtros.despesas_gerais ||
+      // trocar a ordem muda o CONJUNTO (o organizado só traz nota com PDF)
+      a.ordenar !== filtros.ordenar
     filtrosAnteriores.current = filtros
     if (mudou) setSelecionadasArray([])
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1108,12 +1171,32 @@ export default function ListaNotas() {
 
         {!verDescartadas && (
           <>
+            {/* Conferência da pilha impressa: a tela assume a MESMA ordem e o
+                MESMO recorte do PDF organizado, pra ir passando nota por nota. */}
+            <button
+              type="button"
+              onClick={() => setOrganizado(!organizado)}
+              aria-pressed={organizado}
+              title={
+                organizado
+                  ? 'Voltar pra ordem normal (mais recentes primeiro)'
+                  : 'Lista as notas na MESMA ordem do PDF organizado (dia > fornecedor > filial), pra conferir a pilha impressa nota por nota'
+              }
+              className={`ml-auto inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-medium transition-colors ${
+                organizado
+                  ? 'bg-blue-600 text-white hover:bg-blue-700'
+                  : 'border border-[var(--separador-forte)] bg-[var(--fundo-elevado)] text-[var(--texto-medio)] hover:bg-[var(--fundo-sutil-2)]'
+              }`}
+            >
+              <ListNumbers size={14} />
+              {organizado ? 'Na ordem do PDF' : 'Ver na ordem do PDF'}
+            </button>
             <button
               type="button"
               onClick={() => handleBaixarLote(false)}
               disabled={baixandoLote || baixandoOrganizado}
               title="Junta os PDF das notas filtradas num arquivo só (ordem da tela)"
-              className="ml-auto inline-flex items-center gap-1.5 rounded-full bg-[var(--acao-forte)] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[var(--acao-forte-hover)] disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-full bg-[var(--acao-forte)] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[var(--acao-forte-hover)] disabled:opacity-50"
             >
               {baixandoLote ? (
                 'Gerando…'
@@ -1128,7 +1211,7 @@ export default function ListaNotas() {
               type="button"
               onClick={() => handleBaixarLote(true)}
               disabled={baixandoLote || baixandoOrganizado}
-              title="PDF único com página separadora, agrupado por dia > fornecedor > filial"
+              title="PDF único agrupado por dia > fornecedor > filial — cada nota sai com o BOLETO dela logo atrás (quando o sistema tem o boleto)"
               className="inline-flex items-center gap-1.5 rounded-full border border-[var(--separador-forte)] bg-[var(--fundo-elevado)] px-4 py-2 text-xs font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil-2)] disabled:opacity-50"
             >
               {baixandoOrganizado ? (
@@ -1546,6 +1629,28 @@ export default function ListaNotas() {
         </div>
       )}
 
+      {organizado && !verDescartadas && (
+        <div className="flex flex-wrap items-center gap-2 rounded-3xl border border-blue-100 bg-blue-50 px-5 py-3 text-sm text-blue-900">
+          <ListNumbers size={16} className="shrink-0" />
+          <span>
+            Mesma ordem do <strong>PDF organizado</strong>: por dia de emissão, depois
+            fornecedor (A-Z), depois filial. Cada linha traz o número da sequência —
+            confira a pilha impressa de cima pra baixo. Aparecem{' '}
+            <strong>todas</strong> as {paginacao ? <strong>{paginacao.total}</strong> : ''} notas
+            do filtro; as marcadas com <span className="font-semibold text-amber-700">—</span> no
+            lugar do número <strong>não saem no arquivo</strong> (ainda sem PDF), mas estão no
+            sistema.
+          </span>
+          <button
+            type="button"
+            onClick={() => setOrganizado(false)}
+            className="ml-auto shrink-0 rounded-full px-3 py-1 text-xs font-semibold text-blue-800 transition-colors hover:bg-blue-100"
+          >
+            Voltar pra ordem normal
+          </button>
+        </div>
+      )}
+
       <Colapsavel variante="nu" id="lista-notas" titulo="Notas">
       <div className="overflow-hidden card">
         <div className="overflow-x-auto">
@@ -1593,25 +1698,48 @@ export default function ListaNotas() {
                   </td>
                 </tr>
               ) : (
-                notas.map((nota) => (
-                  <LinhaNota
-                    key={nota.id}
-                    nota={nota}
-                    marcada={selecionadas.has(nota.id)}
-                    podeSelecionar={
-                      !somenteLeitura && (ENVIAVEIS.has(nota.status) || PAGAVEIS.has(nota.status))
-                    }
-                    onAlternar={alternar}
-                    onAbrir={abrir}
-                    onPrefetch={prefetchNota}
-                    gestores={gestores}
-                    onTrocarAprovador={trocarAprovador}
-                    onDefinirPadrao={definirPadraoAprovador}
-                    salvandoAprovador={editarNotaMut.isPending || padraoMut.isPending}
-                    onCancelarAgendamento={cancelarAgendamento}
-                    agendamentoOcupado={agendamentoMut.isPending}
-                  />
-                ))
+                notas.map((nota, i) => {
+                  // No modo organizado, uma faixa marca a virada de DIA (é
+                  // assim que a pilha impressa está separada) e a numeração
+                  // segue GLOBAL entre páginas — "estou na 63 de 187".
+                  const diaAtual = nota.data_emissao?.slice(0, 10) ?? null
+                  const diaAnterior = i > 0 ? (notas[i - 1].data_emissao?.slice(0, 10) ?? null) : undefined
+                  const novoDia = organizado && !verDescartadas && diaAtual !== diaAnterior
+                  const posicao = (paginacao ? (paginacao.pagina - 1) * POR_PAGINA : 0) + i + 1
+                  return (
+                    <Fragment key={nota.id}>
+                      {novoDia && (
+                        <tr className="border-t border-[var(--separador)] bg-[var(--fundo-sutil-2)]">
+                          <td
+                            colSpan={NUM_COLUNAS}
+                            className="px-4 py-1.5 text-xs font-semibold text-[var(--texto-medio)]"
+                          >
+                            {diaAtual
+                              ? `Emitidas em ${dataBr(diaAtual)}`
+                              : 'Sem data de emissão (vão no fim, como no PDF)'}
+                          </td>
+                        </tr>
+                      )}
+                      <LinhaNota
+                        nota={nota}
+                        posicao={organizado && !verDescartadas ? posicao : null}
+                        marcada={selecionadas.has(nota.id)}
+                        podeSelecionar={
+                          !somenteLeitura && (ENVIAVEIS.has(nota.status) || PAGAVEIS.has(nota.status))
+                        }
+                        onAlternar={alternar}
+                        onAbrir={abrir}
+                        onPrefetch={prefetchNota}
+                        gestores={gestores}
+                        onTrocarAprovador={trocarAprovador}
+                        onDefinirPadrao={definirPadraoAprovador}
+                        salvandoAprovador={editarNotaMut.isPending || padraoMut.isPending}
+                        onCancelarAgendamento={cancelarAgendamento}
+                        agendamentoOcupado={agendamentoMut.isPending}
+                      />
+                    </Fragment>
+                  )
+                })
               )}
             </tbody>
           </table>

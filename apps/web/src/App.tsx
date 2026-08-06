@@ -20,6 +20,7 @@ const ImportarLote = lazy(() => import('./pages/ImportarLote'))
 const DetalheNota = lazy(() => import('./pages/DetalheNota'))
 const Autorizados = lazy(() => import('./pages/Autorizados'))
 const ContasRecorrentes = lazy(() => import('./pages/ContasRecorrentes'))
+const Faturas = lazy(() => import('./pages/Faturas'))
 const Boletos = lazy(() => import('./pages/Boletos'))
 const Lembretes = lazy(() => import('./pages/Lembretes'))
 const Fornecedores = lazy(() => import('./pages/Fornecedores'))
@@ -97,6 +98,7 @@ export default function App() {
               <Route path="/triagem" element={<Triagem />} />
               <Route path="/autorizados" element={<Autorizados />} />
               <Route path="/contas" element={<ContasRecorrentes />} />
+              <Route path="/faturas" element={<Faturas />} />
               <Route path="/boletos" element={<Boletos />} />
               <Route path="/lembretes" element={<Lembretes />} />
               <Route path="/fornecedores" element={<Fornecedores />} />

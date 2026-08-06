@@ -20,6 +20,17 @@ import PostalMime from 'postal-mime';
 import { criarAviso } from './avisos';
 import { lerConfiguracoes } from './configuracoes';
 import { extrairTextoPdf } from './parser-pdf';
+import { extrairLinksUteis, dominioDoLink } from './links-email.ts';
+import { buscarChaveNoTexto } from './parser-fiscal';
+import {
+  classificarDocumentoComIa,
+  gravarSugestaoNoAnexo,
+  aplicarClasseAprendida,
+  talvezAutoDescartar,
+  talvezCriarFatura,
+  RESULTADOS_PARA_SOMBRA,
+  type CriadorDeFatura,
+} from './ia-classificador';
 import {
   lerLinhaDigitavel,
   cnpjsBeneficiario,
@@ -27,21 +38,60 @@ import {
   ehPagadorBarbieri,
   numerosCandidatos,
   valorExplicaNota,
+  identificarGuiaTributo,
   type BoletoLido,
 } from './boleto';
 
-/** Domínios de remetente aceitos (o encaminhador é a caixa do Guilherme). */
-const DOMINIOS_ACEITOS = ['bluetransportes.com.br', 'boletosbluetransportes.com'];
+/**
+ * ⚠️ ABERTURA DO FUNIL (06/08/2026 — decisão do Guilherme: "aceitar todos e
+ * confiar nas travas de conteúdo").
+ *
+ * Até aqui só passava email vindo de @bluetransportes.com.br, porque o desenho
+ * pressupunha ENCAMINHAMENTO. Só que os fornecedores passaram a mandar DIRETO
+ * pro boletos@: medido em produção, **1.740 emails de 328 remetentes foram
+ * descartados sem abrir entre 29/07 e 06/08** — entre eles ENERGISA, Correios,
+ * VIBRA e Rede Marajó, ou seja, justamente as faturas e guias que o Guilherme
+ * quer no sistema.
+ *
+ * Agora o remetente NÃO barra mais nada (segue registrado em
+ * emails_recebidos pra auditoria). Quem protege é o CONTEÚDO, e essas travas
+ * continuam todas de pé:
+ *   - boleto só passa com o pagador PROVADO Barbieri/Blue (ehPagadorBarbieri)
+ *     e com o DV geral da linha digitável conferido (módulo 11);
+ *   - XML só vira nota se o DESTINATÁRIO for da raiz do grupo;
+ *   - PDF só vira nota se o documento PROVAR que é nosso (trava nova abaixo);
+ *   - fornecedor bloqueado, palavras de descarte e auto-descarte seguem valendo.
+ * Nada disso vira pagamento sozinho — boleto só preenche vencimento em nota que
+ * já existe, e nota nova nasce 'recebida' pro fluxo normal de aprovação.
+ */
+const DOMINIOS_ACEITOS: string[] = [];
 /** Teto do email inteiro (o Email Routing entrega até ~25 MB). */
 const MAX_EMAIL_BYTES = 20 * 1024 * 1024;
 const MAX_ANEXOS = 15;
+/** Teto do texto do corpo lido (item F): email encaminhado arrasta a cadeia
+ *  inteira; 20k cobre um boleto colado no topo sem varrer rodapé infinito. */
+const MAX_CORPO = 20_000;
 
 type EnvBoletos = {
   DB: D1Database;
   STORAGE: R2Bucket;
+  /** Fase 2 (modo sombra): sem a chave, o classificador simplesmente não roda. */
+  ANTHROPIC_API_KEY?: string;
 };
 
 type IngestorXml = (
+  bytes: ArrayBuffer,
+  nomeArquivo: string
+) => Promise<{ resultado: string; nota_id?: string | null }>;
+
+/**
+ * Ingestor de PDF de NOTA FISCAL (06/08/2026 — pedido do Guilherme: "tudo que
+ * entrar pelo email tem que pegar o PDF da NFS-e/NF-e e colocar no sistema,
+ * pra eu ver e imprimir normal"). Lê o PDF e cadastra pela MESMA esteira do
+ * XML — o arquivo recebido vira o documento da nota, então abre e imprime
+ * igual às outras.
+ */
+type IngestorPdfNota = (
   bytes: ArrayBuffer,
   nomeArquivo: string
 ) => Promise<{ resultado: string; nota_id?: string | null }>;
@@ -77,7 +127,10 @@ export function assuntoNaListaDeDescarte(assunto: string | null, palavras: strin
   return palavras.some((p) => p && a.includes(p));
 }
 
+/** Lista vazia = ninguém é barrado por remetente (ver comentário acima). Se um
+ *  dia for preciso voltar a restringir, é só repovoar DOMINIOS_ACEITOS. */
 function remetenteAceito(endereco: string | null | undefined): boolean {
+  if (DOMINIOS_ACEITOS.length === 0) return true;
   if (!endereco) return false;
   const dominio = endereco.toLowerCase().split('@')[1] ?? '';
   return DOMINIOS_ACEITOS.includes(dominio);
@@ -103,7 +156,13 @@ export async function processarEmailBoletos(
   env: EnvBoletos,
   raw: ArrayBuffer,
   meta: { from: string; to: string },
-  ingerirXml: IngestorXml
+  ingerirXml: IngestorXml,
+  opcoes?: {
+    waitUntil?: (p: Promise<unknown>) => void;
+    ingerirPdfNota?: IngestorPdfNota;
+    /** fatura/guia lida com confiança alta vira nota sozinha (06/08) */
+    criarFatura?: CriadorDeFatura;
+  }
 ): Promise<void> {
   const emailId = crypto.randomUUID();
   const agora = new Date().toISOString();
@@ -135,10 +194,10 @@ export async function processarEmailBoletos(
       } else {
         const anexos = (parsed.attachments ?? []).slice(0, MAX_ANEXOS);
         contas.anexos = anexos.length;
-        if (anexos.length === 0) {
-          status = 'ignorado';
-          detalhe = 'sem anexos';
-        }
+        // Item F: se um PDF anexado já casar o boleto, não relê o corpo (seria o
+        // MESMO boleto, colado no corpo E no PDF). A decisão "sem anexos =
+        // ignorado" fica pra DEPOIS de tentar o corpo (boleto pode vir só nele).
+        let boletoJaCasou = false;
 
         for (const anexo of anexos) {
           const bytes =
@@ -196,8 +255,28 @@ export async function processarEmailBoletos(
             resultado = casamento.resultado;
             notaId = casamento.notaId;
             dados = casamento.dados;
-            if (casamento.resultado.startsWith('casado')) contas.casados++;
-            else if (casamento.resultado.startsWith('pendente')) contas.pendentes++;
+            if (casamento.resultado.startsWith('casado')) {
+              contas.casados++;
+              boletoJaCasou = true;
+            } else if (casamento.resultado.startsWith('pendente')) contas.pendentes++;
+
+            // 06/08 — NOTA FISCAL EM PDF: o PDF não é boleto nem guia; pode ser
+            // a própria nota (NFS-e municipal, DANFE). Antes ela só ficava
+            // listada na área Boletos e NUNCA entrava no sistema — então não
+            // dava pra ver nem imprimir junto das outras. Agora vai pela MESMA
+            // esteira do XML (filtros, dedupe, gestor, filial) e o PDF recebido
+            // vira o documento da nota. Falha aqui nunca derruba o email.
+            if (resultado === 'pdf_sem_linha_digitavel' && opcoes?.ingerirPdfNota) {
+              try {
+                const r = await opcoes.ingerirPdfNota(bytes as ArrayBuffer, nome);
+                if (r.resultado === 'criada' || r.resultado === 'duplicada') {
+                  resultado = `nota:${r.resultado}`;
+                  notaId = r.nota_id ?? null;
+                }
+              } catch (erro) {
+                console.error('Ingestão de PDF de nota falhou (segue):', erro);
+              }
+            }
           }
 
           await env.DB.prepare(
@@ -219,6 +298,137 @@ export async function processarEmailBoletos(
               agora
             )
             .run();
+
+          // Fase 2 — MODO SOMBRA: a regra não soube dizer o que é (scan, foto,
+          // PDF mudo)? A IA opina em BACKGROUND (waitUntil — não atrasa o
+          // email) e grava só a sugestão. Ela NÃO age. Sem chave, nada roda.
+          if (
+            env.ANTHROPIC_API_KEY &&
+            opcoes?.waitUntil &&
+            RESULTADOS_PARA_SOMBRA.includes(resultado) &&
+            !ehXml
+          ) {
+            const apiKey = env.ANTHROPIC_API_KEY;
+            const bytesSombra = bytes as ArrayBuffer;
+            const ctSombra = contentTypeDoNome(nome, anexo.mimeType);
+            const hashSombra = hash;
+            opcoes.waitUntil(
+              (async () => {
+                const bruto = await classificarDocumentoComIa(apiKey, bytesSombra, ctSombra, {
+                  nome,
+                  assunto,
+                });
+                if (!bruto) return;
+                const s = await aplicarClasseAprendida(env.DB, bruto);
+                await gravarSugestaoNoAnexo(env.DB, hashSombra, s);
+                // 1ª ação (04/08): comprovante com confiança alta → descartado
+                // sozinho + aviso arquivado (recuperável). Respeita o kill switch.
+                const cfg = await lerConfiguracoes(env.DB);
+                const descartou = await talvezAutoDescartar(
+                  env.DB,
+                  hashSombra,
+                  emailId,
+                  s,
+                  cfg.auto_descarte_comprovante
+                );
+                // 2ª ação (06/08): FATURA/GUIA vira nota sozinha — é o
+                // "automático" pedido: conta de luz entra sem clique nenhum.
+                if (!descartou && opcoes.criarFatura) {
+                  await talvezCriarFatura(
+                    env.DB,
+                    hashSombra,
+                    nome,
+                    bytesSombra,
+                    s,
+                    cfg.fatura_automatica,
+                    opcoes.criarFatura
+                  );
+                }
+              })().catch((erro) => console.error('Sombra falhou (segue):', erro))
+            );
+          }
+        }
+
+        // Item F: LINHA DIGITÁVEL NO CORPO do email (boleto sem PDF anexado).
+        // Só age em casamento EXATO de 1 nota — o corpo de um email encaminhado
+        // arrasta números demais, então NÃO cria pendência (evita ruído).
+        if (!boletoJaCasou) {
+          const corpo = (parsed.text ?? '').slice(0, MAX_CORPO);
+          const rc = await casarBoletoCorpo(env, corpo, { emailId, remetente, assunto });
+          if (rc) {
+            boletoJaCasou = true;
+            contas.casados++;
+            // Anexo SINTÉTICO pra tela/auditoria — dedup pela própria linha
+            // digitável (o mesmo boleto reencaminhado não recasa).
+            await env.DB.prepare(
+              `INSERT OR IGNORE INTO email_anexos
+                 (hash, email_id, nome, resultado, nota_id, r2_key,
+                  cnpj_beneficiario, valor_centavos, vencimento, criado_em)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            )
+              .bind(
+                rc.linhaHash,
+                emailId,
+                '(linha digitável no corpo do email)',
+                rc.resultado,
+                rc.notaId,
+                rc.r2Key,
+                rc.dados?.cnpj ?? null,
+                rc.dados?.valor ?? null,
+                rc.dados?.vencimento ?? null,
+                agora
+              )
+              .run();
+          }
+        }
+
+        // FASE 6 (06/08) — FATURA/NOTA ATRÁS DE LINK. Medido em produção: a
+        // maioria dos emails de concessionária e de vários fornecedores chega
+        // SEM anexo, só com "clique aqui pra ver sua fatura" (ENERGISA,
+        // Correios, Rede Marajó, TruckPag, Reticar…). Antes esses emails eram
+        // descartados como "sem anexos" e o link se perdia. Agora o corpo é
+        // guardado e os links ficam registrados — dá pra abrir com 1 clique na
+        // tela, e é o degrau necessário pra um dia baixar sozinho.
+        if (anexos.length === 0 && !boletoJaCasou) {
+          const corpoLinks = (parsed.text ?? '') || (parsed.html ?? '');
+          const links = extrairLinksUteis(corpoLinks);
+          if (links.length > 0) {
+            const hashLink = await sha256Hex(
+              new TextEncoder().encode(`${assunto ?? ''}|${links[0]}`).buffer as ArrayBuffer
+            );
+            const jaVisto = await env.DB.prepare('SELECT hash FROM email_anexos WHERE hash = ?')
+              .bind(hashLink)
+              .first();
+            if (!jaVisto) {
+              let r2Key: string | null = `emails/${emailId}/links.txt`;
+              try {
+                await env.STORAGE.put(r2Key, `${corpoLinks}\n\n--- LINKS ---\n${links.join('\n')}`, {
+                  httpMetadata: { contentType: 'text/plain; charset=utf-8' },
+                });
+              } catch {
+                r2Key = null;
+              }
+              await env.DB.prepare(
+                `INSERT OR IGNORE INTO email_anexos
+                   (hash, email_id, nome, resultado, nota_id, r2_key,
+                    cnpj_beneficiario, valor_centavos, vencimento, criado_em, campos_ia)
+                 VALUES (?, ?, ?, 'link:pendente', NULL, ?, NULL, NULL, NULL, ?, ?)`
+              )
+                .bind(
+                  hashLink,
+                  emailId,
+                  `(link) ${dominioDoLink(links[0])}`,
+                  r2Key,
+                  agora,
+                  JSON.stringify({ links: links.slice(0, 5) })
+                )
+                .run();
+              contas.pendentes++;
+            }
+          } else {
+            status = 'ignorado';
+            detalhe = 'sem anexos';
+          }
         }
       }
     }
@@ -289,6 +499,30 @@ export async function casarBoletoPdf(
     return { resultado: 'pdf_sem_linha_digitavel', notaId: null, dados: null };
   }
 
+  // GUIA DE TRIBUTO (GNRE/DARF/DAS/GPS/FGTS/DAE/GARE) — o "rateio certo"
+  // (04/08/2026): tem código de arrecadação e o CNPJ da Barbieri como
+  // CONTRIBUINTE, então sem esta parada entrava no casamento de boleto e
+  // sujava as pendências (podia até casar com nota por número). Vai pro balde
+  // próprio da tela + aviso no sino (guia é dinheiro a pagar — não pode
+  // passar batida). A área Tributos completa é a Fase 4 do plano 2.0.
+  const guia = identificarGuiaTributo(texto);
+  if (guia) {
+    const linhaGuia = lerLinhaDigitavel(texto);
+    const dadosGuia: DadosBoletoLidos = {
+      cnpj: null, // o CNPJ impresso é o da Barbieri (contribuinte) ou o do fisco — nenhum é "beneficiário"
+      valor: linhaGuia?.valor ?? null,
+      vencimento: linhaGuia?.vencimento ?? vencimentoDoTexto(texto),
+    };
+    const valorTxtGuia =
+      dadosGuia.valor !== null ? ` de R$ ${(dadosGuia.valor / 100).toFixed(2).replace('.', ',')}` : '';
+    await avisoPendente(env, {
+      titulo: `${guia.rotulo}${valorTxtGuia} chegou por email`,
+      descricao: `Guia de tributo recebida em boletos@ (assunto: "${origem.assunto ?? 'sem assunto'}")${dadosGuia.vencimento ? `, vence ${dadosGuia.vencimento.split('-').reverse().join('/')}` : ''}. Está na área Boletos, seção "Guias de tributo" — é pagamento, não deixa passar.`,
+      chave: `boleto_pendente:guia:${origem.emailId}:${nome}`,
+    });
+    return { resultado: `guia:${guia.tipo}`, notaId: null, dados: dadosGuia };
+  }
+
   const boleto = lerLinhaDigitavel(texto);
   if (!boleto) {
     // PDF sem linha digitável = não é boleto (nota, DANFE, contrato…) — não é
@@ -319,9 +553,21 @@ export async function casarBoletoPdf(
     if (bloqueado) return { resultado: 'bloqueado', notaId: null, dados };
   }
 
-  // 1º estágio: CNPJ do beneficiário + valor exato (o caso simples).
-  let candidatas = await buscarNotasCandidatas(env.DB, cnpjs, boleto.valor);
+  // 0º estágio (item D): CHAVE DE ACESSO impressa no boleto (44 díg, DV ok) =
+  // identidade EXATA da nota. Alguns boletos referenciam a chave da NF-e; quando
+  // vem, casa direto e mata parcela/cobrança terceirizada sem depender do valor.
+  let candidatas: NotaCandidata[] = [];
   let viaParcela = false;
+  const chave = buscarChaveNoTexto(texto);
+  if (chave?.dvOk) {
+    const porChave = await buscarNotaPorChave(env.DB, chave.chave);
+    if (porChave) candidatas = [porChave];
+  }
+
+  // 1º estágio: CNPJ do beneficiário + valor exato (o caso simples).
+  if (candidatas.length === 0) {
+    candidatas = await buscarNotasCandidatas(env.DB, cnpjs, boleto.valor);
+  }
 
   // 2º estágio (aprendido com o 1º email REAL de produção, 29/07): boleto
   // PARCELADO (valor = nota ÷ N) e/ou cobrança TERCEIRIZADA (CNPJ do
@@ -346,42 +592,13 @@ export async function casarBoletoPdf(
   if (candidatas.length === 1) {
     const nota = candidatas[0];
     const parcela = viaParcela || valorExplicaNota(boleto.valor, nota.valor) === 'parcela';
-    const r2Key = `boletos-email/${nota.id}/${Date.now()}-${nome.replace(/[^\w.\-]/g, '_')}`;
-    await env.STORAGE.put(r2Key, bytes, { httpMetadata: { contentType: 'application/pdf' } });
-
-    const agora = new Date().toISOString();
-    await env.DB.batch([
-      // Preenche SEM apagar o que o admin já pôs (COALESCE). Boleto PARCELADO
-      // não grava boleto_valor: a fila "pra pagar" soma boleto_valor ?? valor,
-      // e a parcela mascararia o total real da nota — só o vencimento (da 1ª
-      // parcela) e o PDF entram.
-      env.DB.prepare(
-        `UPDATE notas SET
-            boleto_vencimento = COALESCE(boleto_vencimento, ?),
-            boleto_valor = COALESCE(boleto_valor, ?),
-            boleto_r2_key = COALESCE(boleto_r2_key, ?),
-            atualizada_em = ?
-          WHERE id = ? AND descartada = 0`
-      ).bind(vencimento, parcela ? null : boleto.valor, r2Key, agora, nota.id),
-      env.DB.prepare(
-        `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
-         VALUES (?, ?, 'nota_editada', ?, NULL, 'boleto-email', ?)`
-      ).bind(
-        crypto.randomUUID(),
-        nota.id,
-        JSON.stringify({
-          origem: 'boleto_email',
-          remetente: origem.remetente,
-          boleto_valor: boleto.valor,
-          boleto_vencimento: vencimento,
-          ja_tinha_vencimento: nota.boleto_vencimento !== null,
-          arquivo: nome,
-        }),
-        agora
-      ),
-    ]);
-
-    await avisoCasado(env, nota, vencimento, parcela ? boleto.valor : null);
+    await preencherBoletoNaNota(
+      env,
+      nota,
+      { vencimento, valorBoleto: boleto.valor, parcela },
+      { origem: 'boleto_email', remetente: origem.remetente, arquivo: nome },
+      bytes
+    );
     return { resultado: parcela ? 'casado:parcela' : 'casado', notaId: nota.id, dados };
   }
 
@@ -406,20 +623,271 @@ export async function casarBoletoPdf(
   return { resultado: 'pendente:ambiguo', notaId: null, dados };
 }
 
-/** 2º estágio: notas pelos NÚMEROS candidatos (assunto/arquivo/texto). */
+/**
+ * Item F — casa o boleto lido do CORPO do email. Devolve dados SÓ quando casa
+ * EXATAMENTE uma nota (senão null — corpo é ruidoso e não gera pendência).
+ * Dedup pela própria linha digitável ANTES de casar (reencaminho não reprocessa).
+ * Salva um .txt do corpo no R2 pra trilha de auditoria.
+ */
+async function casarBoletoCorpo(
+  env: EnvBoletos,
+  texto: string,
+  origem: { emailId: string; remetente: string | null; assunto: string | null }
+): Promise<{ resultado: string; notaId: string; dados: DadosBoletoLidos; linhaHash: string; r2Key: string | null } | null> {
+  if (!texto.trim()) return null;
+
+  const cfg = await lerConfiguracoes(env.DB);
+  if (assuntoNaListaDeDescarte(origem.assunto, cfg.boletos_assuntos_descarte)) return null;
+
+  const boleto = lerLinhaDigitavel(texto);
+  if (!boleto) return null;
+
+  // Dedup pela linha: o mesmo boleto reencaminhado (corpo repetido) não recasa.
+  const linhaHash = await sha256Hex(
+    new TextEncoder().encode(boleto.linha_digitavel).buffer as ArrayBuffer
+  );
+  const jaVisto = await env.DB.prepare('SELECT hash FROM email_anexos WHERE hash = ?')
+    .bind(linhaHash)
+    .first();
+  if (jaVisto) return null;
+
+  const cnpjs = cnpjsBeneficiario(texto);
+  // Fornecedor bloqueado: nem casa (mesma regra do PDF).
+  if (cnpjs.length > 0) {
+    const marcadores = cnpjs.slice(0, 20).map(() => '?').join(',');
+    const bloqueado = await env.DB.prepare(
+      `SELECT cnpj FROM boleto_bloqueios WHERE cnpj IN (${marcadores}) LIMIT 1`
+    )
+      .bind(...cnpjs.slice(0, 20))
+      .first<{ cnpj: string }>();
+    if (bloqueado) return null;
+  }
+
+  // Mesma escada do PDF: chave > CNPJ+valor > número (prova matemática).
+  let candidatas: NotaCandidata[] = [];
+  let viaParcela = false;
+  const chave = buscarChaveNoTexto(texto);
+  if (chave?.dvOk) {
+    const porChave = await buscarNotaPorChave(env.DB, chave.chave);
+    if (porChave) candidatas = [porChave];
+  }
+  if (candidatas.length === 0) {
+    candidatas = await buscarNotasCandidatas(env.DB, cnpjs, boleto.valor);
+  }
+  if (candidatas.length === 0) {
+    const numeros = numerosCandidatos([origem.assunto, texto]);
+    const porNumero = await buscarNotasPorNumero(env.DB, numeros);
+    const explicadas = porNumero.filter(
+      (n) =>
+        valorExplicaNota(boleto.valor, n.valor) !== null ||
+        valorExplicaNota(boleto.valor, n.boleto_valor) === 'exato'
+    );
+    if (explicadas.length >= 1) {
+      candidatas = explicadas;
+      viaParcela = explicadas.some((n) => valorExplicaNota(boleto.valor, n.valor) === 'parcela');
+    }
+  }
+  // Só age em casamento ÚNICO (0 ou 2+ = não mexe, não registra).
+  if (candidatas.length !== 1) return null;
+
+  const nota = candidatas[0];
+  const parcela = viaParcela || valorExplicaNota(boleto.valor, nota.valor) === 'parcela';
+  const vencimento = boleto.vencimento ?? vencimentoDoTexto(texto);
+  const dados: DadosBoletoLidos = { cnpj: cnpjs[0] ?? null, valor: boleto.valor, vencimento };
+
+  // Guarda o corpo como .txt pra auditoria (o "Ver" da tela mostra o texto).
+  let r2Key: string | null = `emails/${origem.emailId}/corpo-${linhaHash.slice(0, 8)}.txt`;
+  try {
+    await env.STORAGE.put(r2Key, texto, {
+      httpMetadata: { contentType: 'text/plain; charset=utf-8' },
+    });
+  } catch {
+    r2Key = null;
+  }
+
+  await preencherBoletoNaNota(
+    env,
+    nota,
+    { vencimento, valorBoleto: boleto.valor, parcela },
+    { origem: 'boleto_email_corpo', remetente: origem.remetente, arquivo: '(corpo do email)' },
+    null
+  );
+  return { resultado: parcela ? 'casado:parcela' : 'casado', notaId: nota.id, dados, linhaHash, r2Key };
+}
+
+/** Preenche o boleto na nota (vencimento + valor + PDF) SEM apagar o que o
+ *  admin já pôs (COALESCE) + evento de auditoria + aviso de casado. Reutilizado
+ *  pelo casamento automático (casarBoletoPdf), pelo "vincular em 1 clique"
+ *  (rota da tela Boletos) e pela leitura do corpo do email. `bytes` opcional:
+ *  quando não há PDF (boleto lido do corpo), só o vencimento entra. */
+export async function preencherBoletoNaNota(
+  env: EnvBoletos,
+  nota: NotaCandidata,
+  dados: { vencimento: string | null; valorBoleto: number | null; parcela: boolean },
+  meta: { origem: string; remetente: string | null; arquivo: string },
+  bytes?: ArrayBuffer | null
+): Promise<void> {
+  let r2Key: string | null = null;
+  if (bytes) {
+    r2Key = `boletos-email/${nota.id}/${Date.now()}-${meta.arquivo.replace(/[^\w.\-]/g, '_')}`;
+    await env.STORAGE.put(r2Key, bytes, { httpMetadata: { contentType: 'application/pdf' } });
+  }
+  const agora = new Date().toISOString();
+  // Boleto PARCELADO não grava boleto_valor: a fila "pra pagar" soma
+  // boleto_valor ?? valor, e a parcela mascararia o total real da nota — só o
+  // vencimento (da 1ª parcela) e o PDF entram.
+  const valorParaGravar = dados.parcela ? null : dados.valorBoleto;
+  await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE notas SET
+          boleto_vencimento = COALESCE(boleto_vencimento, ?),
+          boleto_valor = COALESCE(boleto_valor, ?),
+          boleto_r2_key = COALESCE(boleto_r2_key, ?),
+          atualizada_em = ?
+        WHERE id = ? AND descartada = 0`
+    ).bind(dados.vencimento, valorParaGravar, r2Key, agora, nota.id),
+    env.DB.prepare(
+      `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+       VALUES (?, ?, 'nota_editada', ?, NULL, 'boleto-email', ?)`
+    ).bind(
+      crypto.randomUUID(),
+      nota.id,
+      JSON.stringify({
+        origem: meta.origem,
+        remetente: meta.remetente,
+        boleto_valor: dados.valorBoleto,
+        boleto_vencimento: dados.vencimento,
+        ja_tinha_vencimento: nota.boleto_vencimento !== null,
+        arquivo: meta.arquivo,
+      }),
+      agora
+    ),
+  ]);
+  await avisoCasado(env, nota, dados.vencimento, dados.parcela ? dados.valorBoleto : null);
+}
+
+/** 0º estágio (item D): nota pela CHAVE DE ACESSO (única, DV já conferido). */
+async function buscarNotaPorChave(db: D1Database, chave: string): Promise<NotaCandidata | null> {
+  return db
+    .prepare(
+      `SELECT id, numero, emitente_nome, valor, boleto_valor, boleto_vencimento, boleto_r2_key, status
+         FROM notas
+        WHERE chave_acesso = ?
+          AND descartada = 0
+          AND garantia = 0
+          AND status IN ('recebida', 'enviada_gestor', 'autorizada', 'enviada_financeiro')
+        LIMIT 1`
+    )
+    .bind(chave)
+    .first<NotaCandidata>();
+}
+
+/** Arquiva os avisos "boleto pendente" daquele email (quando ele casa/some).
+ *  ⚠️ D1 limita o padrão do LIKE a 50 BYTES — só o UUID entre % cabe (38). */
+export async function arquivarAvisoPendenteDoEmail(db: D1Database, emailId: string): Promise<void> {
+  await db
+    .prepare(
+      `UPDATE avisos SET status = 'ignorado', lido = 1
+        WHERE tipo = 'boleto_pendente' AND status = 'aberto' AND chave LIKE ?`
+    )
+    .bind(`%${emailId}%`)
+    .run();
+}
+
+/**
+ * Item A — AUTO-REPROCESSO: roda no cron diário (03:00) e recasa sozinho os
+ * boletos que ficaram "sem nota" porque chegaram ANTES da nota (o robô da SEFAZ
+ * atrasa). Guarda-corpos: só pendentes com arquivo salvo (r2_key) dos últimos
+ * 60 dias, PRÉ-FILTRA barato por CNPJ+valor (sem baixar o PDF) e só então baixa
+ * e relê; teto de leituras pesadas por rodada. Ao casar, arquiva o aviso antigo.
+ * NUNCA roda dentro do robô — só no cron.
+ */
+export async function reprocessarOrfaos(env: EnvBoletos): Promise<{ baixados: number; casados: number }> {
+  const TETO_LEITURAS = 10;
+  const limite = new Date(Date.now() - 60 * 24 * 3600 * 1000).toISOString();
+  const { results } = await env.DB.prepare(
+    `SELECT a.hash, a.email_id, a.nome, a.r2_key, a.cnpj_beneficiario, a.valor_centavos,
+            e.remetente, e.assunto
+       FROM email_anexos a JOIN emails_recebidos e ON e.id = a.email_id
+      WHERE a.resultado = 'pendente:sem_nota'
+        AND a.r2_key IS NOT NULL
+        AND a.cnpj_beneficiario IS NOT NULL
+        AND a.valor_centavos IS NOT NULL
+        AND a.criado_em >= ?
+      ORDER BY a.criado_em DESC
+      LIMIT 60`
+  )
+    .bind(limite)
+    .all<{
+      hash: string;
+      email_id: string;
+      nome: string | null;
+      r2_key: string;
+      cnpj_beneficiario: string;
+      valor_centavos: number;
+      remetente: string | null;
+      assunto: string | null;
+    }>();
+
+  let baixados = 0;
+  let casados = 0;
+  for (const a of results ?? []) {
+    if (baixados >= TETO_LEITURAS) break;
+    // Pré-filtro BARATO: existe AGORA uma nota que case por CNPJ+valor? Se não,
+    // nem baixa o PDF (leitura de PDF é cara). Isso deixa a rodada leve.
+    const cand = await buscarNotasCandidatas(env.DB, [a.cnpj_beneficiario], a.valor_centavos);
+    if (cand.length === 0) continue;
+
+    const obj = await env.STORAGE.get(a.r2_key);
+    if (!obj) continue;
+    baixados++;
+    const bytes = await obj.arrayBuffer();
+    const r = await casarBoletoPdf(env, bytes, a.nome ?? 'anexo', {
+      emailId: a.email_id,
+      remetente: a.remetente,
+      assunto: a.assunto,
+    });
+    await env.DB.prepare(
+      `UPDATE email_anexos SET resultado = ?, nota_id = ?,
+              cnpj_beneficiario = COALESCE(?, cnpj_beneficiario),
+              valor_centavos = COALESCE(?, valor_centavos),
+              vencimento = COALESCE(?, vencimento)
+        WHERE hash = ?`
+    )
+      .bind(r.resultado, r.notaId, r.dados?.cnpj ?? null, r.dados?.valor ?? null, r.dados?.vencimento ?? null, a.hash)
+      .run();
+    if (r.resultado.startsWith('casado')) {
+      casados++;
+      await arquivarAvisoPendenteDoEmail(env.DB, a.email_id);
+    }
+  }
+  return { baixados, casados };
+}
+
+/** 2º estágio: notas pelos NÚMEROS candidatos (assunto/arquivo/texto).
+ *  Item D: casa também quando UM lado tem zero à esquerda e o outro não —
+ *  `numerosCandidatos` já tira o zero da entrada; aqui a comparação por
+ *  `CAST(numero AS INTEGER)` cobre o número gravado com zeros na nota. */
 async function buscarNotasPorNumero(db: D1Database, numeros: string[]): Promise<NotaCandidata[]> {
   if (numeros.length === 0) return [];
-  const marcadores = numeros.slice(0, 30).map(() => '?').join(',');
+  const lista = numeros.slice(0, 30);
+  const marcadores = lista.map(() => '?').join(',');
+  // Só compara por inteiro os candidatos puramente numéricos (evita CAST de
+  // número de NFS-e alfanumérico virar match torto).
+  const numsInt = lista.filter((n) => /^\d+$/.test(n)).map((n) => parseInt(n, 10));
+  const marcadoresNum = numsInt.length > 0 ? numsInt.map(() => '?').join(',') : 'NULL';
   const { results } = await db
     .prepare(
       `SELECT id, numero, emitente_nome, valor, boleto_valor, boleto_vencimento, boleto_r2_key, status
          FROM notas
         WHERE descartada = 0
-          AND status IN ('recebida', 'enviada_gestor', 'autorizada')
-          AND numero IN (${marcadores})
+          AND garantia = 0
+          AND status IN ('recebida', 'enviada_gestor', 'autorizada', 'enviada_financeiro')
+          AND (numero IN (${marcadores})
+               OR (numero GLOB '[0-9]*' AND CAST(numero AS INTEGER) IN (${marcadoresNum})))
         ORDER BY criada_em DESC LIMIT 10`
     )
-    .bind(...numeros.slice(0, 30))
+    .bind(...lista, ...numsInt)
     .all<NotaCandidata>();
   return results ?? [];
 }
@@ -436,7 +904,8 @@ async function buscarNotasCandidatas(
       `SELECT id, numero, emitente_nome, valor, boleto_valor, boleto_vencimento, boleto_r2_key, status
          FROM notas
         WHERE descartada = 0
-          AND status IN ('recebida', 'enviada_gestor', 'autorizada')
+          AND garantia = 0
+          AND status IN ('recebida', 'enviada_gestor', 'autorizada', 'enviada_financeiro')
           AND emitente_cnpj IN (${marcadores})
           AND (valor = ? OR boleto_valor = ?)
         ORDER BY criada_em DESC LIMIT 5`

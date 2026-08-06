@@ -16,7 +16,7 @@ import { chaves } from '../hooks/queries'
 
 export default function SugestoesPadrao({ somenteLeitura }: { somenteLeitura: boolean }) {
   const qc = useQueryClient()
-  const { data: sugestoes = [] } = useQuery({
+  const { data } = useQuery({
     queryKey: ['fornecedores-sugestoes-padrao'] as const,
     queryFn: listarSugestoesPadrao,
     staleTime: 5 * 60 * 1000,
@@ -25,10 +25,14 @@ export default function SugestoesPadrao({ somenteLeitura }: { somenteLeitura: bo
   const [marcados, setMarcados] = useState<Set<string>>(new Set())
   const [aplicando, setAplicando] = useState(false)
 
-  // Ao carregar/mudar as sugestões, tudo começa marcado (o admin DESmarca)
+  // Ao carregar/mudar as sugestões, tudo começa marcado (o admin DESmarca).
+  // A dep é `data` (referência estável do React Query) — um default `= []`
+  // aqui criaria um array NOVO a cada render enquanto a query carrega, e o
+  // setMarcados em cima disso virava loop ("Maximum update depth exceeded").
   useEffect(() => {
-    setMarcados(new Set(sugestoes.map((s) => s.fornecedor_id)))
-  }, [sugestoes])
+    setMarcados(new Set((data ?? []).map((s) => s.fornecedor_id)))
+  }, [data])
+  const sugestoes = data ?? []
 
   if (somenteLeitura || sugestoes.length === 0) return null
 

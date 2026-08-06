@@ -23,6 +23,8 @@ import { gerarResumoNota } from '../lib/ia-resumo';
 import { gerarResumoOs } from '../lib/ia-os';
 import { montarDanfeNFe } from '../lib/danfe-dados';
 import { gerarPdfDanfe } from '../lib/danfe-pdf';
+import { montarDanfseNfse } from '../lib/danfse-dados.ts';
+import { gerarPdfDanfse } from '../lib/danfse-pdf.ts';
 import { PDFDocument } from 'pdf-lib';
 import { extrairNfseTextoComIa, arrayBufferParaBase64 } from '../lib/ia-extracao';
 import { buscarRecusaSemelhante } from '../lib/alertas';
@@ -170,6 +172,8 @@ type LinhaNota = {
   placas: string | null;
   /** 1 = nota descartada (fornecedor filtrado) — fora da fila, recuperável (0037) */
   descartada: number;
+  /** 1 = natureza de GARANTIA (0071, coluna gerada) — nunca se paga */
+  garantia: number;
   criada_em: string;
   atualizada_em: string;
 };
@@ -313,6 +317,8 @@ function paraResumo(nota: LinhaNota) {
     motivo_roteamento: nota.motivo_roteamento ?? null,
     porque_este_aprovador: frasePorque(nota.motivo_roteamento, nota.motivo_roteamento_ref),
     com_ressalva: nota.ressalva != null,
+    // 0071: natureza de GARANTIA — nunca se paga (fora da fila a pagar/guia/boleto)
+    garantia: nota.garantia === 1,
   };
 }
 
@@ -653,7 +659,26 @@ type PoliticaFornecedor = {
   resumo_padrao: string | null;
   rota_estoque: number;
   descartar_importacao: number;
+  /**
+   * Fase 3 (06/08): o que este fornecedor emite — 'fatura' (conta de consumo:
+   * energia, telefone, água, pedágio) ou 'guia' (tributo). NULL = nota normal.
+   * É assim que o sistema APRENDE sem IA: você marca a CPFL uma vez e toda
+   * nota dela nasce como fatura, sem aprovador.
+   */
+  classe_padrao: string | null;
 };
+
+/** Classes de documento válidas (validação na aplicação — a coluna não tem
+ *  CHECK de propósito, pra classe nova não exigir migration). */
+export const CLASSES_NOTA = ['nota', 'fatura', 'guia'] as const;
+export type ClasseNota = (typeof CLASSES_NOTA)[number];
+
+/** Normaliza a classe vinda de fora; qualquer coisa estranha vira 'nota'. */
+export function classeValida(valor: unknown): ClasseNota {
+  return typeof valor === 'string' && (CLASSES_NOTA as readonly string[]).includes(valor)
+    ? (valor as ClasseNota)
+    : 'nota';
+}
 
 export async function politicaDoFornecedor(
   db: D1Database,
@@ -665,7 +690,7 @@ export async function politicaDoFornecedor(
     .prepare(
       `SELECT nome, apelido, estado, categoria_padrao, prazo_pagamento_dias,
               forma_pagamento, placa_dispensada, resumo_padrao, rota_estoque,
-              descartar_importacao
+              descartar_importacao, classe_padrao
        FROM fornecedores WHERE cnpj = ?`
     )
     .bind(limpo)
@@ -847,22 +872,40 @@ export type ContextoEnriquecimento = {
 };
 
 /**
- * Gera o DANFE (documento auxiliar) a partir do XML de uma NF-e, guarda no R2
- * (danfe/{ano}/{id}.pdf) e grava a chave em notas.danfe_r2_key. Reusado pelo
- * cadastro (background) e pelo botão "gerar DANFE" das notas antigas. Devolve
- * a chave gravada, ou null quando o XML não é NF-e (ex.: CT-e — DACTE fica
- * pra depois). Nunca lança pro chamador tratar em background sem quebrar nada.
+ * Gera o documento auxiliar a partir do XML e guarda no R2, gravando a chave em
+ * notas.danfe_r2_key (a mesma coluna serve pro "PDF que dá pra ver e imprimir",
+ * seja DANFE de NF-e ou DANFSe de NFS-e).
+ *
+ * - XML de NF-e  → DANFE  em danfe/{ano}/{id}.pdf
+ * - XML de NFS-e → DANFSe em danfse/{ano}/{id}.pdf  (o robô baixa o XML pela
+ *   distribuição do ADN, mas o PDF oficial vem de outro endpoint que limita as
+ *   consultas — sem desenhar aqui, a nota não abriria nem imprimiria)
+ * - CT-e → null (DACTE fica pra depois)
+ *
+ * Reusado pelo cadastro (background), pelo botão das notas antigas e pelo
+ * backfill. Nunca lança pro chamador tratar em background sem quebrar nada.
  */
 export async function gerarEGuardarDanfe(
   env: Bindings,
   notaId: string,
   xmlTexto: string
 ): Promise<string | null> {
-  const dados = montarDanfeNFe(xmlTexto);
-  if (!dados) return null;
-  const bytes = await gerarPdfDanfe(dados, { geradoEm: new Date().toISOString() });
-  const ano = (dados.dataEmissao ?? new Date().toISOString()).slice(0, 4);
-  const chave = `danfe/${ano}/${notaId}.pdf`;
+  let bytes: Uint8Array;
+  let chave: string;
+
+  const dadosNfe = montarDanfeNFe(xmlTexto);
+  if (dadosNfe) {
+    bytes = await gerarPdfDanfe(dadosNfe, { geradoEm: new Date().toISOString() });
+    const ano = (dadosNfe.dataEmissao ?? new Date().toISOString()).slice(0, 4);
+    chave = `danfe/${ano}/${notaId}.pdf`;
+  } else {
+    const dadosNfse = montarDanfseNfse(xmlTexto);
+    if (!dadosNfse) return null;
+    bytes = await gerarPdfDanfse(dadosNfse);
+    const ano = (dadosNfse.emissaoNfse ?? new Date().toISOString()).slice(0, 4);
+    chave = `danfse/${ano}/${notaId}.pdf`;
+  }
+
   await env.STORAGE.put(chave, bytes, { httpMetadata: { contentType: 'application/pdf' } });
   await env.DB.prepare('UPDATE notas SET danfe_r2_key = ?, atualizada_em = ? WHERE id = ?')
     .bind(chave, new Date().toISOString(), notaId)
@@ -1650,6 +1693,12 @@ notasRouter.post('/', async (c) => {
   let emitenteNome: string;
   let emitenteCnpj: string | null = null;
   let ufEmitente: string | null = null;
+  // Filial (empresa tomadora) dona da nota: no upload manual não vem o header do
+  // robô. Pra XML de NF-e tiramos do DESTINATÁRIO (abaixo); pra PDF (DANFE/
+  // DANFSe) e NFS-e, do CNPJ da própria empresa no TEXTO do documento (mais
+  // abaixo, depois da ramificação por tipo). Sem isso a nota entrava sem filial
+  // e SUMIA quando o admin filtrava a lista por filial.
+  let empresaCnpjNota: string | null = null;
   // Mapa de fornecedores (Fase 1): localização do emitente vinda do XML
   // (cMun validado pela SEFAZ). NFS-e fica null por ora.
   let emitenteCmun: string | null = null;
@@ -1709,6 +1758,9 @@ notasRouter.post('/', async (c) => {
         );
       }
       dados = resultado.dados;
+      // destCnpj aqui é null (sem dest no XML) OU uma raiz nossa (a checagem de
+      // carga acima já barrou destinatário de fora do grupo).
+      empresaCnpjNota = destCnpj ?? null;
       itensDescricoes = resultado.dados.itens_descricoes;
       itens = resultado.dados.itens;
       infoComplementar = resultado.dados.info_complementar;
@@ -1852,6 +1904,19 @@ notasRouter.post('/', async (c) => {
     } else if (ehPdf(arquivo)) {
       textoDocumento = await extrairTextoPdf(bytesArquivo);
     }
+  }
+
+  // Filial pra documento SEM destinatário estruturado (PDF DANFE/DANFSe e
+  // NFS-e): o XML de NF-e já resolveu pelo `dest` acima. Aqui, se a filial ainda
+  // falta, procuramos o CNPJ da PRÓPRIA empresa (tomador/destinatário) no TEXTO
+  // do documento — 14 dígitos começando pela raiz do grupo. Só vale com
+  // EXATAMENTE um CNPJ nosso (0 ou 2+ = fica NULL, o admin filtra sem filial).
+  // Mesma lógica do backfill de 31/07 que recuperou as ~220 notas sem filial.
+  if (!empresaCnpjNota && textoDocumento) {
+    const digitos = textoDocumento.replace(/\D/g, '');
+    const reFilial = new RegExp(`(?:${RAIZES_GRUPO.join('|')})\\d{6}`, 'g');
+    const nossos = [...new Set([...digitos.matchAll(reFilial)].map((m) => m[0]))];
+    if (nossos.length === 1) empresaCnpjNota = nossos[0];
   }
 
   // --- política do fornecedor (Fase 1): categoria padrão classifica sozinha,
@@ -2029,9 +2094,9 @@ notasRouter.post('/', async (c) => {
          valor, valor_bruto, natureza_operacao, data_emissao, arquivo_r2_key, boleto_r2_key,
          boleto_vencimento, boleto_valor, gestor_id, recorrente, recorrencia, categoria,
          snapshot_hash, snapshot_r2_key, snapshot_criado_em, placa, placas, placa_origem, placa_ausente,
-         estoque, rota_estoque, itens_json, resumo_ia,
-         motivo_roteamento, motivo_roteamento_ref, status, criada_em, atualizada_em
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'recebida', ?, ?)`
+         estoque, rota_estoque, itens_json, resumo_ia, empresa_cnpj,
+         motivo_roteamento, motivo_roteamento_ref, classe, status, criada_em, atualizada_em
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'recebida', ?, ?)`
     )
       .bind(
         id,
@@ -2068,8 +2133,11 @@ notasRouter.post('/', async (c) => {
         rotaEstoqueFinal ? 1 : 0,
         itensJson,
         resumoInicial,
+        empresaCnpjNota,
         motivoRoteamento,
         motivoRef,
+        // Fase 3: classe vinda da política do fornecedor (fatura/guia)
+        classeValida(politica?.classe_padrao),
         agora,
         agora
       )
@@ -2322,6 +2390,31 @@ notasRouter.post('/', async (c) => {
 });
 
 /**
+ * Ordem "ORGANIZADA": dia de emissão (sem data no fim) > fornecedor (A-Z,
+ * case-insensitive) > filial > entrada no sistema. É a ordem em que as notas
+ * entram no PDF do "Baixar organizado" — o Guilherme IMPRIME nessa ordem e
+ * confere a pilha nota por nota, então a TELA precisa seguir exatamente a mesma
+ * sequência. Por isso esta constante é ÚNICA e usada pelos dois lugares
+ * (listagem e lote-pdf): se divergirem, a conferência quebra em silêncio.
+ *
+ * O `n.id` no fim é desempate final: sem ele, duas notas com o mesmo
+ * criada_em teriam ordem arbitrária — o que na listagem PAGINADA (LIMIT/OFFSET)
+ * pode repetir ou pular uma linha entre páginas.
+ */
+/**
+ * O que dá pra IMPRIMIR de uma nota (06/08/2026 — conserto do "sumiço" das
+ * NFS-e). Era só `danfe_r2_key`, que existe apenas pra NF-e vinda de XML —
+ * então TODA NFS-e ficava de fora do lote impresso E sumia da lista no modo
+ * "ordem do PDF" (o Guilherme viu 13 de 27 notas do dia e achou que o robô
+ * tinha perdido as outras 14). Agora vale também o documento PRÓPRIO em PDF
+ * (o DANFSe que o robô baixa da Receita, ou o PDF que o admin subiu).
+ */
+const PDF_IMPRIMIVEL = `COALESCE(n.danfe_r2_key, CASE WHEN n.arquivo_r2_key LIKE '%.pdf' THEN n.arquivo_r2_key END)`;
+
+const ORDEM_ORGANIZADA = `ORDER BY (substr(n.data_emissao, 1, 10) IS NULL), substr(n.data_emissao, 1, 10) ASC,
+               n.emitente_nome COLLATE NOCASE ASC, n.empresa_cnpj ASC, n.criada_em ASC, n.id ASC`;
+
+/**
  * Monta as condições de WHERE (com binds) a partir dos filtros da query, sobre
  * o alias `n` de notas. Compartilhado pela listagem (GET /) e pelo lote de PDF
  * (GET /lote-pdf) — assim os dois filtram EXATAMENTE igual. Valores sempre por
@@ -2401,6 +2494,19 @@ function montarFiltrosNotas(req: { query(nome: string): string | undefined }): {
   }
 
   // Marcadores (sim/não) — cada um só entra quando pedido explicitamente.
+  // Classe do documento (Fase 3): nota fiscal, fatura de concessionária ou
+  // guia de tributo. `classe` é NULL nas notas anteriores à 0074 — por isso o
+  // COALESCE: sem ele, filtrar por 'nota' perderia todo o histórico.
+  const classe = req.query('classe');
+  if (classe) {
+    if (classe === 'conta') {
+      // atalho das CONTAS: tudo que não é nota fiscal de compra
+      condicoes.push("COALESCE(n.classe, 'nota') <> 'nota'");
+    } else {
+      condicoes.push("COALESCE(n.classe, 'nota') = ?");
+      parametros.push(classe);
+    }
+  }
   if (req.query('com_ressalva') === '1') { condicoes.push('n.ressalva IS NOT NULL'); }
   if (req.query('recorrente') === '1') { condicoes.push('n.recorrente = 1'); }
   if (req.query('com_retencao') === '1') { condicoes.push('n.valor_bruto IS NOT NULL'); }
@@ -2473,6 +2579,19 @@ export async function padroesObservados(
 // GET /api/notas — listagem com filtros; contadores ignoram os filtros
 notasRouter.get('/', async (c) => {
   const { condicoes, parametros } = montarFiltrosNotas(c.req);
+
+  // ?ordenar=organizado — a tela segue a MESMA sequência do PDF "Baixar
+  // organizado" (dia > fornecedor > filial), pra conferir a pilha impressa
+  // nota por nota.
+  //
+  // ⚠️ CONSERTO 06/08/2026: aqui havia `n.danfe_r2_key IS NOT NULL` pra a tela
+  // bater 1:1 com o PDF. O efeito colateral foi grave — NFS-e não tem DANFE,
+  // então TODA nota de serviço SUMIA da tela neste modo (04/08: apareciam 13
+  // de 27, e parecia que o robô tinha perdido 14 notas). Nota que some é pior
+  // que lista fora de compasso: agora NADA some, e a linha que não entra no
+  // PDF vem marcada (`sai_no_pdf = 0`) pra conferência continuar honesta.
+  const organizado = c.req.query('ordenar') === 'organizado';
+
   const where = condicoes.length > 0 ? `WHERE ${condicoes.join(' AND ')}` : '';
 
   // Paginação (Fase 1): parâmetros opcionais. Sem eles, comportamento antigo
@@ -2487,9 +2606,9 @@ notasRouter.get('/', async (c) => {
   const sqlLista = `SELECT n.id, n.tipo, n.numero, n.serie, n.emitente_nome, n.emitente_cnpj,
             n.uf_emitente, n.valor, n.status, n.data_emissao, n.criada_em,
             n.gestor_id, g.nome AS gestor_nome, n.boleto_vencimento,
-            n.placa, n.placa_ausente, n.estoque, n.rota_estoque,
+            n.placa, n.placa_ausente, n.estoque, n.rota_estoque, n.garantia,
             n.decisao_origem, n.decidido_por, n.ressalva, n.empresa_cnpj, n.enviar_em,
-            n.motivo_roteamento, n.motivo_roteamento_ref,
+            n.motivo_roteamento, n.motivo_roteamento_ref, n.classe,
             COALESCE(f.placa_dispensada, 0) AS fornecedor_placa_dispensada,
             COALESCE(f.rota_estoque, 0) AS fornecedor_rota_estoque,
             -- 9.2/9.3: o PADRÃO FORMAL do fornecedor (pro selo ✅ e pro 2º
@@ -2499,14 +2618,16 @@ notasRouter.get('/', async (c) => {
             gp.nome AS fornecedor_destinatario_nome,
             CASE WHEN n.placa IS NOT NULL AND n.placa != '' AND vv.placa IS NULL
                       AND EXISTS (SELECT 1 FROM veiculos)
-                 THEN 1 ELSE 0 END AS placa_fora_frota
+                 THEN 1 ELSE 0 END AS placa_fora_frota,
+            -- 06/08: a nota entra no "Baixar organizado"? (DANFE ou PDF próprio)
+            CASE WHEN ${PDF_IMPRIMIVEL} IS NOT NULL THEN 1 ELSE 0 END AS sai_no_pdf
      FROM notas n
      LEFT JOIN gestores g ON g.id = n.gestor_id
      LEFT JOIN fornecedores f ON f.cnpj = n.emitente_cnpj
      LEFT JOIN gestores gp ON gp.id = f.destinatario_id
      LEFT JOIN veiculos vv ON vv.placa = n.placa
      ${where}
-     ORDER BY n.criada_em DESC`;
+     ${organizado ? ORDEM_ORGANIZADA : 'ORDER BY n.criada_em DESC'}`;
 
   const stmtLista = pag.paginado
     ? c.env.DB.prepare(`${sqlLista} LIMIT ? OFFSET ?`).bind(...parametros, pag.porPagina, pag.offset)
@@ -2517,7 +2638,7 @@ notasRouter.get('/', async (c) => {
     `SELECT
        COALESCE(SUM(CASE WHEN status = 'enviada_gestor' THEN 1 ELSE 0 END), 0) AS aguardando_gestor,
        COALESCE(SUM(CASE WHEN status IN ('autorizada', 'enviada_financeiro') THEN 1 ELSE 0 END), 0) AS autorizadas,
-       COALESCE(SUM(CASE WHEN status = 'autorizada' THEN 1 ELSE 0 END), 0) AS a_pagar
+       COALESCE(SUM(CASE WHEN status = 'autorizada' AND garantia = 0 THEN 1 ELSE 0 END), 0) AS a_pagar
      FROM notas WHERE descartada = 0`
   );
 
@@ -2532,6 +2653,7 @@ notasRouter.get('/', async (c) => {
     fornecedor_placa_dispensada: number;
     fornecedor_rota_estoque: number;
     placa_fora_frota: number;
+    sai_no_pdf: number;
     fornecedor_id: string | null;
     fornecedor_destinatario_id: string | null;
     fornecedor_destinatario_nome: string | null;
@@ -2557,6 +2679,11 @@ notasRouter.get('/', async (c) => {
       fornecedor_rota_estoque: n.fornecedor_rota_estoque === 1,
       // Placa achada mas fora da frota cadastrada (badge "confira" na lista)
       placa_fora_frota: n.placa_fora_frota === 1,
+      // 06/08: a nota entra no "Baixar organizado"? (0 = aparece na lista com
+      // "—" no lugar do número; antes ela sumia da tela, o que assustava)
+      sai_no_pdf: n.sai_no_pdf,
+      // Fase 3: 'nota' | 'fatura' (conta de consumo, sem aprovador) | 'guia'
+      classe: (n as { classe?: string }).classe ?? 'nota',
       // Trilha A (achado B6): a filial dona da nota, visível na lista
       empresa_cnpj: (n as { empresa_cnpj?: string | null }).empresa_cnpj ?? null,
       // 9.2/9.3 — os dois padrões do fornecedor deste CNPJ:
@@ -2667,10 +2794,12 @@ notasRouter.post('/backfill-vencimentos', async (c) => {
 // PDF ÚNICO. Ordem padrão: a MESMA da lista (criada_em DESC). Com
 // ?ordenar=organizado: agrupa por DIA (emissão) > FORNECEDOR > FILIAL (só muda a
 // ORDEM em que as notas entram no arquivo — SEM página separadora). Usa os
-// MESMOS filtros da listagem. Só entram notas com PDF.
+// MESMOS filtros da listagem. Só entram notas com PDF — que desde 06/08/2026
+// inclui o documento PRÓPRIO em PDF (DANFSe da NFS-e), não só o DANFE gerado
+// de XML: antes, nenhuma nota de serviço saía impressa.
 notasRouter.get('/lote-pdf', async (c) => {
   const { condicoes, parametros } = montarFiltrosNotas(c.req);
-  condicoes.push('n.danfe_r2_key IS NOT NULL');
+  condicoes.push(`${PDF_IMPRIMIVEL} IS NOT NULL`);
   const where = `WHERE ${condicoes.join(' AND ')}`;
   // Teto de segurança (memória do Worker). Era 80; subiu pra 200 em 24/07/2026
   // (pedido do Guilherme) — comprovado em teste de carga local com 200 DANFEs.
@@ -2678,17 +2807,14 @@ notasRouter.get('/lote-pdf', async (c) => {
 
   // Opção (NÃO é padrão): organizar por dia > fornecedor > filial.
   const organizado = c.req.query('ordenar') === 'organizado';
-  const ordem = organizado
-    ? `ORDER BY (substr(n.data_emissao, 1, 10) IS NULL), substr(n.data_emissao, 1, 10) ASC,
-               n.emitente_nome COLLATE NOCASE ASC, n.empresa_cnpj ASC, n.criada_em ASC`
-    : `ORDER BY n.criada_em DESC`;
+  const ordem = organizado ? ORDEM_ORGANIZADA : `ORDER BY n.criada_em DESC`;
 
   const { results } = await c.env.DB.prepare(
-    `SELECT n.id, n.danfe_r2_key
+    `SELECT n.id, ${PDF_IMPRIMIVEL} AS pdf_key, n.boleto_r2_key
      FROM notas n ${where} ${ordem} LIMIT ${MAX + 1}`
   )
     .bind(...parametros)
-    .all<{ id: string; danfe_r2_key: string }>();
+    .all<{ id: string; pdf_key: string; boleto_r2_key: string | null }>();
 
   if (results.length === 0) {
     return c.json({ ok: false, erro: 'Nenhuma nota com PDF no filtro escolhido.' }, 404);
@@ -2706,7 +2832,7 @@ notasRouter.get('/lote-pdf', async (c) => {
 
   for (const n of results) {
 
-    const obj = await c.env.STORAGE.get(n.danfe_r2_key);
+    const obj = await c.env.STORAGE.get(n.pdf_key);
     if (!obj) continue;
     try {
       const src = await PDFDocument.load(await obj.arrayBuffer());
@@ -2715,6 +2841,24 @@ notasRouter.get('/lote-pdf', async (c) => {
       incluidas++;
     } catch {
       // PDF corrompido/ilegível: pula essa nota, não derruba o lote inteiro.
+      continue;
+    }
+
+    // No modo ORGANIZADO (a pilha que se imprime pra lançar/pagar), o BOLETO
+    // da nota sai logo atrás do DANFE dela (pedido do Guilherme, 04/08/2026).
+    // boleto_r2_key é sempre PDF (notas/{id}/boleto.pdf ou boletos-email/…);
+    // boleto ilegível/apagado não derruba o lote — a nota sai sem ele.
+    if (organizado && n.boleto_r2_key) {
+      const objBoleto = await c.env.STORAGE.get(n.boleto_r2_key);
+      if (objBoleto) {
+        try {
+          const srcBoleto = await PDFDocument.load(await objBoleto.arrayBuffer());
+          const paginasBoleto = await saida.copyPages(srcBoleto, srcBoleto.getPageIndices());
+          paginasBoleto.forEach((p) => saida.addPage(p));
+        } catch {
+          // boleto que não é PDF legível: só a nota entra
+        }
+      }
     }
   }
   if (incluidas === 0) {
@@ -3184,6 +3328,77 @@ notasRouter.post('/:id/autorizar-admin', async (c) => {
   if (observacao) detalhes.observacao = observacao;
   await c.env.DB.batch([
     // A decisão foi tomada — mata qualquer link ativo do gestor
+    c.env.DB.prepare(`UPDATE tokens SET status = 'invalidado' WHERE nota_id = ? AND status = 'ativo'`).bind(id),
+    c.env.DB.prepare(
+      `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
+       VALUES (?, ?, 'autorizada', ?, ?, ?, ?)`
+    ).bind(
+      crypto.randomUUID(),
+      id,
+      JSON.stringify(detalhes),
+      c.req.header('cf-connecting-ip') ?? null,
+      c.req.header('user-agent') ?? null,
+      agora
+    ),
+  ]);
+
+  return c.json({ ok: true, nota: await montarNotaDetalhe(c.env.DB, id) });
+});
+
+// POST /api/notas/:id/conferir — { observacao? } — o fluxo das CONTAS (Fase 3).
+//
+// Conta de luz/telefone/água e guia de tributo NÃO têm aprovador: ninguém
+// "autoriza" a conta de energia — ela chega, alguém CONFERE o valor e paga. Por
+// isso esta rota só vale pra classe fatura/guia; nota fiscal de compra continua
+// no fluxo de aprovação (use autorizar-admin se quiser assumir a decisão).
+//
+// Mecanicamente é a mesma transição atômica do autorizar-admin (e pela mesma
+// razão NÃO grava respondida_em/ressalva: SLA e score medem o gestor, não
+// quem conferiu). O que muda é o REGISTRO: origem 'conferida', pra a trilha
+// dizer a verdade sobre o que aconteceu.
+notasRouter.post('/:id/conferir', async (c) => {
+  const id = c.req.param('id');
+  const usuario = c.get('usuario');
+  let corpo: { observacao?: unknown } = {};
+  try {
+    corpo = await c.req.json();
+  } catch {
+    // corpo vazio é aceito — a observação é opcional
+  }
+  const observacao =
+    typeof corpo.observacao === 'string' && corpo.observacao.trim() !== ''
+      ? corpo.observacao.trim().slice(0, 500)
+      : null;
+  const agora = new Date().toISOString();
+
+  const nota = await c.env.DB.prepare('SELECT status, classe FROM notas WHERE id = ?')
+    .bind(id)
+    .first<{ status: string; classe: string | null }>();
+  if (!nota) return c.json({ ok: false, erro: 'Nota não encontrada' }, 404);
+  if ((nota.classe ?? 'nota') === 'nota') {
+    return c.json(
+      {
+        ok: false,
+        erro: 'Conferir vale só para fatura e guia de tributo. Esta é uma nota fiscal — ela passa pelo aprovador.',
+      },
+      400
+    );
+  }
+
+  const resultado = await c.env.DB.prepare(
+    `UPDATE notas SET status = 'autorizada', motivo_recusa = NULL, decisao_origem = 'conferida',
+            decidido_por = ?, atualizada_em = ?
+      WHERE id = ? AND status IN ('recebida', 'enviada_gestor', 'recusada')`
+  )
+    .bind(usuario.nome, agora, id)
+    .run();
+  if (resultado.meta.changes !== 1) {
+    return c.json({ ok: false, erro: 'Esta conta já foi conferida ou paga.' }, 409);
+  }
+
+  const detalhes: Record<string, unknown> = { origem: 'conferida', por: usuario.nome };
+  if (observacao) detalhes.observacao = observacao;
+  await c.env.DB.batch([
     c.env.DB.prepare(`UPDATE tokens SET status = 'invalidado' WHERE nota_id = ? AND status = 'ativo'`).bind(id),
     c.env.DB.prepare(
       `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)
@@ -6089,9 +6304,10 @@ notasRouter.get('/:id/danfe', async (c) => {
   return resposta ?? c.json({ ok: false, erro: 'DANFE não disponível para esta nota' }, 404);
 });
 
-// POST /api/notas/:id/gerar-danfe — (re)gera o DANFE de uma nota XML de NF-e já
-// cadastrada (botão pras notas antigas). Lê o XML do R2 (arquivo_r2_key .xml),
-// desenha e guarda. 400 quando a nota não tem XML de NF-e pra desenhar.
+// POST /api/notas/:id/gerar-danfe — (re)gera o documento auxiliar de uma nota
+// que entrou por XML (botão pras notas antigas): DANFE pra NF-e, DANFSe pra
+// NFS-e. Lê o XML do R2 (arquivo_r2_key .xml), desenha e guarda. 400 quando a
+// nota não tem XML pra desenhar.
 notasRouter.post('/:id/gerar-danfe', async (c) => {
   const id = c.req.param('id');
   const nota = await c.env.DB.prepare('SELECT arquivo_r2_key FROM notas WHERE id = ?')
@@ -6100,7 +6316,7 @@ notasRouter.post('/:id/gerar-danfe', async (c) => {
   if (!nota) return c.json({ ok: false, erro: 'Nota não encontrada' }, 404);
   if (!nota.arquivo_r2_key?.endsWith('.xml')) {
     return c.json(
-      { ok: false, erro: 'O DANFE só é gerado a partir do XML — esta nota não tem XML.' },
+      { ok: false, erro: 'O documento auxiliar só é gerado a partir do XML — esta nota não tem XML.' },
       400
     );
   }
@@ -6109,7 +6325,10 @@ notasRouter.post('/:id/gerar-danfe', async (c) => {
   const xmlTexto = await objeto.text();
   const chave = await gerarEGuardarDanfe(c.env, id, xmlTexto);
   if (!chave) {
-    return c.json({ ok: false, erro: 'O XML não é de NF-e (modelo 55) — DANFE indisponível.' }, 400);
+    return c.json(
+      { ok: false, erro: 'O XML não é de NF-e nem de NFS-e nacional — documento auxiliar indisponível.' },
+      400
+    );
   }
   await c.env.DB.prepare(
     `INSERT INTO eventos_auditoria (id, nota_id, tipo_evento, detalhes, ip, user_agent, criado_em)

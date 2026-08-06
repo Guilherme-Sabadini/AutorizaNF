@@ -188,6 +188,10 @@ function AjustesGerais() {
   // Boletos por email (29/07): palavras de assunto que descartam direto
   const [palavrasDescarte, setPalavrasDescarte] = useState<string[]>([])
   const [novaPalavra, setNovaPalavra] = useState('')
+  // Fase 2 (04/08): auto-descarte de comprovante pela IA
+  const [autoDescarte, setAutoDescarte] = useState(true)
+  // Fase 3 (06/08): fatura/guia vira nota sozinha
+  const [faturaAuto, setFaturaAuto] = useState(true)
 
   useEffect(() => {
     if (config) {
@@ -196,6 +200,8 @@ function AjustesGerais() {
       setAvisos(config.avisos_ativos)
       setJanelaMin(String(config.janela_envio_min ?? 0))
       setPalavrasDescarte(config.boletos_assuntos_descarte ?? [])
+      setAutoDescarte(config.auto_descarte_comprovante ?? true)
+      setFaturaAuto(config.fatura_automatica ?? true)
     }
   }, [config])
 
@@ -423,6 +429,70 @@ function AjustesGerais() {
 
       {/* Boletos por email (29/07): lista branca + palavras de descarte */}
       <SecaoRecolhivel id="boletos-email" titulo="Boletos por email">
+        {/* Fase 2 (04/08): auto-descarte de comprovante pela IA */}
+        <div className="card mb-4 p-6">
+          <label className="flex cursor-pointer items-start gap-3">
+            <input
+              type="checkbox"
+              checked={autoDescarte}
+              onChange={(e) => {
+                const v = e.target.checked
+                setAutoDescarte(v)
+                salvar.mutate(
+                  { auto_descarte_comprovante: v },
+                  {
+                    onSuccess: () =>
+                      toast.success(v ? 'Auto-descarte ligado.' : 'Auto-descarte desligado.'),
+                    onError: () => setAutoDescarte(!v),
+                  },
+                )
+              }}
+              className="mt-0.5 h-5 w-5 shrink-0 rounded accent-blue-600"
+            />
+            <span className="text-sm">
+              <span className="font-medium text-[var(--texto)]">
+                Descartar comprovante de descarga/chapa automaticamente
+              </span>
+              <span className="mt-0.5 block text-xs text-[var(--texto-2)]">
+                Quando a IA reconhece com alta confiança um recibo de descarga/chapa/acerto (o
+                reembolso de motorista, que não é boleto), ele vai sozinho pros descartados e o
+                aviso do sino é arquivado. <strong>Sempre recuperável</strong> (botão Reprocessar).
+                Boleto, nota e fatura nunca são tocados por isto.
+              </span>
+            </span>
+          </label>
+
+          <label className="mt-4 flex cursor-pointer items-start gap-3 border-t border-[var(--separador)] pt-4">
+            <input
+              type="checkbox"
+              checked={faturaAuto}
+              onChange={(e) => {
+                const v = e.target.checked
+                setFaturaAuto(v)
+                salvar.mutate(
+                  { fatura_automatica: v },
+                  {
+                    onSuccess: () =>
+                      toast.success(v ? 'Fatura automática ligada.' : 'Fatura automática desligada.'),
+                    onError: () => setFaturaAuto(!v),
+                  },
+                )
+              }}
+              className="mt-0.5 h-5 w-5 shrink-0 rounded accent-blue-600"
+            />
+            <span className="text-sm">
+              <span className="font-medium text-[var(--texto)]">
+                Cadastrar fatura e guia de tributo automaticamente
+              </span>
+              <span className="mt-0.5 block text-xs text-[var(--texto-2)]">
+                Conta de energia, telefone, água e guias (GNRE/DARF) que chegam por email viram
+                nota sozinhas, com fornecedor, valor, vencimento e o PDF — prontas pra você
+                conferir e pagar. Entram como <strong>"recebida"</strong>: nunca são autorizadas
+                nem pagas sozinhas. Nota fiscal comum não entra por aqui (é lida do documento).
+              </span>
+            </span>
+          </label>
+        </div>
         <div className="card p-6">
           <p className="text-sm text-[var(--texto-2)]">
             O que chega em <strong>boletos@boletosbluetransportes.com</strong> passa por 3 travas

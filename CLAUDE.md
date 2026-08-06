@@ -3635,6 +3635,572 @@ aceita localhost:3000, localhost:5173 e *.autorizanf.pages.dev).
     health/DB 200 (9 gestores). ⚠️ A prova final com boleto REAL (o PERIM etc.)
     é o Guilherme reenviar/reprocessar — a decodificação segue o padrão
     FEBRABAN, então boleto de verdade continua casando.
+- [x] **Fix: loop "Maximum update depth" na 1ª visita a Fornecedores**
+  *(30/07/2026 — NO AR; SÓ frontend, sem migration)*: o pingue-pongue relatado
+  na navegação Fornecedores↔Notas NÃO era o histórico de tela — o stack
+  capturado no navegador (hook em console.error) apontou 20/20 erros pra
+  **`SugestoesPadrao.tsx:29`**: o default `data: sugestoes = []` do useQuery
+  cria um array NOVO a cada render enquanto a query carrega, e o
+  `useEffect([sugestoes])` fazia `setMarcados(new Set(...))` a cada vez →
+  loop até o React cortar (por isso só na PRIMEIRA visita, com o cache do
+  React Query frio — nas visitas seguintes `data` já vem definido e estável).
+  Corrigido: o effect depende de `data` (referência estável do React Query) e
+  o fallback `[]` fica fora da dep. **Bônus:** o título da aba preso em
+  "Fornecedores" estando em /notas (o sintoma que enganava o diagnóstico) era
+  só a ListaNotas NUNCA chamar `useTitulo` — adicionado
+  `useTitulo('Notas · AutorizaNF')`. **Validado no navegador** (app local +
+  sessão injetada): 2 round-trips frios e quentes com **0 erros** no console,
+  títulos certos nas duas telas, e o histórico de tela intacto (menu
+  "Fornecedores" voltou pra `/fornecedores/teste-123` depois de passar por
+  Notas). tsc limpo, build limpo (bundle → workers.dev, sem localhost;
+  `.env.local` de teste APAGADO antes), deploy só do site com
+  `--branch=main`, bundle `index-LSwQd9lF.js` conferido no ar. Nenhum outro
+  componente tem o mesmo padrão (varrido: nenhum outro `= []` de query entra
+  em dep de effect).
+- [x] **Nota de GARANTIA nunca se paga** *(30/07/2026 — NO AR; migration
+  **0071** aplicada e registrada no remoto ANTES do deploy; API + web)*.
+  Decisão do Guilherme: "essas garantias nunca pagamos" — nota com natureza de
+  operação de garantia não pode virar pendência de pagamento.
+  - **Migration 0071:** `notas.garantia` é coluna **GERADA virtual** (mesmo
+    padrão do `fornecedores.cnpj_raiz` na 0010): `1` quando
+    `natureza_operacao LIKE '%garantia%'` (case-insensitive em ASCII; a
+    palavra não tem acento). Nenhum INSERT precisa conhecer a coluna e
+    **editar a natureza corrige a flag sozinho** — não há estado pra
+    dessincronizar.
+  - **Onde a flag age:** (1) Mesa bloco "Pra pagar" (lista + placar) exclui
+    garantia; (2) contador `a_pagar` da tela Notas idem; (3) `POST /api/guias`
+    RECUSA nota de garantia com erro claro (guia é o ato de pagar); (4) o
+    casamento de **boleto por email** ignora nota de garantia nos DOIS
+    estágios (CNPJ+valor e nº da nota) — o caso real que motivou: DANFE de
+    garantia chegando no boletos@. A nota continua fluindo normal pro
+    aprovador (gestor fica ciente da peça trocada) e aparece em Autorizados.
+  - **Telas:** chip verde "garantia" ao lado do valor na lista (tooltip
+    explica), selo "garantia — não se paga" no cabeçalho do detalhe, e o card
+    Pagamento vira uma explicação (sem botão "Marcar como paga"; o caminho de
+    correção — editar a natureza — está escrito ali).
+  - **Efeito imediato em produção:** 21 notas já reconhecidas como garantia
+    (naturezas reais: "REMESSA - GARANTIA", "SUBSTITUICAO GARANTIA DAF",
+    "Venda Merc. em Garantia"…), das quais **14 autorizadas (R$ 28.847,42)
+    saíram da fila a pagar** — eram pendência eterna que nunca seria paga.
+  - **Validado:** tsc limpo (API+web), 19/19 suítes; **e2e local** (seeds:
+    garantia + normal autorizadas do mesmo CNPJ): Mesa devolveu só a normal
+    (R$ 700), contadores `a_pagar=1`, guia com a de garantia → 400 com a
+    mensagem certa, consulta do casamento de boleto com o valor EXATO da
+    garantia → 0 candidatas; **no navegador**: chip na lista, selo + card
+    explicativo no detalhe sem "Marcar como paga", Mesa sem a garantia,
+    console limpo. Seeds removidos, `.env.local` e `.dev.vars` APAGADOS antes
+    do build; deploy API + Pages (`--branch=main`), bundle `index-CERKQl1m.js`
+    conferido no ar, health/DB 200 (9 gestores).
+  - **Limite conhecido:** o gatilho é a PALAVRA "garantia" na natureza — se um
+    dia aparecer uma natureza com "garantia" que DEVE ser paga, é editar a
+    natureza da nota (a flag segue sozinha). Não há liga/desliga global.
+- [x] **"Ver na ordem do PDF" — conferir a pilha impressa na tela**
+  *(30/07/2026 — NO AR; SEM migration; API + web)*. Pedido do Guilherme: ele
+  IMPRIME as notas na ordem do "Baixar organizado" e vai lançando uma por uma;
+  precisava da tela na MESMA sequência pra acompanhar sem pesquisar nota por
+  nota. (A organização existia só no PDF — não havia tela.)
+  - **Botão "Ver na ordem do PDF"** na barra de filtros da tela Notas, ao lado
+    do "Baixar organizado". Liga/desliga, fica azul quando ativo e o estado
+    **persiste** (sessionStorage, junto com filtros/página).
+  - **A ordem é a MESMA, por construção:** a cláusula virou a constante
+    **`ORDEM_ORGANIZADA`** (`routes/notas.ts`) usada pela listagem E pelo
+    `lote-pdf` — antes o ORDER BY estava escrito só dentro da rota do PDF, e
+    duplicar significaria divergir em silêncio (a conferência sairia do
+    compasso sem ninguém perceber). Ordem: dia de emissão (sem data no fim) >
+    fornecedor A-Z (case-insensitive) > filial > entrada no sistema.
+    Acrescentei `n.id` como desempate final — sem ele, notas com o mesmo
+    `criada_em` teriam ordem arbitrária e a listagem PAGINADA (LIMIT/OFFSET)
+    poderia repetir ou pular uma linha entre páginas.
+  - **O RECORTE também é o mesmo:** no modo organizado a listagem aplica
+    `danfe_r2_key IS NOT NULL`, igual ao PDF — senão a tela mostraria linhas
+    que não existem na pilha impressa. O aviso azul no topo declara quantas
+    notas são ("as mesmas do arquivo").
+  - **Pra acompanhar a pilha:** faixa "Emitidas em DD/MM/AAAA" na virada de
+    cada dia (e "Sem data de emissão (vão no fim, como no PDF)") + **número da
+    sequência em cada linha**, GLOBAL entre páginas (posição 63 continua 63 na
+    página 2).
+  - Na área "Descartadas" o modo não se aplica (não é pilha que se imprime).
+    Trocar a ordem zera a seleção e volta pra página 1 — o conjunto muda.
+  - **Validado:** tsc limpo (API+web), 19/19 suítes; **e2e local com prova
+    ponta a ponta**: 6 notas semeadas cobrindo os empates que importam (mesmo
+    dia + fornecedor igual em grafia diferente "alfa"/"ALFA" em duas filiais,
+    uma sem data de emissão, uma SEM PDF) → gerei os DANFEs de verdade no R2
+    com um marcador escrito em cada um, baixei o PDF organizado e **extraí o
+    texto das páginas**: ordem do arquivo = `ord-4, ord-2, ord-3, ord-1,
+    ord-5`, **idêntica** à que a rota da tela devolve; a nota sem PDF ficou
+    fora só no modo organizado; paginação com 2 por página atravessou as 3
+    páginas sem repetir nem pular. **No navegador**: faixas de dia e
+    numeração 1–5 batendo com as páginas do PDF, persistência ao sair pra
+    Fornecedores e voltar, "Voltar pra ordem normal" restaurando a lista
+    (inclusive a nota sem PDF), console limpo. Seeds do D1 e do R2 removidos,
+    `.dev.vars`/`.env.local` APAGADOS antes do build; deploy API + Pages
+    (`--branch=main`), bundle `index-C5vG25EK.js` conferido no ar, health/DB
+    200 (9 gestores).
+- [x] **Investigação da filial 0002 "não entra" + alarme de ingestão
+  recalibrado** *(30/07/2026 — NO AR; SÓ API, sem migration. Pedido do
+  Guilherme: "não está entrando a 0002 as notas?" → "pesquise muito e
+  resolva")*. Investigação a fundo (pesquisa da NT 2014.002 da SEFAZ + TESTE
+  AO VIVO na distribuição) que REFUTOU a hipótese inicial e conclui que **não
+  há bug nem nota perdida**.
+  - **Hipótese inicial (minha), REFUTADA por teste:** o robô usa `consNSU`
+    (1 doc/consulta, teto 20/hora da SEFAZ) pra recuperar o trecho que o KMM
+    consome à frente, e eu suspeitei que dava pra usar `distNSU` (50/consulta,
+    ~50× mais rápido). Fiz uma consulta `distNSU` de LEITURA na 0002 a partir
+    da marca real (477169), fora do cooldown de 1h → **656 "Deve ser utilizado
+    o ultNSU nas solicitações subsequentes"** com o ponteiro do servidor
+    (478539) à frente. Ou seja: a SEFAZ mantém a sequência ORDENADA por CNPJ e
+    rejeita `distNSU` atrás do ponteiro que o KMM avançou (regra "múltiplas
+    aplicações do mesmo ator devem seguir a mesma sequência ascendente"). **O
+    robô já estava CERTO** — `consNSU` é a única forma de pegar NSU faltante
+    atrás do ponteiro compartilhado. Trocar teria QUEBRADO o robô. (O próprio
+    `importar-lote-zip.ps1` já dizia isso: "a distribuição não deixa voltar no
+    tempo".)
+  - **O "atraso" é ~80% LIXO, não nota perdida (provado):** importei o export
+    do e-CAC de ontem (ZIP `LoteXMLNFeDocumentosDestinados (7)`, 183 XMLs de
+    27-28/07) → **Entraram 0 · Filtradas 147 · Duplicadas 36**. As 36 notas de
+    COMPRA já estavam no sistema; as 147 "faltantes" eram combustível/carga que
+    o servidor FILTRA de propósito (a Barbieri é transportadora). A fila da
+    Receita (`max−ultimo NSU` = ~1366 na 0002) conta TODO documento, então
+    inflava com lixo. As notas de compra da 0002 **chegam pelo robô** (112 em 7
+    dias, todas por `importacao-automatica`), com atraso de horas a poucos dias
+    pela cota dividida com o KMM (limite físico da SEFAZ, sem conserto de
+    software).
+  - **A correção montada — alarme de ingestão parava de gritar por lixo**
+    (`lib/avisos.ts`, `gerarAvisosIngestao`): o gatilho `atrasada` era
+    `filaAtual > 100 || (fila persistiu entre 2 rodadas)` → a 0002 (fila 1366
+    de lixo que nunca zera) gerava aviso TODO DIA (13 falsos abertos, todos
+    ignorados — era ruído que ensinava a ignorar o sino). Agora a query soma
+    `novos` (baixados em 48h) e o gatilho virou **`!drenando && filaAtual >
+    100`**: fila grande com o robô DRENANDO (baixados>0) é o normal de filial
+    de alto volume, não alarma; só alarma quando a fila é grande E **nada
+    entra** (robô travado). O `fome` (656 em todas as rodadas de 48h) e o
+    `robo_mudo` (sem rodada há 6h) seguem cobrindo o travamento real.
+  - **Validado:** tsc limpo, 19/19 suítes; **e2e local** (semeei 2 filiais com
+    fila 1500: uma DRENANDO novos=20, outra TRAVADA novos=0 → cron gerou aviso
+    SÓ pra travada, a drenando ficou quieta); deploy só da API, health 200. Os
+    13 avisos falsos abertos em produção foram arquivados (se algum for real, o
+    cron das 03:00 recria com a regra nova).
+  - **Pendências/decisões do Guilherme:** (1) pra forçar o backlog de HOJE da
+    0002, baixar o ZIP da 0002 no e-CAC e rodar `importar-lote-zip.ps1` (os
+    ZIPs antigos na Downloads já foram usados). (2) Solução DEFINITIVA da briga
+    de cota: ter UM consumidor por CNPJ (o AutorizaNF pegar do KMM em vez da
+    SEFAZ) — dois sistemas na mesma cota SEMPRE brigam. (3) O robô da NUVEM
+    (`dfe-robo.ts`, adormecido) tem a MESMA lógica de consNSU/alvo — está
+    CERTA, não mexer.
+- [x] **Boleto por email — Fase 1 (itens A–F) + FILIAL nas notas de email/upload**
+  *(31/07/2026 — NO AR; SEM migration em nenhuma parte)*. Plano do funil de
+  boleto em `PLANO_BOLETO_EMAIL_2026-07-31.md` (raiz), gerado por workflow.
+  - **Itens A–F** (`lib/email-boletos.ts`, `routes/emails.ts`, `index.ts`,
+    web `api.ts`+`pages/Boletos.tsx`): **A** auto-reprocesso do boleto órfão no
+    cron 03:00 (`reprocessarOrfaos`: pré-filtro CNPJ+valor ANTES de baixar o
+    PDF, teto 10, arquiva o aviso no casado); **B** "vincular a uma nota" em 1
+    clique na tela Boletos (rotas `/anexo/:hash/candidatas` + `/vincular`,
+    reusa `preencherBoletoNaNota` extraído do casamento automático);
+    **C** conserto do rótulo (xml:ignorada/duplicada/lixeira/erro não dizem mais
+    "virou nota"; balde "XMLs que são nota" só = criada+duplicada) + placar
+    honesto (casados÷boletos DE VERDADE) + "Barrados por remetente"; **D** casa
+    por CHAVE de acesso (`buscarNotaPorChave`) + zeros à esquerda no número
+    (`CAST INTEGER`); **E** inclui `enviada_financeiro` nas candidatas (boleto
+    pós-pagamento); **F** lê a linha digitável do CORPO do email (`casarBoletoCorpo`,
+    só age em casamento único, anexo sintético dedup pela linha, `.txt` no R2).
+    Validado: tsc API+web, 19/19 suítes, e2e local completo (wrangler dev + curl
+    + D1 direto: os 6 itens, incl. cron do órfão, chave, zeros, corpo do email,
+    candidatas/vincular). Deploy API + Pages (`--branch=main`).
+  - **G (121 CT-e do multicte): DESCARTAR** — decisão do Guilherme "multi cte
+    pode jogar fora". Nada a construir: o `cte@multicte` não está na allowlist
+    de domínios, então já é barrado antes de abrir (produção: 154 emails
+    `ignorado`, 0 viraram nota; aparecem no painel "Barrados"). **J** (DACTE
+    órfão) cai junto (dependia de G). **H** (IA ler foto de boleto) pulado —
+    a maioria das fotos é comprovante de chapa, viraria ruído.
+  - **BUG grande achado no caminho — nota de EMAIL/UPLOAD sumia da lista**
+    *(relato do Guilherme: "notas que entram por email não aparecem na área de
+    nota")*: só o ROBÔ preenchia a **filial** (`empresa_cnpj`, via header
+    `X-Empresa-Cnpj` do certificado). Email e upload manual entravam com filial
+    NULL → sumiam quando o admin **filtrava a lista por filial** (o filtro é
+    `empresa_cnpj = ?`, e NULL nunca casa). Medido: email 7/7, upload manual
+    162/162 sem filial. **Corrigido nos 3 caminhos de entrada** (deriva a filial
+    do DESTINATÁRIO/tomador do próprio documento, só se for raiz nossa
+    07063949 — nunca grava CNPJ de cliente): `routes/importar.ts` (email XML →
+    `dest`), `routes/notas.ts` cadastro manual (XML → `dest`; PDF DANFE/DANFSe e
+    NFS-e → CNPJ da empresa no TEXTO extraído do PDF, `extrairTextoPdf` + regex
+    da raiz, exatamente 1 = filial). e2e de cada caminho (upload XML → HTTP 201
+    com filial; NFS-e PDF → HTTP 201 com filial do texto). **Backfill de ~220
+    notas** que já estavam sem filial (script offline: baixa o snapshot, acha o
+    CNPJ do grupo no XML/tag/texto-do-PDF, allowlist das filiais reais, guardado
+    por `IS NULL`) → **631 de 635 notas com filial**; sobram 4 NFS-e de serviço
+    cujo documento não traz o CNPJ da Barbieri (inspeção/água/advogados).
+    **Limite conhecido:** NFS-e/PDF sem o CNPJ da empresa no texto continua sem
+    filial (raro).
+- [x] **ROBÔ DE NF-e — "duas marcas" (a SP volta a receber ao vivo)**
+  *(03-04/08/2026 — scripts LOCAIS em C:\Users\Usuario\NFe-Downloader, fora do
+  repo; backups .bak-2026-08-03; VALIDADO em produção na rodada 08:50 de
+  04/08)*. A filial 0002/SP ficou de 01 a 03/08 sem NF-e nova pelo robô.
+  - **Diagnóstico (com teste ao vivo, 2 rodadas):** a SEFAZ tem DOIS 656
+    diferentes — **tipo 1** "Deve ser utilizado o ultNSU nas solicitações
+    subsequentes" (ultNSU da resposta > marca = ponteiro na frente, NÃO é
+    limite de taxa) e **tipo 2** "Deve ser aguardado 1 hora..." (ultNSU ==
+    marca = cota/nada novo). O desenho antigo (marca ÚNICA rastejando por
+    consNSU até o alvo) tratava os dois igual e ABORTAVA antes do distNSU
+    (return da recuperação parcial) → a SP nunca baixava o fresco. **1º teste
+    (16:26) refutou a hipótese usando o número DEFASADO do recuperar-*.txt; o
+    2º (17:32), com o ponteiro que o próprio 656 devolveu (480186), respondeu
+    138 com 50 docs — hipótese CONFIRMADA.** ⚠️ distNSU atrás do ponteiro
+    SEMPRE dá 656 (teste de 30/07 continua válido); o que funciona é pedir DO
+    ponteiro informado.
+  - **baixar-nfe.ps1:** MARCA DA FRENTE (ultimo-nsu-*.txt) + LISTA DE BURACOS
+    (recuperando-*.txt, faixas "inicio-fim" por linha). Ordem invertida:
+    distNSU PRIMEIRO (nota nova), consNSU dos buracos DEPOIS (teto 20/rodada).
+    656 tipo 1 = anota buraco + PULA a marca pro ponteiro (auto-corrige a
+    corrida com o KMM); tipo 2 = só bloqueia. Migração automática do
+    recuperar-*.txt legado. Param -SomenteCnpj pra teste. 9/9 testes de
+    bancada das funções de buraco.
+  - **enviar-nfe.ps1:** a marca-d'água de NSU pulava EM SILÊNCIO qualquer NSU
+    baixo salvo depois de um alto (bug latente — auditado: 0 perdas até
+    03/08, mas o conserto acima o dispararia). Virou controle POR ARQUIVO:
+    enviou → move pra enviados\<cnpj>\; o que está em xmls\ é pendente por
+    definição. Migração: 3.381 arquivos ≤ marca movidos SEM reenviar; 4xx
+    continua indo pra quarentena (cópia) e o original vira arquivo-morto.
+  - **Validação em produção (rodada 08:50 de 04/08, todas as 11 filiais):**
+    MT fez o ciclo completo numa rodada (migração → 138 com 16 docs →
+    buraco de 5 zerado); SP anotou o buraco 478845-480690 e pulou a marca;
+    MG tomou 656 tipo 2 e corretamente NÃO criou buraco; PE/PR/matriz/RS
+    anotaram buracos pequenos da noite. **Descoberta: o KMM consome TODAS as
+    filiais** (buracos noturnos em 6+), não só a SP — o desenho novo cobre.
+  - ⚠️ **Incidente no meio (03/08→04/08):** a tarefa agendada ficou DESLIGADA
+    ~15h (desliguei pra janela de teste e a sessão caiu antes de religar) —
+    nenhuma filial baixou de noite; nada se perdeu (fila de 90 dias, tudo
+    drenado na rodada seguinte). Regra: religar a tarefa é parte INADIÁVEL de
+    qualquer teste que a desligue.
+  - **Limite que fica:** a corrida com o KMM continua (cota compartilhada por
+    CNPJ). Quem consulta primeiro leva o lote; o outro anota buraco e raspa a
+    20/h. Conserto definitivo segue sendo UM consumidor por CNPJ. O IP fixo /
+    VPS que o Guilherme assinou NÃO muda cota — roteiro de mudança (por
+    disponibilidade 24h) em PLANO_ROBO_VPS_2026-08-03.md.
+- [x] **Área Boletos — "rateio certo" (guias de tributo) + boleto impresso
+  junto no organizado** *(04/08/2026 — NO AR; SEM migration; API + Pages
+  `--branch=main`, bundle index-CUkzeoEV.js conferido; pedido do Guilherme:
+  "rateio certo dos boletos, gnre, etc" e "boletos impressos juntos no
+  organizar lote de pdf"; do plano 2.0, é a fatia determinística do
+  classificador — Fase 2 — antecipada)*:
+  - **`identificarGuiaTributo`** (lib/boleto.ts, determinístico): GNRE, DARF,
+    DAS, GPS, FGTS/GRF, DAE e GARE por texto padronizado do layout — sigla
+    solta só quando inconfundível (GNRE/DARF/GARE); "das"/"GPS"/"DAE" exigem
+    o nome por extenso (são palavras comuns). Roda em `casarBoletoPdf` ANTES
+    do casamento: guia tem código de ARRECADAÇÃO + CNPJ da Barbieri como
+    CONTRIBUINTE, então passava na lista branca do pagador e podia até casar
+    com nota por número. Resultado `guia:<tipo>`, valor/vencimento extraídos
+    quando legíveis, aviso `boleto_pendente` severidade atenção ("é
+    pagamento, não deixa passar").
+  - **Tela Boletos:** seção nova "Guias de tributo" (borda índigo, ícone
+    Bank) com Ver/Reprocessar/Descartar; rótulos por tipo; balde separado na
+    rota GET /boletos (guia não polui pendências nem descartados).
+  - **Boleto no "Baixar organizado"** (lote-pdf com `ordenar=organizado`):
+    cada nota sai DANFE + BOLETO dela logo atrás (`n.boleto_r2_key`, sempre
+    PDF); boleto ilegível não derruba o lote; o download normal NÃO inclui
+    (escopo do pedido). Provado no e2e por texto página a página:
+    `DANFE-A | BOLETO-A | DANFE-B` no organizado, sem boleto no normal.
+  - **Backfill de produção:** dos 218 anexos históricos com arquivo guardado,
+    o classificador achou **1 guia** (um DAS em pdf_sem_linha_digitavel →
+    reclassificado, changes=1, SEM aviso — guia antiga já deve estar paga).
+    Os "ilegíveis" (43) são scans sem texto — OCR/IA fica pra Fase 2 do 2.0.
+  - **Validado:** 45/45 no testa-boleto (8 casos novos de guia), 19/19
+    suítes, tsc API+web, e2e local completo (wrangler dev + email-teste com
+    GNRE sintética → `guia:gnre` + vencimento 15/08 + aviso; lote-pdf com
+    seeds e prova de ordem), seeds e `.dev.vars` APAGADOS antes do build.
+- [~] **AutorizaNF 2.0 — FASE 2 iniciada: classificador de documentos em MODO
+  SOMBRA** *(04/08/2026 — NO AR; migration **0072** aplicada e registrada no
+  remoto ANTES do deploy; API + Pages `--branch=main`; aval do Guilherme
+  "pode mandar bala" com P1=aditiva e P2=recomendação aceitos)*:
+  - **O que é:** todo anexo de email que as REGRAS não resolveram (scan sem
+    texto, foto de WhatsApp, PDF sem linha digitável) agora é olhado pela IA
+    (Haiku, mesma `chamarIaComFerramenta` do ia-extracao — exportada — com
+    bloco de IMAGEM novo), que grava **classe** (boleto/fatura/guia/danfe/os/
+    comprovante/outro) + **confiança 0-100** + **campos lidos** (CNPJ, valor
+    em centavos, vencimento, tributo, descrição) em `email_anexos.
+    classe_sugerida/confianca/campos_ia` (0072). **ELA NÃO AGE** — o plano
+    manda medir a taxa de acerto em sombra antes de ligar qualquer ação.
+  - **Onde roda:** (1) no fluxo do email, em background (`waitUntil` — não
+    atrasa nada); (2) no cron 03:00, backfill de 10/noite do histórico; (3)
+    rota `POST /api/importar/classificar-sombra?teto=` (chave INGEST) pra
+    disparo manual — foi como validei em produção.
+  - **Tela Boletos:** chip violeta `IA: <classe> · N%` (ícone Sparkle) nas
+    linhas com sugestão, tooltip com descrição/valor/vencimento e o aviso de
+    que a IA ainda não age.
+  - **Validação em produção (real):** primeiros lotes classificaram fotos e
+    scans ANTES 100% invisíveis — comprovantes de descarga/PIX (85-95%),
+    foto de DANFE com CNPJ+valor extraídos (75%), OS, faturas. Backlog de
+    ~311 anexos históricos vai sendo drenado (cron 10/noite + lotes manuais).
+  - **Falha nunca bloqueia:** sem ANTHROPIC_API_KEY ou IA fora do ar → null,
+    nada gravado, fluxo segue (provado no e2e local sem chave). Arquivo >
+    limite (imagem 4,5 MB / PDF 10 MB) → pulado. IA que "olhou e não deu" →
+    marcado `outro/0` pra não re-tentar toda noite.
+  - **Validado:** 18 testes novos (`testa-classificador`, normalização pura —
+    npm test = **20 suítes**), tsc API+web, e2e local (rota 401 sem chave,
+    degradação graciosa sem API key, funil de email intacto), `.dev.vars`
+    APAGADO antes do build, deploy conferido.
+  - **FATIA 2 — TRIAGEM + acurácia + aprendizado por CNPJ** *(04/08/2026 — NO
+    AR; migration **0073** aplicada e registrada no remoto ANTES do deploy)*:
+    seção "Triagem da IA" na tela Boletos — cada sugestão vira pergunta de 1
+    clique ("É isso" / select "é outra coisa…"), o veredito grava
+    `email_anexos.classe_confirmada` (o GABARITO) e o placar de **acurácia**
+    (acertos ÷ conferidos) aparece no topo da seção — é o número que decide
+    quando ligar ações. Checkbox **"Ensinar: todo documento deste CNPJ é
+    dessa classe"** grava em `classes_por_cnpj` (0073) e
+    `aplicarClasseAprendida` passa a valer no pipeline (sugestão vira a classe
+    confirmada com 100%). ⚠️ **Desvio consciente do plano:** o aprendizado é
+    por **CNPJ do beneficiário**, NÃO por remetente (`remetentes_regras` do
+    plano NÃO foi criada) — todo email chega ENCAMINHADO pelas caixas internas
+    (allowlist), então o remetente é sempre interno e não identifica o
+    cobrador. Rotas: `GET /api/emails/triagem` (pendentes + acurácia),
+    `POST /api/emails/anexo/:hash/confirmar-classe` {classe, aprender}
+    (auditado `classe_confirmada`, breadcrumb sem nota_id). E2E local
+    completo (listar → confirmar certo+aprender → corrigir errado → acurácia
+    1/2 → classe inválida 400 → sem sessão 401 → regra e evento no banco).
+  - **FATIA 3 — 1ª AÇÃO AUTOMÁTICA: auto-descarte de comprovante** *(04/08/2026
+    — NO AR; SEM migration, config key/valor; aprovado pelo Guilherme após EU
+    ler os 42 documentos da fila de triagem um a um)*: comprovante de
+    descarga/chapa/acerto (o reembolso de motorista que NÃO é boleto) que a IA
+    reconhece com **confiança ≥85** vai sozinho pros descartados
+    (`resultado='descartado_auto:comprovante'`) e o aviso pendente é arquivado
+    — SEMPRE recuperável (Reprocessar). `talvezAutoDescartar` em
+    `ia-classificador.ts`, guardado por resultado (só age no que ainda é fila
+    sombra), aplicado nos DOIS caminhos (email ao vivo + backfill do cron).
+    **Kill switch:** config `auto_descarte_comprovante` (default LIGADO,
+    toggle na seção "Boletos por email" das Configurações; validado no PUT).
+    Boleto/nota/fatura NUNCA são tocados. **Aplicado retroativamente em
+    produção:** 17 comprovantes já classificados ≥85 foram descartados e ~14
+    avisos "boleto ilegível" saíram do sino.
+    - **A triagem que embasou (04/08):** li os 42 anexos da fila (26 PDFs por
+      texto + 16 imagens abrindo cada uma). Resultado: a IA acertou **100%**
+      das notas fiscais reais (NFS-e/DANFE, 12/12) e **100%** dos recibos de
+      descarga reais (8/8); TODOS os erros foram em fragmentos de lixo (logo,
+      contato, "chave PIX", planilha de CT-e) rotulados "comprovante" — e
+      inofensivos (iam pro descarte igual). **Zero erro na direção perigosa**
+      (nenhuma nota/boleto virou lixo, nenhum lixo virou boleto). Descoberta:
+      **o boletos@ é ~90% recibo operacional de motorista/chapa**, quase nenhum
+      boleto de fornecedor de verdade. ⚠️ Não consigo clicar "confirmar" na
+      Triagem em produção (exige o login admin do Guilherme) — a triagem que
+      fiz foi LEITURA independente dos documentos, não o carimbo do gabarito.
+    - **Validado:** 27 testes no testa-classificador (5 novos do auto-descarte
+      com D1 falso: limiar, kill switch, classe errada, corrida), 20 suítes,
+      tsc API+web, e2e local do toggle de config (default true, desliga, 400
+      inválido, religa), deploy API+Pages.
+  - **VPS com IP fixo (decisão do Guilherme 04/08: "melhor no MEU vps, não no
+    da empresa"):** análise em PLANO_ROBO_VPS_2026-08-03.md (atualizado). IP
+    fixo NÃO dá cota (é por CNPJ); o ganho é rodar 24/7 (sem o vão de fim de
+    semana). **Gate:** o IP do VPS precisa passar no teste de conexão da SEFAZ
+    (curl no endpoint distDFe → 403 = ok; timeout = bloqueado, como foi na
+    Cloudflare). Só o Guilherme pode rodar esse teste (é no VPS dele). Cert da
+    SP exportável VENCE 06/10/2026. **Pendente: ele rodar o curl no VPS e me
+    mandar o resultado** pra eu montar a virada.
+  - **Próximas fatias da Fase 2 (não feitas):** relatório de acurácia POR
+    CLASSE + próximas ações conforme P2 (classificar fatura/guia de CNPJ
+    confirmado sozinha; boleto/OS sempre confirmam). Depois: Fase 3 (Faturas,
+    `fornecedores.classe_padrao` entra aí) e Fase 4 (área Tributos com fila a
+    pagar).
+- [x] **🔴 CONSERTO CRÍTICO: nota de email virando nota + NFS-e sumindo da
+  lista** *(06/08/2026 — NO AR; SEM migration; API + Pages `--branch=main`.
+  Dois erros MEUS achados pelo Guilherme: "as filiais que tem não puxou todas
+  as notas do dia 04/08" e "o que entra pelo email não aparece nas notas… isso
+  foi uma grande cagada que vc fez". Ele tinha razão nos dois)*:
+  - **Erro 1 — a lista ESCONDIA notas.** O modo "Ver na ordem do PDF" (30/07)
+    aplicava `danfe_r2_key IS NOT NULL` na LISTAGEM pra bater 1:1 com o PDF.
+    Só que `danfe_r2_key` só existe pra NF-e vinda de XML → **toda NFS-e
+    sumia da tela nesse modo**. Medido: 04/08 tinha 27 notas (13 NF-e + 14
+    NFS-e) e a tela mostrava 13 — parecia que o robô perdera 14 notas.
+    **Investigação inocentou o robô:** ele baixou e criou 18 notas naquele dia,
+    zero erro/quarentena, paginação correta; a ADN atrasa até 4 dias (medido).
+    **Conserto:** `PDF_IMPRIMIVEL` = `COALESCE(danfe_r2_key, arquivo próprio
+    .pdf)` — a lista NÃO esconde mais nada (a linha sem PDF vem com
+    `sai_no_pdf=0` e aparece com "—" no lugar do número) e o **lote-pdf agora
+    inclui as NFS-e** que têm DANFSe (antes NENHUMA nota de serviço saía
+    impressa).
+  - **Erro 2 — PDF de nota no email nunca virava nota.** XML por email virava
+    nota; PDF (NFS-e municipal, DANFE) só ficava listado na área Boletos. Agora
+    existe **`ingestorPdfNota`** (importar.ts): lê o PDF (`analisarPdfFiscal`)
+    e cadastra pela **MESMA esteira do XML** — parâmetro novo `documentoPdf` em
+    `OpcoesImportacao` faz `processarXmlImportado` pular o parse e usar os
+    dados já lidos, então TODA a regra de negócio é reusada (filtros de
+    carga/combustível, dedupe, gestor sugerido, política do fornecedor, lixeira,
+    avisos, snapshot). **O PDF recebido vira o documento da nota**
+    (`arquivo_r2_key` .pdf) → abre e imprime como qualquer outra, e o
+    PDF_IMPRIMIVEL acima faz ela entrar no lote. **Filial derivada do texto do
+    PDF** (mesma regra do cadastro manual — sem isso a nota nasceria sem filial
+    e sumiria no filtro, lição de 31/07). Ligado em 3 pontos: email ao vivo
+    (index.ts), botão **Reprocessar** da tela Boletos, e **cron 03:00**
+    (`reprocessarPdfsDeNota`, teto 10/noite) + rota manual
+    `POST /api/importar/reprocessar-notas-pdf?teto=` (chave INGEST) — usada pra
+    drenar os **41 PDFs de nota que estavam parados** em produção.
+    Resultados novos: `nota:criada` / `nota:duplicada` / `pdf_nao_e_nota`.
+  - **Buraco estrutural DECLARADO (não consertado — precisa de decisão):** o
+    robô de NFS-e (`C:\Users\Usuario\NFSe-Downloader\baixar-nfse.ps1`) cobre só
+    **3 CNPJs** (matriz, SP e Blue) porque **a ADN identifica a empresa pelo
+    CERTIFICADO** — a URL `/contribuintes/DFe/{nsu}` não tem campo de CNPJ, e
+    só existem certificados desses 3. Consequência medida: **MG, PR, PE, MT,
+    GO, MS e RS têm ZERO NFS-e**; TO e PA têm 9 e 3 (vieram por email/manual).
+    Várias das notas achadas faltando eram justamente de MT (Várzea Grande), RO
+    (Pimenta Bueno) e PA (Marabá). **Destravar exige certificado de cada
+    filial** — decisão do Guilherme.
+  - **Validado:** tsc limpo (API+web), 20/20 suítes, e2e local ponta a ponta:
+    (a) lista organizada passou a mostrar 3 de 3 notas (antes 1) com
+    `sai_no_pdf` correto e o PDF do lote saindo com NF-e + NFS-e; (b) email com
+    NFS-e sintética → `nota:criada`, nota com emitente/CNPJ/valor certos, tipo
+    nfse, **filial 07063949000180 preenchida**, `arquivo_r2_key` .pdf, e a nota
+    aparecendo na lista E saindo no PDF impresso (texto conferido página a
+    página). Seeds e `.dev.vars` APAGADOS antes do build.
+- [~] **AutorizaNF 2.0 — FASE 3 iniciada: a CLASSE do documento (fatia 1)**
+  *(06/08/2026 — NO AR; migration **0074** aplicada e registrada no remoto
+  ANTES do deploy; API + Pages `--branch=main`)*:
+  - **O problema:** nem tudo que entra é nota fiscal de compra. Conta de luz/
+    telefone/água é **FATURA** (não tem aprovador — se confere e paga) e
+    GNRE/DARF é **GUIA**. Tudo ia pro mesmo fluxo de aprovação.
+  - **0074 (aditiva, decisão P1):** `notas.classe` (default 'nota') +
+    `fornecedores.classe_padrao` + índice parcial. **Sem CHECK de propósito** —
+    validação na aplicação (`classeValida`/`CLASSES_NOTA` exportados de
+    notas.ts), assim classe nova não exige migration. `tipo` (nfe/cte/nfse)
+    continua sendo o valor técnico; a interface exibe pela CLASSE.
+  - **Como o sistema aprende (sem IA):** a classe vem da **política do
+    fornecedor** — `politicaDoFornecedor` passou a trazer `classe_padrao` e os
+    DOIS caminhos de cadastro (importação XML/PDF-email e POST /notas manual)
+    gravam `classeValida(politica?.classe_padrao)`. Marcar a CPFL como
+    "fatura" UMA vez faz toda nota dela nascer fatura. Determinístico e
+    auditável — o plano cogitava IA/remetente, mas o CNPJ é o sinal certo
+    (todo email chega encaminhado por caixa interna, o remetente não
+    identifica o cobrador).
+  - **UI:** seletor **"Este fornecedor emite"** na aba Padrões do fornecedor
+    (Nota fiscal / Fatura / Guia de tributo) e selos **fatura** (teal) e
+    **tributo** (índigo) na lista de notas.
+  - **Validado:** tsc limpo (API+web), 20/20 suítes; **e2e local**: 2 XMLs
+    válidos (chave com DV calculado) de 2 fornecedores — o marcado como
+    fatura gerou nota com `classe='fatura'`, o normal com `classe='nota'`.
+    Seeds e `.dev.vars` APAGADOS antes do build.
+  - **Falta da Fase 3 (próximas fatias):** a tela **Contas vira Faturas**
+    (hoje ContasRecorrentes só mostra recorrentes); botão **"Conferir"** que
+    autoriza a fatura sem passar por aprovador (P3: vira `autorizada` com selo
+    "sem aprovação" — reusa `autorizar-admin`); aviso de fatura esperada que
+    NÃO chegou no mês.
+- [x] **🔴 FUNIL DE EMAIL ABERTO A QUALQUER REMETENTE** *(06/08/2026 — NO AR;
+  SEM migration; decisão do Guilherme: "aceitar todos e confiar nas travas de
+  conteúdo", depois de ele dizer que "as contas e gnre chegam todas por
+  email")*:
+  - **O achado (medido):** a allowlist de remetente (só
+    @bluetransportes.com.br, do desenho de 29/07 que pressupunha ENCAMINHAMENTO)
+    estava **descartando 1.740 emails de 328 remetentes desde 29/07** — 83 só
+    no dia 06/08. Entre eles **ENERGISA ("Sua Fatura por e-mail"), Correios,
+    VIBRA (boleto+DANFE) e Rede Marajó (16 faturas)**: exatamente as faturas e
+    guias que ele quer no sistema. Os fornecedores passaram a mandar DIRETO
+    pro boletos@, e o funil jogava tudo fora sem abrir.
+  - **Conserto:** `DOMINIOS_ACEITOS` virou lista VAZIA = ninguém é barrado por
+    remetente (o remetente segue registrado em `emails_recebidos`). Repovoar a
+    constante volta a restringir, se um dia precisar.
+  - **⚠️ TRAVA NOVA (o que passou a proteger):** com o funil aberto, o
+    `ingestorPdfNota` exige **prova de que o documento é NOSSO** antes de virar
+    nota — extrai o texto (local, barato) e roda `ehPagadorBarbieri` (CNPJ da
+    raiz 07063949 ou o nome impresso). Sem prova → 'ignorada'. Isso é trava DE
+    SEGURANÇA (senão qualquer PDF viraria conta a pagar) **e freio de custo**
+    (a IA só é chamada depois de passar). PDF escaneado (sem texto) não passa —
+    de propósito: melhor ficar na área Boletos pra revisão do que virar nota
+    sem prova. As demais travas seguem: boleto só com pagador Barbieri + DV
+    geral, XML só com destinatário do grupo, bloqueio de fornecedor, palavras
+    de descarte, auto-descarte de comprovante.
+  - **Validado:** 48/48 no testa-boleto (3 casos novos: documento sem Barbieri
+    NÃO passa, com Barbieri passa, e CNPJ de raiz parecida 07063940 não
+    engana), 20/20 suítes, tsc limpo; **e2e local**: 2 emails de remetente
+    EXTERNO (noreply@energisa.com.br) foram **processados** (antes eram
+    barrados sem abrir). `.dev.vars` APAGADO antes do build.
+  - **LIMITE CONHECIDO (próxima fatia):** fatura de concessionária **ainda não
+    vira nota automaticamente** — `analisarPdfFiscal` só reconhece DANFE (por
+    chave) e NFS-e; o layout de conta de energia/telefone não bate. Hoje ela
+    CHEGA, fica guardada, é classificada como 'fatura' pela IA e aparece na
+    área Boletos pro Guilherme decidir. Ler o layout de fatura é o próximo
+    passo da Fase 3.
+  - **⚠️ Efeito colateral a observar:** o volume processado sobe muito (~220
+    emails/dia em vez de ~35). Vigiar custo de IA e crescimento do R2.
+- [x] **FATURA/GUIA AUTOMÁTICA — a IA cadastra sozinha** *(06/08/2026 — NO AR;
+  SEM migration; pedido do Guilherme: "quero que seja automático")*:
+  - **O buraco:** conta de energia/telefone/água e guia de tributo NÃO são
+    lidas pelo `analisarPdfFiscal` (ele só reconhece DANFE por chave e NFS-e;
+    cada concessionária tem layout próprio). Elas chegavam, ficavam guardadas e
+    esperavam clique.
+  - **A sacada:** o classificador da Fase 2 **já extraía** CNPJ, valor e
+    vencimento. Faltava só o **nome do emitente** — adicionei `emitente_nome` e
+    `numero` à ferramenta da IA — e ligar a criação. `criadorDeFatura`
+    (importar.ts) monta o `DadosDocumentoAmplo` com o que a IA leu e cadastra
+    pela MESMA esteira (`documentoPdf`), com o PDF recebido como documento; a
+    `classe` ('fatura'/'guia') é carimbada DEPOIS do insert (a esteira a define
+    pela política do fornecedor, que na 1ª fatura ainda não existe).
+  - **Freios (`talvezCriarFatura`):** só classe fatura/guia (nota fiscal comum
+    segue o caminho que lê o documento de verdade, sem confiar na IA);
+    confiança ≥ **80**; exige CNPJ válido + nome + valor > 0; kill switch
+    `fatura_automatica` (default LIGADO, toggle em Configurações → Boletos por
+    email); UPDATE guardado por resultado (corrida não recadastra); e a trava
+    do `ehPagadorBarbieri` dentro do criador. A nota nasce **'recebida'** —
+    nunca autorizada nem paga.
+  - **Validado:** 40 testes no testa-classificador (14 novos da fatura: cria,
+    kill switch, limiar, sem CNPJ/nome/valor, classe errada, corrida, criador
+    recusando), 20/20 suítes, tsc limpo. **Em produção:** rodada real
+    cadastrou a **Allianz Seguros R$ 17.124,84, vence 10/08**, sozinha, com o
+    PDF anexado.
+  - **⚠️ INCIDENTE E LIÇÃO — pane de IA queimava o backlog:** no meio do
+    trabalho o crédito da Anthropic acabou. O classificador marcava cada falha
+    como `outro/0`, e a fila filtra por `classe_sugerida IS NULL` → **~81
+    documentos legítimos (inclusive "BARBIERI TRANSPORTES - ICMS GO.pdf")
+    ficaram queimados, sem nunca serem reclassificados**. Diagnóstico levou
+    tempo porque a degradação era SILENCIOSA (o `wrangler tail` não capturou
+    nada; resolvi com o endpoint novo **`GET /api/importar/teste-ia`**, que faz
+    uma chamada mínima e devolve status+corpo da Anthropic — foi ele que
+    mostrou "Your credit balance is too low"). **Conserto:** `classificarSombraLote`
+    conta falhas SEGUIDAS e, em 3, **aborta a rodada sem carimbar nada** (pane
+    sistêmica ≠ arquivo estranho). Os 81 foram devolvidos pra fila
+    (classe_sugerida = NULL) e reclassificados.
+- [~] **FASE 6 iniciada — documento ATRÁS DE LINK** *(06/08/2026 — NO AR; SEM
+  migration; fatia 1 de 2)*:
+  - **A medição que motivou:** depois de abrir o funil, vi que a maioria dos
+    emails de fatura chega **SEM ANEXO** — só com "clique aqui pra ver".
+    Contagem por remetente desde 05/08: multicte 70 (ocorrência de CT-e, lixo),
+    **Rede Marajó 22 (faturas) + 18 (NF-e autorizada)**, Reticar 12 (NF-e),
+    TruckPag 11 (fatura), Rede Z+Z 8, Rede América 6, Correios 4… Ou seja: além
+    das faturas, **muita NOTA FISCAL também só vem como link**. Esses emails
+    eram descartados como "sem anexos" e o link se perdia.
+  - **Fatia 1 (feita):** `lib/links-email.ts` (módulo próprio, SEM dependências
+    — o runner `--experimental-strip-types` não resolve a cadeia do
+    email-boletos): `extrairLinksUteis` filtra rastreador/imagem/rede social/
+    descadastro e devolve até 5; `dominioDoLink` pro rótulo. Email sem anexo
+    útil agora guarda o CORPO no R2 (`emails/{id}/links.txt`) e registra um
+    anexo sintético `link:pendente` (dedupe por assunto+1º link) com os links
+    em `campos_ia`. Seção nova **"Documento atrás de link"** (azul-céu) na tela
+    Boletos, com botão **"Abrir em <domínio>"** por link + Descartar.
+  - **Fatia 2 (feita, NO AR):** `baixarDocumentoDoLink` (links-email.ts) tenta
+    buscar o documento — **1 salto de cortesia**: se vier HTML, procura dentro
+    o `href` do PDF (`acharPdfNoHtml`, que também casa "Baixar/2ª via/boleto")
+    e tenta uma vez mais. **Anti-SSRF** em `urlSegura`: só **https**, host de
+    domínio público, recusa localhost/IP literal (inclui 127.x, 192.168.x e o
+    169.254.169.254 de metadados de nuvem). Teto 10 MB, timeout 20s,
+    User-Agent de navegador (portal devolve 403 sem isso), e a **assinatura
+    `%PDF` é conferida** (content-type mente). `baixarLinksPendentes`
+    (importar.ts) roda no **cron 03:00** (teto 5) e na rota
+    `POST /api/importar/baixar-links?teto=` — o que baixa vai pro MESMO funil
+    (boleto → nota/fatura); o que falha registra o motivo
+    (`link:nao_e_pdf` / `nao_respondeu` / `http_erro` / `url_insegura`), que
+    vira rótulo na tela.
+  - **⚠️ RESULTADO REAL da 1ª rodada (35 links): ZERO baixados** — e o motivo
+    é instrutivo: **todos os 35 links capturados eram do `multicte`**
+    ("Ocorrência" de CT-e, que o Guilherme já mandou jogar fora), e são
+    **`http://` de redirecionador de tracking** → recusados pelo `urlSegura`.
+    As faturas de verdade (Rede Marajó, ENERGISA, Correios) chegaram ANTES da
+    fatia 1 existir, então não têm link guardado — só os próximos terão.
+    **Decisão mantida: https-only.** O que foi recusado era lixo; relaxar pra
+    http só abriria risco sem ganho medido.
+  - **Sugestão pro Guilherme (1 clique, sem código):** adicionar
+    **"ocorrência"** à lista de palavras de descarte em Configurações → Boletos
+    por email — corta os ~70 emails/dia do multicte na origem.
+  - **Alternativa mais barata (recomendada ao Guilherme):** no portal da
+    maioria das concessionárias dá pra pedir a fatura **anexada em PDF** no
+    email — aí ela cai direto no fluxo que já funciona (fatura automática).
+  - **Validado:** 58/58 no testa-boleto (10 novos dos links: o da fatura vem
+    primeiro, rede social/rastreador/imagem/descadastro fora, dedupe,
+    pontuação colada, domínio sem www), 20/20 suítes, tsc limpo (API+web),
+    deploy API+Pages conferido no ar.
 - [ ] **Depois:** repositório GitHub + CI/CD (ainda não criado — só git
   local).
 

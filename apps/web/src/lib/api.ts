@@ -110,6 +110,12 @@ export interface Fornecedor extends PagamentoFornecedor {
   estado: EstadoFornecedor
   /** Nome de uma categoria cadastrada — a nota deste CNPJ já entra classificada */
   categoria_padrao: string | null
+  /**
+   * Fase 3: o que este fornecedor emite. 'fatura' (conta de consumo: energia,
+   * telefone, água) faz a nota entrar sem aprovador, só pra conferir e pagar.
+   * null = documento normal.
+   */
+  classe_padrao?: string | null
   /** Condição de pagamento em dias — pré-preenche o vencimento (1–365) */
   prazo_pagamento_dias: number | null
   forma_pagamento: FormaPagamento | null
@@ -164,6 +170,8 @@ export interface CamposEditaveisFornecedor extends Partial<PagamentoFornecedor> 
   estado?: EstadoFornecedor
   destinatario_id?: string | null
   categoria_padrao?: string | null
+  /** Fase 3: 'fatura' | 'guia' | 'nota' | null (o que o fornecedor emite) */
+  classe_padrao?: string | null
   prazo_pagamento_dias?: number | null
   forma_pagamento?: FormaPagamento | null
   /** LEGADO — mantido só por compat; o backend não usa mais */
@@ -2037,6 +2045,10 @@ export interface ResultadoAnalise {
   placa: string | null
   /** true = a placa achada NÃO está na frota cadastrada (confira) */
   placa_fora_frota?: boolean
+  /** 0 = a nota NÃO entra no "Baixar organizado" (sem DANFE nem PDF próprio) */
+  sai_no_pdf?: number
+  /** Fase 3: 'nota' | 'fatura' (conta de consumo, sem aprovador) | 'guia' */
+  classe?: string
   /** Recusa anterior parecida do mesmo fornecedor (Etapa C3) — null se não há */
   alerta_recusa: AlertaRecusa | null
   // ---- Política do fornecedor (Fase 1) ----
@@ -2089,6 +2101,10 @@ export interface NotaResumo {
   fornecedor_rota_estoque?: boolean
   /** true = a placa da nota NÃO está na frota cadastrada (badge "confira") */
   placa_fora_frota?: boolean
+  /** 0 = a nota NÃO entra no "Baixar organizado" (sem DANFE nem PDF próprio) */
+  sai_no_pdf?: number
+  /** Fase 3: 'nota' | 'fatura' (conta de consumo, sem aprovador) | 'guia' */
+  classe?: string
   /** Quem decidiu (0042): 'gestor'|'pagina_aprovador'|'admin'|'auto'|'estoque' */
   decisao_origem?: string | null
   /** NOME de quem decidiu (0061, item 9.1) — pessoa, ou a regra na auto-aprovação */
@@ -2114,6 +2130,9 @@ export interface NotaResumo {
   historico_notas?: number
   /** true = autorizada com ressalva (badge amarelo) */
   com_ressalva?: boolean
+  /** true = natureza de GARANTIA (0071) — nunca se paga (fora da fila a
+   *  pagar, da guia e do casamento de boleto) */
+  garantia?: boolean
 }
 
 export interface EventoAuditoria {
@@ -2260,6 +2279,9 @@ export interface FiltrosNotas {
   placa?: string
   /** Marcadores */
   com_ressalva?: boolean
+  /** Classe do documento: 'nota' | 'fatura' | 'guia', ou 'conta' pra pegar
+   *  tudo que NÃO é nota fiscal de compra (fatura + guia juntas). */
+  classe?: string
   recorrente?: boolean
   com_retencao?: boolean
   rota_estoque?: boolean
@@ -2272,6 +2294,10 @@ export interface FiltrosNotas {
   por_pagina?: number
   /** true = mostra SÓ as notas descartadas (área "Descartadas", 0037) */
   descartada?: boolean
+  /** 'organizado' = a MESMA ordem e o MESMO recorte do PDF "Baixar organizado"
+   *  (dia de emissão > fornecedor > filial; só notas COM PDF). Serve pra
+   *  conferir a pilha impressa nota por nota, sem pesquisar uma a uma. */
+  ordenar?: 'organizado'
 }
 
 export interface DadosNovaNota {
@@ -2807,12 +2833,15 @@ function queryFiltrosNotas(filtros: FiltrosNotas): URLSearchParams {
   if (filtros.sem_placa) params.set('sem_placa', '1')
   if (filtros.placa) params.set('placa', filtros.placa)
   if (filtros.com_ressalva) params.set('com_ressalva', '1')
+  // 'conta' = tudo que não é nota fiscal de compra (fatura + guia de tributo)
+  if (filtros.classe) params.set('classe', filtros.classe)
   if (filtros.recorrente) params.set('recorrente', '1')
   if (filtros.com_retencao) params.set('com_retencao', '1')
   if (filtros.rota_estoque) params.set('rota_estoque', '1')
   if (filtros.pede_codigo) params.set('pede_codigo', '1')
   if (filtros.despesas_gerais) params.set('despesas_gerais', '1')
   if (filtros.descartada) params.set('descartada', '1')
+  if (filtros.ordenar) params.set('ordenar', filtros.ordenar)
   return params
 }
 
@@ -3087,6 +3116,51 @@ export interface AnexoEmail {
   boleto_vencimento: string | null
   nota_tem_danfe: number | null
   nota_arquivo_r2_key: string | null
+  /** Fase 2 — modo sombra: o que a IA ACHA que o documento é (ela não age) */
+  classe_sugerida: string | null
+  confianca: number | null
+  /** JSON {cnpj, valor_centavos, vencimento, tributo, descricao} lido pela IA */
+  campos_ia: string | null
+  /** 1 = a IA diz "nota fiscal" e ela NÃO está no sistema (buraco da NFS-e) */
+  nota_nao_encontrada: number | null
+}
+
+/** Fase 2 fatia 2 — a fila de conferência do modo sombra. */
+export interface AnexoTriagem {
+  hash: string
+  nome: string | null
+  resultado: string | null
+  criado_em: string
+  r2_key: string | null
+  cnpj_beneficiario: string | null
+  valor_centavos: number | null
+  vencimento: string | null
+  classe_sugerida: string | null
+  confianca: number | null
+  campos_ia: string | null
+  assunto: string | null
+  remetente: string | null
+}
+
+export interface TriagemIa {
+  pendentes: AnexoTriagem[]
+  /** dos conferidos, quantos a IA acertou — o número que libera ligar ações */
+  acuracia: { conferidos: number; acertos: number }
+}
+
+export async function obterTriagemIa(): Promise<TriagemIa> {
+  return requisitar<{ ok: true } & TriagemIa>('/api/emails/triagem')
+}
+
+export async function confirmarClasseAnexo(
+  hash: string,
+  classe: string,
+  aprender: boolean,
+): Promise<{ ok: true; classe: string; aprendeu_cnpj: string | null }> {
+  return requisitar(`/api/emails/anexo/${hash}/confirmar-classe`, {
+    method: 'POST',
+    body: JSON.stringify({ classe, aprender }),
+  })
 }
 
 export interface BoletoBloqueio {
@@ -3130,6 +3204,13 @@ export async function desbloquearBoleto(cnpj: string): Promise<void> {
   await requisitar(`/api/emails/bloqueios/${cnpj}`, { method: 'DELETE' })
 }
 
+export interface BoletoBarrado {
+  remetente: string | null
+  total: number
+  motivo: string | null
+  ultimo: string
+}
+
 export interface AreaBoletos {
   resumo: {
     total: number
@@ -3138,14 +3219,59 @@ export interface AreaBoletos {
     xmls: number
     emails_ignorados: number
   } | null
+  /** Placar honesto: casados ÷ boletos DE VERDADE (lidos), não ÷ tudo. */
+  placar: { boletos_lidos: number; casados: number; pendentes: number } | null
+  /** Emails barrados por remetente (CT-e do multicte etc.) — só informativo. */
+  barrados: BoletoBarrado[]
   casados: AnexoEmail[]
   avaliar: AnexoEmail[]
+  /** Guias de tributo (GNRE/DARF/DAS…) — balde próprio, não é boleto de fornecedor */
+  guias: AnexoEmail[]
+  /** Fase 6: fatura/nota que chegou só como LINK (email sem anexo) */
+  links: AnexoEmail[]
+  /** Notas fiscais que chegaram por email e NÃO estão no sistema (NFS-e etc.) */
+  notas_email: AnexoEmail[]
   xmls: AnexoEmail[]
   descartados: AnexoEmail[]
 }
 
 export async function obterAreaBoletos(): Promise<AreaBoletos> {
   return requisitar<{ ok: true } & AreaBoletos>('/api/emails/boletos')
+}
+
+/** Nota candidata pra VINCULAR um boleto pendente (item B). */
+export interface NotaCandidataBoleto {
+  id: string
+  numero: string | null
+  emitente_nome: string | null
+  emitente_cnpj: string | null
+  valor: number | null
+  boleto_valor: number | null
+  boleto_vencimento: string | null
+  status: string
+  data_emissao: string | null
+}
+
+export async function sugerirNotasParaAnexo(
+  hash: string,
+  q?: string,
+): Promise<{
+  anexo: { valor_centavos: number | null; vencimento: string | null; cnpj: string | null }
+  candidatas: NotaCandidataBoleto[]
+}> {
+  const qs = q && q.trim() ? `?q=${encodeURIComponent(q.trim())}` : ''
+  return requisitar(`/api/emails/anexo/${hash}/candidatas${qs}`)
+}
+
+export async function vincularAnexoANota(
+  hash: string,
+  notaId: string,
+): Promise<{ nota_id: string; numero: string | null }> {
+  return requisitar(`/api/emails/anexo/${hash}/vincular`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ nota_id: notaId }),
+  })
 }
 
 export async function obterMesa(): Promise<Mesa> {
@@ -3689,6 +3815,23 @@ export async function autorizarNotaAdmin(id: string, observacao?: string): Promi
   return dados.nota
 }
 
+/**
+ * CONFERE uma conta (fatura de concessionária ou guia de tributo) — o fluxo
+ * delas não tem aprovador: chega, alguém confere o valor e vai pra pagar.
+ * Recusado pelo servidor em nota fiscal de compra.
+ */
+export async function conferirConta(id: string, observacao?: string): Promise<NotaDetalhe> {
+  const dados = await requisitar<{ ok: true; nota: NotaDetalhe }>(
+    `/api/notas/${id}/conferir`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(observacao ? { observacao } : {}),
+    },
+  )
+  return dados.nota
+}
+
 /** Reabre (estorna) uma nota autorizada/recusada, voltando pra "recebida". */
 export async function reabrirNota(id: string): Promise<NotaDetalhe> {
   const dados = await requisitar<{ ok: true; nota: NotaDetalhe }>(
@@ -4128,6 +4271,10 @@ export interface Configuracoes {
   avisos_ativos: Record<TipoAviso, boolean>
   /** Entrada de emergência (senha mestre) ligada? (Fase de usuários) */
   login_mestre_ativo: boolean
+  /** Fase 2 — auto-descarte de comprovante (descarga/chapa) pela IA. Default ON */
+  auto_descarte_comprovante: boolean
+  /** Fase 3 — fatura/guia lida pela IA vira nota sozinha. Default ON */
+  fatura_automatica: boolean
 }
 
 /** Item 13 — LINTER DO ROTEAMENTO: configuração incoerente vira erro visível

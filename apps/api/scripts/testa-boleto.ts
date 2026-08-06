@@ -152,5 +152,142 @@ ok(valorExplicaNota(96709, 290124) === null, '1 centavo de diferença → NÃO e
 ok(valorExplicaNota(100, 290124) === null, 'divisor com N>24 → coincidência, não parcela');
 ok(valorExplicaNota(96708, null) === null, 'nota sem valor → null');
 
+// ---- Fase 6: links de fatura no corpo do email (06/08) ----
+import { extrairLinksUteis, dominioDoLink } from '../src/lib/links-email.ts';
+const corpoFatura = `Prezado cliente, sua fatura ENERGISA está disponível.
+Acesse: https://portal.energisa.com.br/fatura/2facil?doc=123456
+<img src="https://tracking.mailer.com/pixel.png">
+Siga-nos no https://facebook.com/energisa e https://instagram.com/energisa
+Para descadastrar clique em https://mailer.com/unsubscribe?id=99`;
+const linksFat = extrairLinksUteis(corpoFatura);
+ok(linksFat[0] === 'https://portal.energisa.com.br/fatura/2facil?doc=123456', 'o link da FATURA vem primeiro');
+ok(!linksFat.some((l) => l.includes('facebook') || l.includes('instagram')), 'rede social fora');
+ok(!linksFat.some((l) => l.includes('pixel.png')), 'imagem/rastreador fora');
+ok(!linksFat.some((l) => l.includes('unsubscribe')), 'link de descadastro fora');
+ok(extrairLinksUteis('') .length === 0, 'corpo vazio → nenhum link');
+ok(extrairLinksUteis('sem link nenhum aqui').length === 0, 'texto sem link → nenhum');
+ok(extrairLinksUteis(corpoFatura + '\n' + corpoFatura).length === linksFat.length, 'link repetido não duplica');
+ok(
+  extrairLinksUteis('veja em https://portal.x.com.br/fatura, obrigado')[0] === 'https://portal.x.com.br/fatura',
+  'pontuação colada no fim do link é removida'
+);
+ok(dominioDoLink('https://www.portal.energisa.com.br/x?a=1') === 'portal.energisa.com.br', 'domínio sem www');
+ok(dominioDoLink('nao-e-url') === 'link', 'não-URL vira rótulo neutro');
+
+// ---- Fase 6 fatia 2: SEGURANÇA do "servidor segue link" (anti-SSRF) ----
+import { urlSegura, acharPdfNoHtml, baixarDocumentoDoLink } from '../src/lib/links-email.ts';
+ok(urlSegura('https://portal.energisa.com.br/fatura'), 'https de domínio público passa');
+ok(!urlSegura('http://portal.energisa.com.br/fatura'), 'http (sem s) NÃO passa');
+ok(!urlSegura('https://localhost/x'), 'localhost NÃO passa');
+ok(!urlSegura('https://127.0.0.1/x'), 'IP de loopback NÃO passa');
+ok(!urlSegura('https://192.168.0.10/x'), 'IP de rede interna NÃO passa');
+ok(!urlSegura('https://169.254.169.254/latest/meta-data'), 'IP de metadados da nuvem NÃO passa');
+ok(!urlSegura('https://servidor-interno/x'), 'host sem domínio público NÃO passa');
+ok(!urlSegura('file:///c:/senha.txt'), 'file:// NÃO passa');
+
+// achar o PDF dentro da página do portal
+const htmlPortal = `<html><body>
+ <a href="/logo.png">logo</a>
+ <a href="/docs/fatura-8899.pdf?token=abc">Baixar fatura</a>
+</body></html>`;
+ok(
+  acharPdfNoHtml(htmlPortal, 'https://portal.x.com.br/area/') === 'https://portal.x.com.br/docs/fatura-8899.pdf?token=abc',
+  'acha o .pdf na página e resolve o caminho relativo'
+);
+ok(
+  acharPdfNoHtml('<a href="/ver?id=9">Baixar boleto</a>', 'https://portal.x.com.br/') === 'https://portal.x.com.br/ver?id=9',
+  'acha link de "Baixar boleto" mesmo sem .pdf na URL'
+);
+ok(acharPdfNoHtml('<p>nada aqui</p>', 'https://x.com.br/') === null, 'página sem link de PDF → null');
+ok(
+  acharPdfNoHtml('<a href="https://127.0.0.1/x.pdf">baixar</a>', 'https://x.com.br/') === null,
+  'PDF apontando pra IP interno é RECUSADO (SSRF)'
+);
+
+// download: usa um fetch FALSO (não vai à internet no teste)
+{
+  const pdfFalso = new TextEncoder().encode('%PDF-1.4 conteudo').buffer;
+  const buscar = (async () =>
+    new Response(pdfFalso, { headers: { 'content-type': 'application/pdf' } })) as unknown as typeof fetch;
+  const r = await baixarDocumentoDoLink('https://portal.x.com.br/f.pdf', buscar);
+  ok(r.ok === true, 'content-type PDF + assinatura %PDF → baixa');
+}
+{
+  // servidor mente no content-type: diz PDF mas manda HTML
+  const html = new TextEncoder().encode('<html>login</html>').buffer;
+  const buscar = (async () =>
+    new Response(html, { headers: { 'content-type': 'application/pdf' } })) as unknown as typeof fetch;
+  const r = await baixarDocumentoDoLink('https://portal.x.com.br/f.pdf', buscar);
+  ok(r.ok === false && r.motivo === 'nao_e_pdf', 'content-type mentiroso é pego pela assinatura');
+}
+{
+  const buscar = (async () => new Response('erro', { status: 403 })) as unknown as typeof fetch;
+  const r = await baixarDocumentoDoLink('https://portal.x.com.br/f', buscar);
+  ok(r.ok === false && r.motivo === 'http_erro', 'portal que recusa (403) → http_erro');
+}
+{
+  const buscar = (async () => {
+    throw new Error('timeout');
+  }) as unknown as typeof fetch;
+  const r = await baixarDocumentoDoLink('https://portal.x.com.br/f', buscar);
+  ok(r.ok === false && r.motivo === 'nao_respondeu', 'site fora do ar → nao_respondeu');
+}
+{
+  const r = await baixarDocumentoDoLink('https://192.168.1.1/f.pdf');
+  ok(r.ok === false && r.motivo === 'url_insegura', 'IP interno nem chega a ser buscado');
+}
+
+// ---- travas de CONTEÚDO (06/08: o funil passou a aceitar QUALQUER remetente,
+//      então é o conteúdo que protege — estes casos viraram a linha de frente) ----
+// documento de terceiro que NÃO menciona a Barbieri não vira nota nem boleto
+ok(
+  !ehPagadorBarbieri('NOTA FISCAL Prestador ACME LTDA Tomador OUTRA EMPRESA SA CNPJ 11.222.333/0001-81'),
+  'documento sem Barbieri NÃO passa (trava do funil aberto)'
+);
+ok(
+  ehPagadorBarbieri('Tomador: BARBIERI TRANSPORTES S/A CNPJ 07.063.949/0001-80'),
+  'documento COM a Barbieri passa'
+);
+// CNPJ parecido mas de outra empresa não engana (raiz diferente)
+ok(
+  !ehPagadorBarbieri('Pagador OUTRA LTDA CNPJ 07.063.940/0001-80'),
+  'CNPJ de raiz parecida (07063940) não passa por Barbieri'
+);
+
+// ---- guia de tributo (GNRE/DARF etc — o "rateio certo", 04/08) ----
+import { identificarGuiaTributo } from '../src/lib/boleto.ts';
+ok(
+  identificarGuiaTributo('GNRE Guia Nacional de Recolhimento de Tributos Estaduais CONTRIBUINTE BARBIERI 07.063.949/0002-60')?.tipo === 'gnre',
+  'GNRE reconhecida (sigla + nome)'
+);
+ok(
+  identificarGuiaTributo('GUIA NACIONAL DE RECOLHIMENTO DE TRIBUTOS ESTADUAIS - ICMS ST')?.tipo === 'gnre',
+  'GNRE reconhecida só pelo nome por extenso'
+);
+ok(
+  identificarGuiaTributo('DARF Documento de Arrecadacao de Receitas Federais periodo 07/2026')?.tipo === 'darf',
+  'DARF reconhecido'
+);
+ok(
+  identificarGuiaTributo('Documento de Arrecadação do Simples Nacional DAS-MEI')?.tipo === 'das',
+  'DAS reconhecido pelo nome por extenso'
+);
+ok(
+  identificarGuiaTributo('Guia da Previdência Social - GPS competência 07/2026')?.tipo === 'gps',
+  'GPS reconhecida pelo nome por extenso'
+);
+ok(
+  identificarGuiaTributo('cobrança das mercadorias entregues, GPS do veículo rastreado') === null,
+  '"das"/"GPS" soltos em frase comum NÃO viram guia'
+);
+ok(
+  identificarGuiaTributo(`Boleto de cobrança BANCO DO BRASIL beneficiário ARALDI TRUCK ${linhaOk}`) === null,
+  'boleto de fornecedor comum não é guia'
+);
+ok(
+  identificarGuiaTributo('DANFE Documento Auxiliar da Nota Fiscal Eletronica') === null,
+  'DANFE não é guia'
+);
+
 console.log(`\n${passou} passou / ${falhou} falhou`);
 if (falhou > 0) process.exit(1);
