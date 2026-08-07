@@ -13,6 +13,10 @@ import { useAreaBoletos, useBloqueiosBoleto, useSecaoBoletos } from '../hooks/qu
 import Paginador from '../components/Paginador'
 import { casarAnexoEmail, listarNotas, type SecaoBoletos } from '../lib/api'
 import { STATUS_LABEL } from '../lib/formato'
+
+/** Espelho de VALOR_MAXIMO_PLAUSIVEL (lib/boleto.ts): R$ 1.000.000,00.
+ *  Acima disso a leitura é falsa — boleto que casou com nota vai até R$ 4.981. */
+const VALOR_ILEGIVEL = 100_000_000
 import { dataBr, dataHoraBr, dinheiro, cnpj as fmtCnpj } from '../lib/formato'
 import { useTitulo } from '../lib/titulo'
 import {
@@ -344,9 +348,20 @@ function Linha({
         <div className="min-w-0 flex-1">
           <p className="truncate text-sm font-medium text-[var(--texto)]" title={a.nome ?? ''}>
             {a.nome ?? '(sem nome)'}
-            {a.valor_centavos !== null && (
-              <span className="ml-2 font-normal text-[var(--texto-2)]">{dinheiro(a.valor_centavos)}</span>
-            )}
+            {a.valor_centavos !== null &&
+              (a.valor_centavos > VALOR_ILEGIVEL ? (
+                // Valor impossível pra um boleto único = a leitura pegou
+                // números soltos. Melhor dizer que não deu do que informar
+                // R$ 12 milhões com cara de fato.
+                <span
+                  className="ml-2 font-normal text-[var(--texto-3)]"
+                  title={`A leitura devolveu ${dinheiro(a.valor_centavos)} — valor impossível pra um boleto. Abra o arquivo pra conferir.`}
+                >
+                  valor ilegível
+                </span>
+              ) : (
+                <span className="ml-2 font-normal text-[var(--texto-2)]">{dinheiro(a.valor_centavos)}</span>
+              ))}
           </p>
           <p className="mt-0.5 truncate text-xs text-[var(--texto-2)]" title={a.assunto ?? ''}>
             {a.assunto ?? '(sem assunto)'} · {a.remetente ?? ''} · {dataHoraBr(a.criado_em)}

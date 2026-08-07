@@ -29,8 +29,13 @@ import importarRouter, {
   reprocessarPdfsDeNota,
 } from './routes/importar';
 import { executarRodadaDfe } from './lib/dfe-robo';
+import { aprenderPadroesDeFornecedor } from './lib/aprendiz';
 import { enviarAgendados } from './lib/janela-envio';
-import { processarEmailBoletos, reprocessarOrfaos } from './lib/email-boletos';
+import {
+  processarEmailBoletos,
+  reprocessarOrfaos,
+  reavaliarPendenciasAntigas,
+} from './lib/email-boletos';
 import { classificarSombraLote } from './lib/ia-classificador';
 import descartesRouter from './routes/descartes';
 import emailsRouter from './routes/emails';
@@ -380,6 +385,31 @@ export default {
         })
         .catch((erro) => {
           console.error('Auto-reprocesso de boletos falhou:', erro);
+        })
+    );
+    // 07/08: o APRENDIZ. Observa 3 repetições iguais no histórico e preenche
+    // o cadastro do fornecedor (prazo de pagamento, rota de estoque, aprovador
+    // padrão). Só campo vazio — nunca discute com escolha feita à mão.
+    ctx.waitUntil(
+      aprenderPadroesDeFornecedor(env)
+        .then((r) => {
+          if (r.aplicados > 0) console.log(`Aprendiz: ${r.aplicados} padrão(ões) aprendido(s)`);
+        })
+        .catch((erro) => {
+          console.error('Aprendiz de padrões falhou:', erro);
+        })
+    );
+    // 06/08: reaplica nas pendências ANTIGAS as regras de descarte de hoje
+    // (palavras do assunto + classe da IA). Sem isso, um comprovante que
+    // chegou antes da regra existir fica na fila de trabalho pra sempre.
+    ctx.waitUntil(
+      reavaliarPendenciasAntigas(env)
+        .then((r) => {
+          if (r.arquivados > 0)
+            console.log(`Pendências reavaliadas: ${r.arquivados} saíram da fila de ${r.olhados}`);
+        })
+        .catch((erro) => {
+          console.error('Reavaliação de pendências falhou:', erro);
         })
     );
     // Fase 6 (06/08): tenta baixar o documento por trás dos links de fatura/

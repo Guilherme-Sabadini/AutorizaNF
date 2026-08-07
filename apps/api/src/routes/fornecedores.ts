@@ -5,6 +5,7 @@ import { Hono } from 'hono';
 import { normalizarCnpj, normalizarCnpjValido } from '../lib/cnpj';
 import { acharNomeParecido, criarAviso } from '../lib/avisos';
 import { validarPagamento } from '../lib/pagamento';
+import { aprenderPadroesDeFornecedor } from '../lib/aprendiz';
 
 // CNPJ canônico -> formatado, pros textos de aviso (o front formata o resto)
 function fmtCnpj(cnpj: string): string {
@@ -1136,6 +1137,14 @@ fornecedoresRouter.delete('/:id', async (c) => {
   if (!alvo) return c.json({ ok: false, erro: 'Fornecedor não encontrado.' }, 404);
   await c.env.DB.prepare('DELETE FROM fornecedores WHERE id = ?').bind(id).run();
   return c.json({ ok: true });
+});
+
+// POST /api/fornecedores/aprender — roda o APRENDIZ na hora (ele também roda
+// sozinho no cron das 03:00). Devolve o que aprendeu, com o motivo de cada
+// coisa — nada acontece em silêncio.
+fornecedoresRouter.post('/aprender', async (c) => {
+  const r = await aprenderPadroesDeFornecedor(c.env);
+  return c.json({ ok: true, ...r });
 });
 
 export default fornecedoresRouter;

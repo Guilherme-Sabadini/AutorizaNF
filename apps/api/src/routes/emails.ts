@@ -183,6 +183,10 @@ emailsRouter.get('/boletos', async (c) => {
         casados: contagens.casados ?? 0,
         pendentes: contagens.precisa ?? 0,
         parado_centavos: (dinheiroRes.results?.[0] as { total_centavos?: number })?.total_centavos ?? 0,
+        /** Quantos itens da fila têm valor impossível (leitura falsa) — a tela
+         *  mostra "valor ilegível" neles em vez de um número inventado. */
+        valores_ilegiveis:
+          (dinheiroRes.results?.[0] as { valores_ilegiveis?: number })?.valores_ilegiveis ?? 0,
       },
       barrados: barradosRes.results ?? [],
     });

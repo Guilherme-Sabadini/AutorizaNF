@@ -840,6 +840,78 @@ export async function arquivarAvisoPendenteDoEmail(db: D1Database, emailId: stri
  * e relê; teto de leituras pesadas por rodada. Ao casar, arquiva o aviso antigo.
  * NUNCA roda dentro do robô — só no cron.
  */
+/**
+ * REAVALIA as pendências antigas com as regras de HOJE (06/08/2026).
+ *
+ * O problema que isso resolve: as regras de descarte (palavras do assunto,
+ * classificação da IA) só rodavam na ENTRADA. Um comprovante de descarga que
+ * chegou antes da palavra "pagamento de descarga" existir na lista ficava na
+ * fila pra sempre — e a fila de trabalho enchia de coisa que o sistema já
+ * sabia descartar. Medido: dos 45 "boletos ilegíveis", só 3 eram boleto.
+ *
+ * Aqui não há leitura de arquivo nem IA: só reaplica o que já está gravado
+ * (assunto + classe que a IA já deu). Barato, e roda todo dia no cron.
+ * Nada é apagado — o anexo vai pros descartados e volta com "Reprocessar".
+ */
+export async function reavaliarPendenciasAntigas(
+  env: EnvBoletos
+): Promise<{ olhados: number; arquivados: number }> {
+  const cfg = await lerConfiguracoes(env.DB);
+  const palavras = cfg.boletos_assuntos_descarte;
+
+  const { results } = await env.DB.prepare(
+    `SELECT a.hash, a.classe_sugerida, a.confianca, e.assunto
+       FROM email_anexos a
+       LEFT JOIN emails_recebidos e ON e.id = a.email_id
+      WHERE a.resultado LIKE 'pendente%'
+      LIMIT 200`
+  ).all<{ hash: string; classe_sugerida: string | null; confianca: number | null; assunto: string | null }>();
+
+  const olhados = results?.length ?? 0;
+  const paraArquivar: { hash: string; motivo: string }[] = [];
+
+  for (const a of results ?? []) {
+    // 1) o assunto entrou na lista de descarte depois que este anexo chegou
+    if (assuntoNaListaDeDescarte(a.assunto, palavras)) {
+      paraArquivar.push({ hash: a.hash, motivo: 'descartado_auto:assunto' });
+      continue;
+    }
+    // 2) a IA já disse que não é boleto (mesma régua da fila de trabalho)
+    if (
+      a.classe_sugerida &&
+      ['comprovante', 'os', 'outro'].includes(a.classe_sugerida) &&
+      (a.confianca ?? 0) >= 85
+    ) {
+      paraArquivar.push({ hash: a.hash, motivo: `descartado_auto:${a.classe_sugerida}` });
+    }
+  }
+
+  if (paraArquivar.length > 0) {
+    await env.DB.batch(
+      paraArquivar.map((p) =>
+        env.DB.prepare(
+          // Guardado por `resultado LIKE 'pendente%'`: se alguém casou o
+          // boleto no meio do caminho, a corrida não desfaz o casamento.
+          `UPDATE email_anexos SET resultado = ? WHERE hash = ? AND resultado LIKE 'pendente%'`
+        ).bind(p.motivo, p.hash)
+      )
+    );
+    // O aviso do sino some junto — pendência resolvida não pode continuar cobrando.
+    for (const p of paraArquivar) {
+      await env.DB.prepare(
+        `UPDATE avisos SET status = 'ignorado', lido = 1
+          WHERE status = 'aberto' AND tipo = 'boleto_pendente'
+            AND json_extract(payload, '$.hash') = ?`
+      )
+        .bind(p.hash)
+        .run()
+        .catch(() => undefined);
+    }
+  }
+
+  return { olhados, arquivados: paraArquivar.length };
+}
+
 export async function reprocessarOrfaos(env: EnvBoletos): Promise<{ baixados: number; casados: number }> {
   const TETO_LEITURAS = 10;
   const limite = new Date(Date.now() - 60 * 24 * 3600 * 1000).toISOString();
