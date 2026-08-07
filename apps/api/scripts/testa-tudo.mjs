@@ -31,6 +31,7 @@ const suites = [
   'testa-dfe',
   'testa-boleto',
   'testa-classificador',
+  'testa-categoria-fornecedor',
 ];
 
 const falhas = [];

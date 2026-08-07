@@ -30,6 +30,7 @@ import importarRouter, {
 } from './routes/importar';
 import { executarRodadaDfe } from './lib/dfe-robo';
 import { aprenderPadroesDeFornecedor } from './lib/aprendiz';
+import { classificarFornecedoresSemCategoria } from './lib/ia-categoria-fornecedor';
 import { enviarAgendados } from './lib/janela-envio';
 import {
   processarEmailBoletos,
@@ -385,6 +386,20 @@ export default {
         })
         .catch((erro) => {
           console.error('Auto-reprocesso de boletos falhou:', erro);
+        })
+    );
+    // 07/08: categoria do fornecedor pela IA. 849 das 852 notas estavam sem
+    // categoria, o que deixa CEGAS três lentes do Custo que já funcionam.
+    // Uma chamada por fornecedor (não por nota), começando pelos que têm mais
+    // notas — poucos fornecedores cobrem quase todo o gasto.
+    ctx.waitUntil(
+      classificarFornecedoresSemCategoria(env, 15)
+        .then((r) => {
+          if (r.aplicados > 0)
+            console.log(`Categoria por IA: ${r.aplicados} fornecedor(es) de ${r.olhados}`);
+        })
+        .catch((erro) => {
+          console.error('Categoria por IA falhou:', erro);
         })
     );
     // 07/08: o APRENDIZ. Observa 3 repetições iguais no histórico e preenche

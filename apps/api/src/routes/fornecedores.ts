@@ -6,6 +6,7 @@ import { normalizarCnpj, normalizarCnpjValido } from '../lib/cnpj';
 import { acharNomeParecido, criarAviso } from '../lib/avisos';
 import { validarPagamento } from '../lib/pagamento';
 import { aprenderPadroesDeFornecedor } from '../lib/aprendiz';
+import { classificarFornecedoresSemCategoria } from '../lib/ia-categoria-fornecedor';
 
 // CNPJ canônico -> formatado, pros textos de aviso (o front formata o resto)
 function fmtCnpj(cnpj: string): string {
@@ -1144,6 +1145,17 @@ fornecedoresRouter.delete('/:id', async (c) => {
 // coisa — nada acontece em silêncio.
 fornecedoresRouter.post('/aprender', async (c) => {
   const r = await aprenderPadroesDeFornecedor(c.env);
+  return c.json({ ok: true, ...r });
+});
+
+// POST /api/fornecedores/classificar-categoria?teto=15 — a IA diz a categoria
+// de despesa dos fornecedores que estão sem, e aplica (no cadastro e
+// retroativamente nas notas SEM categoria). Também roda no cron das 03:00.
+// Devolve TODAS as sugestões, inclusive as que não foram aplicadas por
+// confiança baixa — dá pra ver o que a IA pensou sem ela ter mexido em nada.
+fornecedoresRouter.post('/classificar-categoria', async (c) => {
+  const teto = Math.max(1, Math.min(60, parseInt(c.req.query('teto') ?? '15', 10) || 15));
+  const r = await classificarFornecedoresSemCategoria(c.env, teto);
   return c.json({ ok: true, ...r });
 });
 
