@@ -21,6 +21,7 @@ import { atribuirCanonicosDeNotas } from '../lib/canonico';
 import { stmtInserirNotaItem } from '../lib/nota-itens.ts';
 import { gerarResumoNota } from '../lib/ia-resumo';
 import { gerarResumoOs } from '../lib/ia-os';
+import { VALOR_MAXIMO_PLAUSIVEL } from '../lib/boleto';
 import { montarDanfeNFe } from '../lib/danfe-dados';
 import { gerarPdfDanfe } from '../lib/danfe-pdf';
 import { montarDanfseNfse } from '../lib/danfse-dados.ts';
@@ -2816,11 +2817,16 @@ notasRouter.get('/lote-pdf', async (c) => {
   const ordem = organizado ? ORDEM_ORGANIZADA : `ORDER BY n.criada_em DESC`;
 
   const { results } = await c.env.DB.prepare(
-    `SELECT n.id, ${PDF_IMPRIMIVEL} AS pdf_key, n.boleto_r2_key
+    `SELECT n.id, ${PDF_IMPRIMIVEL} AS pdf_key, n.boleto_r2_key, n.emitente_cnpj
      FROM notas n ${where} ${ordem} LIMIT ${MAX + 1}`
   )
     .bind(...parametros)
-    .all<{ id: string; pdf_key: string; boleto_r2_key: string | null }>();
+    .all<{
+      id: string;
+      pdf_key: string;
+      boleto_r2_key: string | null;
+      emitente_cnpj: string | null;
+    }>();
 
   if (results.length === 0) {
     return c.json({ ok: false, erro: 'Nenhuma nota com PDF no filtro escolhido.' }, 404);
@@ -2851,13 +2857,93 @@ notasRouter.get('/lote-pdf', async (c) => {
     }
   }
 
-  for (const n of results) {
+  // ------------------------------------------------------------------
+  // O QUE MAIS ENTRA NA PILHA (07/08/2026, pedido do Guilherme)
+  //
+  // A pilha impressa tem que sair com TUDO daquele fornecedor junto, na ordem
+  // em que se confere: a nota, a ordem de serviço dela, o boleto dela — e, no
+  // fim do bloco do fornecedor, o boleto que o sistema NÃO conseguiu casar com
+  // nota nenhuma ("se não conseguir, paciência"), mas que é dele.
+  //
+  // ⚠️ A TRAVA: só boleto com a Barbieri como PAGADORA. O boletos@ é ~90%
+  // recibo operacional — vale, comprovante de descarga, acerto de motorista.
+  // Nada disso pode ir parar na pilha de contas a pagar. Por isso o boleto
+  // solto só entra se (a) foi LIDO como boleto (tem valor e CNPJ), (b) está
+  // esperando nota — não descartado —, e (c) a IA não o classificou como
+  // comprovante/OS/outro. Guia de tributo também fica fora: ela não é do
+  // fornecedor, é do fisco.
+  // ------------------------------------------------------------------
+  const osPorNota = new Map<string, string[]>();
+  const soltosPorCnpj = new Map<string, string[]>();
+
+  if (organizado) {
+    const ids = results.map((n) => n.id);
+    // Blocos de 50 pelo teto de parâmetros do D1 (a lição dos 100+ itens).
+    for (let i = 0; i < ids.length; i += 50) {
+      const bloco = ids.slice(i, i + 50);
+      const { results: anexos } = await c.env.DB.prepare(
+        `SELECT nota_id, r2_key FROM nota_anexos
+          WHERE tipo = 'os' AND r2_key IS NOT NULL
+            AND nota_id IN (${bloco.map(() => '?').join(',')})
+          ORDER BY criado_em`
+      )
+        .bind(...bloco)
+        .all<{ nota_id: string; r2_key: string }>();
+      for (const a of anexos ?? []) {
+        const lista = osPorNota.get(a.nota_id) ?? [];
+        lista.push(a.r2_key);
+        osPorNota.set(a.nota_id, lista);
+      }
+    }
+
+    const cnpjs = [...new Set(results.map((n) => n.emitente_cnpj).filter((x): x is string => !!x))];
+    for (let i = 0; i < cnpjs.length; i += 50) {
+      const bloco = cnpjs.slice(i, i + 50);
+      const { results: soltos } = await c.env.DB.prepare(
+        `SELECT cnpj_beneficiario AS cnpj, r2_key
+           FROM email_anexos
+          WHERE resultado LIKE 'pendente%'
+            AND r2_key IS NOT NULL
+            AND LOWER(nome) LIKE '%.pdf'
+            AND valor_centavos IS NOT NULL
+            AND valor_centavos BETWEEN 1 AND ?
+            AND NOT (classe_sugerida IN ('comprovante','os','outro') AND confianca >= 85)
+            AND cnpj_beneficiario IN (${bloco.map(() => '?').join(',')})
+          ORDER BY criado_em`
+      )
+        .bind(VALOR_MAXIMO_PLAUSIVEL, ...bloco)
+        .all<{ cnpj: string; r2_key: string }>();
+      for (const s of soltos ?? []) {
+        const lista = soltosPorCnpj.get(s.cnpj) ?? [];
+        lista.push(s.r2_key);
+        soltosPorCnpj.set(s.cnpj, lista);
+      }
+    }
+  }
+
+  for (let i = 0; i < results.length; i++) {
+    const n = results[i];
     // pdf_key = DANFE gerado do XML OU o documento próprio em PDF (DANFSe).
     if (await anexarPdfDoR2(n.pdf_key)) incluidas++;
-    // No ORGANIZADO, o boleto da nota vem colado atrás dela — a pilha
-    // impressa sai pronta pra conferir e repassar (nota, boleto, nota, …).
-    if (organizado && n.boleto_r2_key) {
-      await anexarPdfDoR2(n.boleto_r2_key);
+
+    if (organizado) {
+      // ordem de serviço da nota, logo atrás dela
+      for (const chave of osPorNota.get(n.id) ?? []) await anexarPdfDoR2(chave);
+      // e o boleto dela
+      if (n.boleto_r2_key) await anexarPdfDoR2(n.boleto_r2_key);
+
+      // Última nota DESTE fornecedor no arquivo? Então fecha o bloco dele com
+      // os boletos que sobraram sem casar. (Fecha no fim de tudo, não a cada
+      // dia: o mesmo fornecedor pode aparecer em vários dias, e o boleto solto
+      // não tem data de nota pra seguir.)
+      const cnpj = n.emitente_cnpj;
+      if (cnpj && soltosPorCnpj.has(cnpj)) {
+        const ehUltimaDele = !results.slice(i + 1).some((o) => o.emitente_cnpj === cnpj);
+        if (ehUltimaDele) {
+          for (const chave of soltosPorCnpj.get(cnpj) ?? []) await anexarPdfDoR2(chave);
+          soltosPorCnpj.delete(cnpj);
+        }
+      }
     }
   }
   if (incluidas === 0) {
