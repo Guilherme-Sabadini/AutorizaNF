@@ -22,6 +22,7 @@ import { stmtInserirNotaItem } from '../lib/nota-itens.ts';
 import { gerarResumoNota } from '../lib/ia-resumo';
 import { gerarResumoOs } from '../lib/ia-os';
 import { VALOR_MAXIMO_PLAUSIVEL } from '../lib/boleto';
+import { emitenteEhPosto, naturezaEhCargaTransportada } from '../lib/filtro-nfe';
 import { montarDanfeNFe } from '../lib/danfe-dados';
 import { gerarPdfDanfe } from '../lib/danfe-pdf';
 import { montarDanfseNfse } from '../lib/danfse-dados.ts';
@@ -1754,6 +1755,28 @@ notasRouter.post('/', async (c) => {
           {
             ok: false,
             erro: `Esta nota é de CARGA TRANSPORTADA — o destinatário é ${destCnpj}, não a Barbieri. Não é conta a pagar, então não entra no sistema.`,
+          },
+          400
+        );
+      }
+      // 07/08/2026 — as MESMAS travas da importação valem aqui. O cadastro
+      // pela tela era o último caminho sem elas, e por ele entraram nota de
+      // posto ("POSTO 4 IRMAOS", R$ 161) e nota de carga. Filtro é decisão de
+      // negócio: tem que valer em TODA porta de entrada, não só na do robô.
+      if (emitenteEhPosto(resultado.dados.emitente_nome)) {
+        return c.json(
+          {
+            ok: false,
+            erro: `${resultado.dados.emitente_nome} é posto de combustível — abastecimento não entra como conta a pagar.`,
+          },
+          400
+        );
+      }
+      if (naturezaEhCargaTransportada(resultado.dados.natureza_operacao)) {
+        return c.json(
+          {
+            ok: false,
+            erro: `Esta nota é de CARGA TRANSPORTADA (natureza "${resultado.dados.natureza_operacao}") — a Barbieri levou a mercadoria, não comprou.`,
           },
           400
         );

@@ -49,9 +49,55 @@ export function classificarItem(descricao: string): Tipo {
  * Distribuidora de combustível de ESTOQUE (Vibra, Raízen, Greenchem...) NÃO tem
  * "posto" no nome -> não cai aqui -> segue pela regra de valor (estoque entra).
  */
+/**
+ * Nomes que TÊM "posto"/"combustível" mas NÃO são posto de combustível.
+ *
+ * O caso real que ensinou isso: **J F TRUCK POSTO DE MOLAS** — oficina de
+ * molas/suspensão, fornecedor de verdade da frota. Derrubar ele por causa da
+ * palavra "POSTO" seria trocar um erro por outro pior (nota legítima sumindo).
+ * "DISTRIBUIDORA DE COMBUSTÍVEIS" também fica de fora: é compra de estoque a
+ * granel, que passa pela regra de VALOR, não pela de posto.
+ */
+const NAO_E_POSTO = /\b(MOLAS?|BORRACHARIA|MECANICA|RECAUCHUTAGEM|RECAPAGEM|PECAS?|DISTRIBUIDORA|TRANSPORTES?)\b/;
+
+/**
+ * O EMITENTE é um posto de combustível?
+ *
+ * Reconhece POSTO (inclusive "AUTO POSTO", "REDE DE POSTOS") e também
+ * COMBUSTÍVEL/COMBUSTÍVEIS no nome — 07/08/2026: "RODOBRAS COMBUSTIVEIS" e
+ * "REDE K COMBUSTIVEIS" estavam entrando porque a regra só olhava "POSTO".
+ * O `\b` evita "COMPOSTO"/"IMPOSTO", e a lista acima protege quem só tem a
+ * palavra no nome sem vender combustível.
+ */
 export function emitenteEhPosto(emitenteNome: string | null | undefined): boolean {
   if (!emitenteNome) return false;
-  return /\bPOSTOS?\b/.test(normalizar(emitenteNome));
+  const nome = normalizar(emitenteNome);
+  if (NAO_E_POSTO.test(nome)) return false;
+  return /\bPOSTOS?\b/.test(nome) || /\bCOMBUSTIVE(L|IS)\b/.test(nome);
+}
+
+/**
+ * A natureza da operação diz que a nota é de CARGA TRANSPORTADA, não compra?
+ *
+ * A Barbieri é transportadora: o emitente manda a mercadoria e cita a nota
+ * dela, mas quem COMPRA é o cliente. Achado em 07/08 com dado real — estavam
+ * vivas no sistema notas de R$ 862.446,58 ("7101 VENDA EXPORTACAO"),
+ * R$ 732.758,91 ("EXPORTACAO") e R$ 489.886,91 da JBS ("TRANSF. DE PROD. DO
+ * ESTABELECIMENTO"). Uma transportadora não compra exportação nem recebe
+ * transferência entre estabelecimentos de um frigorífico.
+ *
+ * Conservador de propósito: só naturezas que NUNCA são compra nossa. "Venda",
+ * "remessa para conserto" e afins continuam entrando — na dúvida, entra.
+ */
+export function naturezaEhCargaTransportada(natureza: string | null | undefined): boolean {
+  if (!natureza) return false;
+  const n = normalizar(natureza);
+  return (
+    /\bEXPORTACAO\b/.test(n) ||
+    /\bTRANSF(ERENCIA)?\b.*\bESTABELEC/.test(n) ||
+    /\bREMESSA\b.*\b(BONIFICACAO|DOACAO|BRINDE|DEMONSTRACAO)\b/.test(n) ||
+    /\bARMAZENAMENTO\b/.test(n)
+  );
 }
 
 export type ResultadoFiltro = {

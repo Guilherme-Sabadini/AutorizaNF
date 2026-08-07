@@ -23,7 +23,7 @@ import { ehPagadorBarbieri } from '../lib/boleto';
 import { normalizarCnpj, normalizarCnpjValido } from '../lib/cnpj';
 import { escolherPlacaComFrota, calcularPlacaAusente } from '../lib/placa';
 import { carregarFrota } from '../lib/frota';
-import { filtrarNfeCombustivel } from '../lib/filtro-nfe';
+import { filtrarNfeCombustivel, naturezaEhCargaTransportada } from '../lib/filtro-nfe';
 import { processarEmailBoletos, casarBoletoPdf } from '../lib/email-boletos';
 import { baixarDocumentoDoLink, dominioDoLink } from '../lib/links-email.ts';
 import { classificarSombraLote, type CriadorDeFatura } from '../lib/ia-classificador';
@@ -111,6 +111,8 @@ export type CategoriaDescarte =
   | 'nota_de_entrada'
   | 'nao_destinatario'
   | 'combustivel_posto'
+  /** Barbieri so TRANSPORTOU a mercadoria — a compra e do cliente */
+  | 'carga_transportada'
   /** NFS-e das empresas cobertas pelo baixador do ADN — vem melhor pelo robô */
   | 'nfse_do_robo';
 
@@ -500,8 +502,17 @@ export async function processarXmlImportado(
   // POSTO (diesel/arla/gasolina abaixo do limite); mantém o ESTOQUE (diesel
   // > R$5.500, arla > R$1.000) e qualquer nota não-combustível. Decisão de
   // dinheiro: roda no servidor (testável), não no baixador. ---
-  if (!ignorarFiltros && tipo === 'nfe') {
-    const itensNota = 'itens' in dados ? dados.itens : [];
+  //
+  // ⚠️ 07/08/2026 — o filtro RODA PRA TODO TIPO agora, não só NF-e. Medido em
+  // produção: 12 notas de posto vivas, 8 delas NFS-e (o posto emite nota de
+  // SERVIÇO da lavagem/troca de óleo) e 9 entradas pelo caminho de PDF de nota
+  // por email, que não passava por aqui de jeito nenhum.
+  //
+  // Pra NFS-e e PDF a regra que vale é a do EMITENTE (não há lista de itens
+  // legível); a regra por item/valor continua exclusiva da NF-e, onde os itens
+  // vêm do XML e a compra de estoque a granel precisa entrar.
+  if (!ignorarFiltros) {
+    const itensNota = tipo === 'nfe' && 'itens' in dados ? dados.itens : [];
     const filtro = filtrarNfeCombustivel(itensNota, emitenteNome);
     if (filtro.descartar) {
       const descarteId = await registrarDescarte(env, bytes, {
@@ -516,6 +527,26 @@ export async function processarXmlImportado(
         descarte_id: descarteId,
       };
     }
+  }
+
+  // --- CARGA TRANSPORTADA (07/08/2026): a Barbieri é transportadora, então
+  // chega nota cuja mercadoria ela só LEVOU. Estavam vivas notas de R$ 862 mil
+  // ("VENDA EXPORTACAO") e R$ 489 mil da JBS ("TRANSF. DE PROD. DO
+  // ESTABELECIMENTO") — valores que distorcem qualquer conta. A natureza da
+  // operação denuncia: exportação, transferência entre estabelecimentos,
+  // remessa de bonificação/demonstração e armazenagem nunca são compra nossa.
+  if (!ignorarFiltros && naturezaEhCargaTransportada(naturezaOperacao)) {
+    const descarteId = await registrarDescarte(env, bytes, {
+      ...baseDescarte,
+      categoria: 'carga_transportada',
+      motivo: `natureza "${naturezaOperacao}" e de carga, nao de compra`,
+    });
+    return {
+      resultado: 'ignorada',
+      motivo: 'carga_transportada',
+      detalhe: `A natureza "${naturezaOperacao}" indica carga transportada, não compra da Barbieri.`,
+      descarte_id: descarteId,
+    };
   }
 
   // --- duplicidade: por chave quando existe; senão CNPJ + número + série ---

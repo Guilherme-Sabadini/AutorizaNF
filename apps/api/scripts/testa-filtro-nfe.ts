@@ -136,5 +136,37 @@ teste(
   false,
 );
 
-console.log(`\nFiltro NF-e: ${passou} passaram, ${falhou} falharam.`);
+// ---- 07/08/2026: os buracos achados revisando as notas de produção ----
+import { naturezaEhCargaTransportada } from '../src/lib/filtro-nfe.ts';
+
+// POSTO pelo nome — os que estavam ENTRANDO por só olharem "POSTO"
+teste('COMBUSTIVEIS no nome = posto', emitenteEhPosto('RODOBRAS COMBUSTIVEIS LTDA'), true);
+teste('REDE K COMBUSTIVEIS = posto', emitenteEhPosto('REDE K COMBUSTIVEIS LTDA'), true);
+teste('AUTO POSTO = posto', emitenteEhPosto('AUTO POSTO PRIMAVERA EIRELI'), true);
+teste('AUTO POSTO com sufixo = posto', emitenteEhPosto('MIRIAN VILHENA AUTO POSTO COM.COMB.LUB'), true);
+
+// ⚠️ o que NÃO pode ser derrubado (fornecedor de verdade da frota)
+teste('POSTO DE MOLAS NAO e posto de combustivel', !emitenteEhPosto('J F TRUCK POSTO DE MOLAS LTDA'), true);
+teste('BORRACHARIA nao e posto', !emitenteEhPosto('BORRACHARIA DO POSTO LTDA'), true);
+teste('DISTRIBUIDORA passa pela regra de VALOR', !emitenteEhPosto('DISTRIBUIDORA DE COMBUSTIVEIS VIBRA'), true);
+teste('COMPOSTO nao vira POSTO', !emitenteEhPosto('COMPOSTO QUIMICO INDUSTRIAL'), true);
+teste('IMPOSTO nao vira POSTO', !emitenteEhPosto('IMPOSTO SOBRE SERVICOS LTDA'), true);
+
+// CARGA TRANSPORTADA pela natureza — os valores reais que estavam vivos
+teste('venda exportacao = carga', naturezaEhCargaTransportada('7101 VENDA EXPORTACAO'), true);
+teste('exportacao = carga', naturezaEhCargaTransportada('EXPORTACAO'), true);
+teste('transferencia entre estabelecimentos = carga', naturezaEhCargaTransportada('TRANSF. DE PROD.DO ESTABELECIMENTO'), true);
+teste('remessa em bonificacao = carga', naturezaEhCargaTransportada('REMESSA EM BONIFICACAO, DOACAO OU BRINDE'), true);
+teste('armazenagem = carga', naturezaEhCargaTransportada('ARMAZENAMENTO, DEPOSITO, GUARDA DE BENS'), true);
+
+// ...e o que CONTINUA entrando (compra de verdade)
+teste('VENDA simples e compra nossa', !naturezaEhCargaTransportada('VENDA'), true);
+teste('venda de mercadoria e compra nossa', !naturezaEhCargaTransportada('VENDA DE MERCADORIA/SERVICO'), true);
+teste('venda de merc. adquirida de terceiro entra (caminhao da DICAVE)', !naturezaEhCargaTransportada('Venda Merc. Adq. Rec. Terc'), true);
+teste('remessa pra conserto entra', !naturezaEhCargaTransportada('REMESSA DE MERCADORIA OU BEM PARA CONSERTO'), true);
+teste('remessa de garantia entra (a nota de garantia tem tratamento proprio)', !naturezaEhCargaTransportada('REMESSA - GARANTIA'), true);
+teste('sem natureza nao vira carga', !naturezaEhCargaTransportada(null), true);
+
+console.log(`
+Filtro NF-e: ${passou} passaram, ${falhou} falharam.`);
 if (falhou > 0) process.exit(1);
