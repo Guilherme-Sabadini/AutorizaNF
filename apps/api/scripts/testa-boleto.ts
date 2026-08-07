@@ -9,6 +9,7 @@ import {
   vencimentoDoTexto,
   numerosCandidatos,
   valorExplicaNota,
+  combinacoesQueSomam,
 } from '../src/lib/boleto.ts';
 
 let passou = 0;
@@ -287,6 +288,31 @@ ok(
 ok(
   identificarGuiaTributo('DANFE Documento Auxiliar da Nota Fiscal Eletronica') === null,
   'DANFE não é guia'
+);
+// ---- combinações que somam (boleto pra NFE + NFS-e — 30/07) ----
+const c1v = combinacoesQueSomam([100, 250, 350], 350 + 100);
+ok(c1v.length === 1, 'soma única: 100+350=450 acha 1 combinação');
+ok(
+  c1v[0].slice().sort().join(',') === '0,2',
+  'a combinação aponta os índices certos (100 e 350)'
+);
+// duas combinações possíveis (200+300 e 500... não: [200,300,500], alvo 500 →
+// {200+300} e... 500 sozinho NÃO conta (mínimo 2 itens); então única.
+ok(combinacoesQueSomam([200, 300, 500], 500).length === 1, 'item único não conta (mínimo 2 notas)');
+// ambíguo de verdade: 100+400 e 200+300 somam 500 → 2 combinações → não casa
+ok(combinacoesQueSomam([100, 400, 200, 300], 500).length === 2, 'duas combinações = ambíguo (2)');
+// nenhum subconjunto soma
+ok(combinacoesQueSomam([100, 200], 999).length === 0, 'sem combinação → vazio');
+// valor igual ao alvo sozinho não vira combinação de 1
+ok(combinacoesQueSomam([500, 9], 500).length === 0, 'valor igual ao alvo sozinho não casa (é o 1º estágio)');
+// maxTam: 5 notas de 100 somam 500 mas o teto é 4 → não acha
+ok(combinacoesQueSomam([100, 100, 100, 100, 100], 500).length === 0, 'mais de 4 notas não entra (teto)');
+// 4 notas exatas dentro do teto
+ok(combinacoesQueSomam([100, 100, 100, 200], 500).length === 1, '4 notas dentro do teto casam');
+// caso NORS hipotético: NFE 993494 + NFS-e 150000 num boleto de 1143494
+ok(
+  combinacoesQueSomam([993494, 150000, 21900], 1143494).length === 1,
+  'NFE + NFS-e do mesmo fornecedor somando o boleto → casa'
 );
 
 console.log(`\n${passou} passou / ${falhou} falhou`);

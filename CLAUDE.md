@@ -3635,6 +3635,7 @@ aceita localhost:3000, localhost:5173 e *.autorizanf.pages.dev).
     health/DB 200 (9 gestores). ⚠️ A prova final com boleto REAL (o PERIM etc.)
     é o Guilherme reenviar/reprocessar — a decodificação segue o padrão
     FEBRABAN, então boleto de verdade continua casando.
+<<<<<<< HEAD
 - [x] **Fix: loop "Maximum update depth" na 1ª visita a Fornecedores**
   *(30/07/2026 — NO AR; SÓ frontend, sem migration)*: o pingue-pongue relatado
   na navegação Fornecedores↔Notas NÃO era o histórico de tela — o stack
@@ -4201,6 +4202,141 @@ aceita localhost:3000, localhost:5173 e *.autorizanf.pages.dev).
     primeiro, rede social/rastreador/imagem/descadastro fora, dedupe,
     pontuação colada, domínio sem www), 20/20 suítes, tsc limpo (API+web),
     deploy API+Pages conferido no ar.
+=======
+- [x] **"Ver organizado" na tela de Notas** *(30/07/2026 — NO AR; SEM
+  migration; API + Pages `--branch=main`, bundle `index-toQhhWhX.js` conferido
+  no ar)*. Ideia do Guilherme: ele baixa o PDF organizado pra conferir e
+  pesquisar nota a nota no sistema era lento — agora a TELA fica na mesma
+  ordem do PDF.
+  - **Backend:** `GET /api/notas` aceita `?ordenar=organizado` — MESMO ORDER
+    BY do lote-pdf (dia de emissão ASC > fornecedor NOCASE > filial >
+    criada_em). Padrão continua criada_em DESC.
+  - **Front:** botão **"Ver organizado"** ao lado do "Baixar organizado"
+    (liga/desliga, azul quando ativo, lembrado no sessionStorage via
+    `notasOrganizado` no stores/telas.ts — mexer nele volta pra pág. 1). Com
+    ele ligado, a tabela ganha **separador por dia** ("Emitidas em
+    17/07/2026") — a lista lê igual ao PDF. Bônus coerente: o "Baixar lote
+    (ordem da tela)" com o toggle ligado também sai organizado (é a ordem da
+    tela mesmo).
+  - **Validado:** tsc limpo (API+web); e2e local por curl (ordem padrão vs
+    organizada comparadas lado a lado — dia ASC, fornecedor alfabético,
+    filial); no navegador (preview local + sessão injetada): botão liga/
+    desliga, separadores aparecem/somem, estado persiste ao navegar pra outra
+    tela e voltar, 3 alternâncias com **0 erros novos** no console (hook em
+    console.error). `.env.local` temporário APAGADO e conferido antes do
+    build. Deploy API + Pages, health/DB 200.
+  - **Bug PRÉ-EXISTENTE confirmado de passagem (NÃO é desta mudança — provado
+    com stash):** navegar entre Fornecedores↔Notas pelo MENU dispara alguns
+    "Maximum update depth exceeded" no console (2–45 por ida-e-volta, com OU
+    sem as mudanças novas; a tela não quebra). Suspeito: o redirecionamento
+    do "histórico de tela" no Layout (Escala Fase 2). Ficou como tarefa
+    separada (chip criado pro Guilherme).
+- [x] **Auditoria da área Boletos + SP conferida** *(30/07/2026 — NO AR; SEM
+  migration; API + Pages `--branch=main`, bundle `index-i9saDqnH.js`)*. Pedido
+  do Guilherme: conferir SP, achar coisa entrando errado nos boletos, ver a NF
+  dos XMLs e paginar a área.
+  - **SP (0002) conferida:** notas emitidas 29/07 entraram NO MESMO DIA
+    (13h–18h) — o dia a dia está saudável. A recuperação do trecho antigo anda
+    20 NSUs/rodada limpa, MAS o notebook desligado à noite perde ~12 rodadas
+    (21h40→11h14 sem rodada em 29→30/07) — o atraso foi de 968 pra 1219.
+    Notebook ligado à noite (ou novo ZIP do KMM) acelera; senão zera devagar.
+  - **🔴 Bug real: .xlsx entrava como XML** — o mime do Excel
+    ("application/vnd.openxmlformats-…") contém "xml" e o `includes('xml')`
+    casava (caso de produção: "Vales do dia 29-07.xlsx" → xml:erro). Agora
+    `pareceXml`/`parecePdf` (extensão OU mime exato) em `email-boletos.ts`.
+  - **Comprovante/scan fora do "a revisar":** PDF sem camada de texto virava
+    `pendente:ilegivel` com aviso — em produção 6 de 6 eram comprovantes de
+    descarga/chapa. Agora vira **`descartado_auto:ilegivel`** (descartados,
+    sem aviso; Reprocessar recupera se um dia for boleto real). Padrão de
+    palavras de descarte ganhou "pagamento de descarga" e "pagamento de chapa".
+  - **DUPLA ÂNCORA no casamento (caso Astro NF 338148):** parcela com
+    arredondamento (R$ 9.934,94 ÷ 3 não dá centavo exato) escapava da prova
+    matemática. Novo caminho: NÚMERO da nota no arquivo/assunto **E** CNPJ do
+    beneficiário = emitente da nota → casa como parcela (vencimento + PDF;
+    `boleto_valor` nunca). Só roda quando a prova exata falhou.
+  - **Reprocessar aceita XML** (roda pelo funil da importação, captura
+    `nota_id` até de duplicada — liga o "Ver NF" de XML antigo).
+  - **Área Boletos PAGINADA:** `GET /api/emails/boletos?secao=…&pagina=…` (25
+    por página via lib/paginacao; sem `secao` = resumo + contagens). Front:
+    cada seção com `useSecaoBoletos` + Paginador próprio (placeholderData) —
+    acabou o LIMIT 300 de uma vez.
+  - **Produção corrigida por SQL:** `nota_id` backfilled nos 3 XMLs antigos
+    (PERIM 135953, NF 9635, NF 338148 — "Ver NF" funciona neles), 6
+    `pendente:ilegivel` → descartados + avisos arquivados, o .xlsx
+    reclassificado. Sobraram SÓ 2 pendências legítimas (boletos sem nota).
+  - **Validado:** tsc limpo (API+web), 19/19 suítes; e2e local (email com 3
+    anexos: xlsx → ignorado, scan → descartado_auto:ilegivel, boleto dupla
+    âncora → casado:parcela com vencimento na nota e boleto_valor NULL;
+    paginação por curl: resumo/contagens, secao+por_pagina, secao inválida
+    400); tela conferida no navegador (seções paginadas, "Ver boleto"/"Ver
+    NF", 0 erros novos ao vivo); seeds locais limpos, `.env.local` APAGADO.
+    ⚠️ Lição: dois `wrangler dev` na mesma porta (um antigo ressuscita o
+    workerd) → 503 fantasma; matar TODOS os PIDs da porta antes de subir.
+  - **Ação do Guilherme:** na área Boletos, clicar **Reprocessar** no boleto
+    "0098BOLETO…338148" (R$ 3.311,66) — com a dupla âncora ele casa com a NF
+    338148. O da Astro (R$ 1.894,02) segue aguardando a nota chegar.
+  - **⚠️ HOTFIX da tela branca (mesmo dia) + REGRA QUE FICA:** a paginação
+    mudou o formato da resposta de `GET /api/emails/boletos` NA MESMA URL —
+    aba aberta desde antes do deploy roda o bundle VELHO, que desestrutura
+    `casados.length` da resposta antiga → TypeError → tela branca (o Guilherme
+    viu em produção). Consertado com retrocompat: a URL SEM `secao` voltou a
+    devolver as 4 listas (formato antigo) + resumo/contagens; o front novo usa
+    `?secao=resumo` (leve) e `?secao=<nome>&pagina=` (paginada). **Regra:
+    contrato de resposta de URL já publicada NUNCA muda — formato novo = query
+    param ou URL nova** (o deploy do site não recarrega as abas abertas; os
+    chunks velhos continuam servidos pela CDN e chamando a API nova). Provado
+    local (3 formatos) e publicado (bundle `index-BUswT2vG.js`).
+- [x] **Casamento de boletos 2.0 — escada completa + casamento MANUAL**
+  *(30/07/2026 — NO AR; migration **0071** aplicada e registrada no remoto
+  ANTES do deploy; API + Pages `--branch=main`, bundle `index-B1lJcsbR.js`)*.
+  Pedido do Guilherme: "regra perfeita e absoluta" pro boleto casar (caso
+  NORS: boleto + nota do mesmo fornecedor que não casavam; fornecedor que
+  emite NFE + NFS-e e faz UM boleto pras duas) + escolher a nota na mão.
+  - **ESCADA DE CASAMENTO** (para na 1ª que casa; ambiguidade NUNCA chuta —
+    vira pendência): (1) CNPJ do beneficiário + valor exato; (2) **RAIZ do
+    CNPJ** + valor exato (matriz cobra pela filial — com prioridade pro CNPJ
+    exato quando os dois casam); (3) número da nota + prova de valor
+    (exato/parcela); (4) número + CNPJ **ou raiz** = emitente (dupla âncora);
+    (5) **SOMA exata: boleto = 2..4 notas ABERTAS (sem boleto anexado) do
+    fornecedor** — `combinacoesQueSomam` em `lib/boleto.ts` (busca com poda,
+    centavos inteiros, mínimo 2 notas, teto 4; SÓ casa se a combinação for
+    ÚNICA — 2+ = ambíguo); (6) nada → pendente com casamento manual.
+  - **`aplicarCasamento`** (email-boletos.ts) é o ÚNICO escritor — usado pelo
+    automático e pelo manual: vencimento/PDF só onde estava vazio (COALESCE),
+    `boleto_valor` SÓ com 1 nota e valor idêntico (parcela/soma/manual nunca —
+    a fila a pagar somaria errado), 1 objeto R2 POR nota, evento auditado por
+    nota (`boleto_email` / `boleto_email_manual`), aviso no sino só no
+    automático. Multi-nota fica em **`email_anexos.notas_json`** (0071,
+    `[{id, numero}]`) — a tela mostra um chip "NF x" por nota.
+  - **CASAMENTO MANUAL** ("Casar com nota…", nas seções Avaliar e Descartados,
+    só PDFs): modal com as notas do CNPJ do beneficiário sugeridas + busca
+    (emitente/número/chave), multi-seleção até 6, mostrador da SOMA comparada
+    ao boleto (verde = bate; âmbar explica "pode ser parcela/juros — você
+    decide") — decisão humana ABSOLUTA, vale com valor diferente. Rota
+    `POST /api/emails/anexo/:hash/casar` {nota_ids} (sessão; recusa já-casado
+    e XML; nota inexistente/lixeira → 400); resolve o aviso pendente.
+  - **Validado:** 46 testes no testa-boleto (9 novos da soma: única/ambígua/
+    teto/mínimo-2), 19/19 suítes, tsc limpo (API+web); **e2e local**: boleto
+    de R$ 240 = soma EXATA de 2 notas do fornecedor → `casado:soma` com
+    vencimento+PDF nas DUAS e boleto_valor NULL; boleto órfão → pendente →
+    casado manual por rota (guardas 400) E pelo MODAL na UI (aviso âmbar de
+    valores diferentes, "casado por você" na tela); chips multi-nota
+    conferidos; 0 erros novos no console; seeds limpos, `.env.local` APAGADO.
+    Produção: 0071 conferida, deploy API+Pages, health 200, rota 401 sem
+    sessão. **O boleto NORS pendente (R$ 3.311,66) casa com um clique em
+    Reprocessar** (dupla âncora/raiz) — ou pelo "Casar com nota…" novo.
+- [x] **Boleto impresso junto no PDF organizado** *(30/07/2026 — NO AR; SEM
+  migration; API + Pages `--branch=main`, bundle `index-BQnzJD9I.js`)*: no
+  "Baixar organizado" (`lote-pdf?ordenar=organizado`), o BOLETO de cada nota
+  (`boleto_r2_key`, quando é PDF) entra LOGO ATRÁS dela — a pilha impressa sai
+  "nota, boleto, nota, boleto…" pronta pra conferir e repassar. Só no modo
+  ORGANIZADO (o "Baixar lote" normal continua só com as notas); boleto em
+  imagem/corrompido é pulado sem derrubar o lote (helper `anexarPdfDoR2`,
+  mesma tolerância de sempre). Tooltip do botão atualizado. Validado: tsc
+  limpo, 19/19 suítes, e2e local (nota com boleto de 2 páginas: lote normal =
+  1 página, organizado = 3 — DANFE + boleto atrás), seeds limpos, deploy
+  API+Pages, health 200.
+>>>>>>> 7b2b441
 - [ ] **Depois:** repositório GitHub + CI/CD (ainda não criado — só git
   local).
 

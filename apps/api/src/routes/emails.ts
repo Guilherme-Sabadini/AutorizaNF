@@ -7,14 +7,17 @@
 // Leitura pura — resolver pendência continua sendo pelo sino/nota.
 import { Hono } from 'hono';
 import {
+  aplicarCasamento,
   casarBoletoPdf,
   contentTypeDoNome,
-  preencherBoletoNaNota,
+  pareceXml,
   arquivarAvisoPendenteDoEmail,
+  type NotaCandidata,
 } from '../lib/email-boletos';
-import { valorExplicaNota } from '../lib/boleto';
+import { valorExplicaNota, VALOR_MAXIMO_PLAUSIVEL } from '../lib/boleto';
 import { normalizarCnpj } from '../lib/cnpj';
-import { ingestorPdfNota } from './importar';
+import { lerPaginacao, respostaPaginacao } from '../lib/paginacao';
+import { ingestorPdfNota, processarXmlImportado } from './importar';
 import { CLASSES_DOCUMENTO, type ClasseDocumento } from '../lib/ia-classificador';
 
 // Precisa das mesmas chaves da importação (o "Reprocessar" cadastra nota de
@@ -50,123 +53,170 @@ type LinhaAnexo = {
   classe_sugerida: string | null;
   confianca: number | null;
   campos_ia: string | null;
-  /** 1 quando a IA diz "nota fiscal" e NÃO existe nota no sistema com esse
-   *  CNPJ+valor — o buraco da NFS-e (que o robô da SEFAZ não busca). */
-  nota_nao_encontrada: number | null;
+  /** JSON [{id, numero}] quando o boleto casou com mais de uma nota */
+  notas_json: string | null;
 };
 
-/** XML que É uma nota no sistema (virou nota agora, ou já existia). Os demais
- *  (ignorada/lixeira/erro) NÃO viraram nota — vão pros descartados, não pro
- *  balde "viraram nota" (senão a tela mente sobre o desfecho — item C). */
-function ehXmlNota(r: string | null): boolean {
-  return (
-    r === 'xml:criada' ||
-    r === 'xml:duplicada' ||
-    // 06/08: PDF de NFS-e/DANFE que virou nota no sistema (com o próprio PDF
-    // como documento) — mesmo balde, é nota igual.
-    r === 'nota:criada' ||
-    r === 'nota:duplicada'
-  );
-}
 
+/** XML/PDF que É uma nota no sistema (virou nota agora, ou já existia). Os
+ *  demais (ignorada/lixeira/erro) NÃO viraram nota — vão pros descartados, não
+ *  pro balde "viraram nota" (senão a tela mente sobre o desfecho). */
+const FILTRO_VIROU_NOTA = `a.resultado IN ('xml:criada','xml:duplicada','nota:criada','nota:duplicada')`;
+
+/**
+ * A IA já disse que este documento NÃO é boleto, com confiança alta. Isso tira
+ * o item da fila de trabalho: medido em produção (06/08), dos 45 "boletos
+ * ilegíveis" só 3 eram boleto — o resto era nota, guia, ordem de serviço ou
+ * comprovante, todos empilhados como "precisa de avaliação".
+ */
+const NAO_E_BOLETO = `(a.classe_sugerida IN ('comprovante','os','outro') AND a.confianca >= 85)`;
+
+/**
+ * SEÇÕES da área. Cada uma é um WHERE no servidor, com COUNT próprio — nunca
+ * uma fatia dos N mais recentes.
+ *
+ * ⚠️ POR QUE ISSO IMPORTA (bug medido em produção, 06/08/2026): a versão
+ * anterior lia os 300 anexos mais novos e montava TODOS os baldes a partir
+ * dessa fatia. Com 933 anexos, a tela mostrava **22 de 101 pendências, 11 de
+ * 35 casados e escondia 1 guia de tributo** — e o placar repetia os números
+ * errados com cara de verdade. Trabalho invisível é pior que trabalho feio.
+ */
+const FILTRO_SECAO: Record<string, string> = {
+  // A FILA DE TRABALHO: o que realmente espera uma decisão sua.
+  precisa: `(
+      (a.resultado LIKE 'pendente%' AND NOT ${NAO_E_BOLETO})
+      OR a.resultado LIKE 'guia%'
+    )`,
+  casados: `a.resultado LIKE 'casado%'`,
+  guias: `a.resultado LIKE 'guia%'`,
+  links: `a.resultado LIKE 'link%'`,
+  notas: FILTRO_VIROU_NOTA,
+  // Tudo o mais: lixo legítimo em volume (comprovante de chapa, marketing,
+  // PDF que não é boleto…) + o que a IA já classificou como não-boleto.
+  descartados: `(
+      a.resultado NOT LIKE 'casado%'
+      AND a.resultado NOT LIKE 'guia%'
+      AND a.resultado NOT LIKE 'link%'
+      AND NOT (${FILTRO_VIROU_NOTA})
+      AND (a.resultado NOT LIKE 'pendente%' OR ${NAO_E_BOLETO})
+    )`,
+};
+
+/** Colunas que a tela precisa — uma lista só, usada por todas as seções. */
+const COLUNAS_ANEXO = `a.hash, a.nome, a.resultado, a.nota_id, a.criado_em,
+        a.r2_key, a.cnpj_beneficiario, a.valor_centavos, a.vencimento,
+        a.classe_sugerida, a.confianca, a.campos_ia, a.notas_json,
+        e.assunto, e.remetente,
+        n.numero AS nota_numero, n.emitente_nome AS nota_emitente,
+        n.boleto_vencimento,
+        (n.danfe_r2_key IS NOT NULL) AS nota_tem_danfe,
+        n.arquivo_r2_key AS nota_arquivo_r2_key`;
+
+/**
+ * ⚠️ LEFT JOIN em emails_recebidos, NÃO JOIN: em produção havia **8 anexos
+ * cujo email sumiu** (limpeza antiga), e a junção interna os apagava da tela
+ * sem deixar rastro. Anexo órfão continua sendo um arquivo que chegou.
+ */
+const DE_ANEXOS = `FROM email_anexos a
+       LEFT JOIN emails_recebidos e ON e.id = a.email_id
+       LEFT JOIN notas n ON n.id = a.nota_id`;
+
+// GET /api/emails/boletos?secao=<seção>&pagina=N
+//   sem `secao` (ou `secao=resumo`) → só o RESUMO com as contagens REAIS.
+// Uma seção por vez, paginada: é o que impede a tela de esconder trabalho.
 emailsRouter.get('/boletos', async (c) => {
-  const [anexosRes, emailsRes, barradosRes] = await c.env.DB.batch([
+  const secao = c.req.query('secao') ?? 'resumo';
+
+  if (secao === 'resumo') {
+    // Uma passada só na tabela, contando cada seção com o MESMO WHERE que a
+    // listagem usa — placar e lista nunca divergem.
+    const [contagemRes, emailsRes, barradosRes, dinheiroRes] = await c.env.DB.batch([
+      c.env.DB.prepare(
+        `SELECT
+            COUNT(*) AS total,
+            SUM(CASE WHEN ${FILTRO_SECAO.precisa} THEN 1 ELSE 0 END) AS precisa,
+            SUM(CASE WHEN ${FILTRO_SECAO.casados} THEN 1 ELSE 0 END) AS casados,
+            SUM(CASE WHEN ${FILTRO_SECAO.guias} THEN 1 ELSE 0 END) AS guias,
+            SUM(CASE WHEN ${FILTRO_SECAO.links} THEN 1 ELSE 0 END) AS links,
+            SUM(CASE WHEN ${FILTRO_SECAO.notas} THEN 1 ELSE 0 END) AS notas,
+            SUM(CASE WHEN ${FILTRO_SECAO.descartados} THEN 1 ELSE 0 END) AS descartados
+           FROM email_anexos a`
+      ),
+      c.env.DB.prepare(
+        `SELECT COUNT(*) AS emails,
+                COALESCE(SUM(CASE WHEN status = 'ignorado' THEN 1 ELSE 0 END), 0) AS emails_ignorados
+           FROM emails_recebidos`
+      ),
+      // Emails BARRADOS por remetente. Só informativo — liberar remetente é
+      // decisão do dono e vale só pro futuro.
+      c.env.DB.prepare(
+        `SELECT remetente, COUNT(*) AS total, MAX(detalhe) AS motivo, MAX(criado_em) AS ultimo
+           FROM emails_recebidos
+          WHERE status = 'ignorado'
+          GROUP BY remetente
+          ORDER BY total DESC
+          LIMIT 30`
+      ),
+      // Quanto dinheiro está parado na fila (o que ordena a atenção).
+      // ⚠️ Só valores PLAUSÍVEIS entram na conta: registros antigos (anteriores
+      // à conferência do DV geral) guardam leituras falsas de até R$ 946
+      // milhões, e somá-las daria um total de fantasia. Ver VALOR_MAXIMO_PLAUSIVEL.
+      c.env.DB.prepare(
+        `SELECT
+            COALESCE(SUM(CASE WHEN a.valor_centavos BETWEEN 1 AND ?
+                              THEN a.valor_centavos ELSE 0 END), 0) AS total_centavos,
+            COALESCE(SUM(CASE WHEN a.valor_centavos > ? THEN 1 ELSE 0 END), 0) AS valores_ilegiveis
+           FROM email_anexos a
+          WHERE ${FILTRO_SECAO.precisa}`
+      ).bind(VALOR_MAXIMO_PLAUSIVEL, VALOR_MAXIMO_PLAUSIVEL),
+    ]);
+
+    const contagens = (contagemRes.results?.[0] ?? {}) as Record<string, number>;
+    return c.json({
+      ok: true,
+      contagens,
+      resumo: (emailsRes.results?.[0] ?? null) as Record<string, number> | null,
+      // Placar HONESTO: casados ÷ boletos DE VERDADE (a maioria do que entra
+      // no boletos@ nem é boleto — dividir por tudo daria um número mentiroso).
+      placar: {
+        boletos_lidos: (contagens.casados ?? 0) + (contagens.precisa ?? 0),
+        casados: contagens.casados ?? 0,
+        pendentes: contagens.precisa ?? 0,
+        parado_centavos: (dinheiroRes.results?.[0] as { total_centavos?: number })?.total_centavos ?? 0,
+      },
+      barrados: barradosRes.results ?? [],
+    });
+  }
+
+  const filtro = FILTRO_SECAO[secao];
+  if (!filtro) return c.json({ ok: false, erro: 'Seção desconhecida.' }, 400);
+  const pag = lerPaginacao(c.req.query('pagina'), c.req.query('por_pagina'), 25);
+
+  // A fila de trabalho vem ordenada por DINHEIRO (maior primeiro): o boleto de
+  // R$ 40 mil não pode ficar embaixo de dez comprovantes de R$ 80. As demais
+  // seções seguem cronológicas.
+  const ordem =
+    secao === 'precisa'
+      ? `ORDER BY (a.valor_centavos IS NULL OR a.valor_centavos > ${VALOR_MAXIMO_PLAUSIVEL}),
+                  a.valor_centavos DESC, a.criado_em DESC`
+      : `ORDER BY a.criado_em DESC`;
+
+  const [totalRes, itensRes] = await c.env.DB.batch([
+    c.env.DB.prepare(`SELECT COUNT(*) AS total FROM email_anexos a WHERE ${filtro}`),
     c.env.DB.prepare(
-      `SELECT a.hash, a.nome, a.resultado, a.nota_id, a.criado_em,
-              a.r2_key, a.cnpj_beneficiario, a.valor_centavos, a.vencimento,
-              a.classe_sugerida, a.confianca, a.campos_ia,
-              e.assunto, e.remetente,
-              n.numero AS nota_numero, n.emitente_nome AS nota_emitente,
-              n.boleto_vencimento,
-              (n.danfe_r2_key IS NOT NULL) AS nota_tem_danfe,
-              n.arquivo_r2_key AS nota_arquivo_r2_key,
-              -- A IA diz "nota fiscal" e não achamos ela no sistema? (o buraco
-              -- da NFS-e: o robô da SEFAZ só busca NF-e/CT-e). Só vale quando a
-              -- IA leu CNPJ E valor — sem os dois não dá pra afirmar nada.
-              (CASE WHEN a.classe_sugerida = 'danfe'
-                     AND a.nota_id IS NULL
-                     AND json_extract(a.campos_ia, '$.cnpj') IS NOT NULL
-                     AND json_extract(a.campos_ia, '$.valor_centavos') IS NOT NULL
-                     AND NOT EXISTS (
-                           SELECT 1 FROM notas nx
-                            WHERE nx.emitente_cnpj = json_extract(a.campos_ia, '$.cnpj')
-                              AND nx.valor = json_extract(a.campos_ia, '$.valor_centavos')
-                              AND nx.descartada = 0)
-                    THEN 1 ELSE 0 END) AS nota_nao_encontrada
-         FROM email_anexos a
-         JOIN emails_recebidos e ON e.id = a.email_id
-         LEFT JOIN notas n ON n.id = a.nota_id
-        ORDER BY a.criado_em DESC
-        LIMIT 300`
-    ),
-    // Resumo dos emails (inclui os ignorados por remetente, que não têm anexo)
-    c.env.DB.prepare(
-      `SELECT COUNT(*) AS total,
-              COALESCE(SUM(casados), 0) AS casados,
-              COALESCE(SUM(pendentes), 0) AS pendentes,
-              COALESCE(SUM(xml_ingeridos), 0) AS xmls,
-              COALESCE(SUM(CASE WHEN status = 'ignorado' THEN 1 ELSE 0 END), 0) AS emails_ignorados
-         FROM emails_recebidos`
-    ),
-    // Emails BARRADOS por remetente (o CT-e do multicte etc. cai aqui). Só
-    // informativo — liberar remetente é decisão do dono e vale só p/ o futuro.
-    c.env.DB.prepare(
-      `SELECT remetente, COUNT(*) AS total, MAX(detalhe) AS motivo, MAX(criado_em) AS ultimo
-         FROM emails_recebidos
-        WHERE status = 'ignorado'
-        GROUP BY remetente
-        ORDER BY total DESC
-        LIMIT 30`
-    ),
+      `SELECT ${COLUNAS_ANEXO} ${DE_ANEXOS} WHERE ${filtro} ${ordem} LIMIT ? OFFSET ?`
+    ).bind(pag.porPagina, pag.offset),
   ]);
 
-  const anexos = (anexosRes.results ?? []) as LinhaAnexo[];
-  const casados = anexos.filter((a) => a.resultado?.startsWith('casado'));
-  const avaliar = anexos.filter((a) => a.resultado?.startsWith('pendente'));
-  // Guias de tributo (GNRE/DARF…) — balde próprio (04/08): é dinheiro a pagar,
-  // não pode se misturar com boleto de fornecedor nem cair nos descartados.
-  const guias = anexos.filter((a) => a.resultado?.startsWith('guia'));
-  // Fase 6: fatura/nota que chegou SÓ como link (sem anexo) — abrir com 1 clique
-  const links = anexos.filter((a) => a.resultado?.startsWith('link'));
-  const xmls = anexos.filter((a) => ehXmlNota(a.resultado));
-  // NOTAS FISCAIS que chegaram por email (05/08): a IA identificou como nota
-  // (DANFE/NFS-e) e ela NÃO está no sistema. Fecha o buraco descoberto na
-  // triagem — o robô da SEFAZ só busca NF-e/CT-e, então NFS-e de serviço que
-  // chega por email fica invisível se ninguém cadastrar na mão.
-  const notasEmail = anexos.filter((a) => a.nota_nao_encontrada === 1);
-  const hashesNotasEmail = new Set(notasEmail.map((a) => a.hash));
-  const descartados = anexos.filter(
-    (a) =>
-      !a.resultado?.startsWith('casado') &&
-      !a.resultado?.startsWith('pendente') &&
-      !a.resultado?.startsWith('guia') &&
-      !a.resultado?.startsWith('link') &&
-      !ehXmlNota(a.resultado) &&
-      !hashesNotasEmail.has(a.hash)
-  );
-
-  // Placar HONESTO: "casados ÷ boletos DE VERDADE" (lidos = casados + a avaliar),
-  // não "casados ÷ tudo" (a maioria do que entra nem é boleto).
-  const placar = {
-    boletos_lidos: casados.length + avaliar.length,
-    casados: casados.length,
-    pendentes: avaliar.length,
-  };
-
+  const total = ((totalRes.results?.[0] as { total?: number })?.total ?? 0) as number;
   return c.json({
     ok: true,
-    resumo: (emailsRes.results?.[0] as Record<string, number> | undefined) ?? null,
-    placar,
-    barrados: barradosRes.results ?? [],
-    casados,
-    avaliar,
-    guias,
-    links,
-    notas_email: notasEmail,
-    xmls,
-    descartados,
+    secao,
+    itens: (itensRes.results ?? []) as LinhaAnexo[],
+    paginacao: respostaPaginacao(pag.pagina, pag.porPagina, total),
   });
 });
+
 
 /** Carrega um anexo pelo hash (guard de todas as ações). */
 async function carregarAnexo(db: D1Database, hash: string) {
@@ -249,8 +299,37 @@ emailsRouter.post('/anexo/:hash/reprocessar', async (c) => {
   const obj = await c.env.STORAGE.get(anexo.r2_key);
   if (!obj) return c.json({ ok: false, erro: 'Arquivo não encontrado no armazenamento.' }, 404);
   const bytes = await obj.arrayBuffer();
+  const nome = anexo.nome ?? 'anexo';
 
-  let r = await casarBoletoPdf(c.env, bytes, anexo.nome ?? 'anexo', {
+  // XML: roda pelo MESMO funil da importação (30/07). Serve pra capturar o
+  // nota_id de XML antigo ("duplicada" devolve a nota existente) e liga o
+  // "Ver NF" — e também recupera XML que falhou por transiente.
+  if (pareceXml(nome)) {
+    const r = await processarXmlImportado(c.env, bytes, {
+      nomeArquivo: nome,
+      empresaCnpjHeader: null,
+      ip: null,
+      userAgent: 'boleto-email-reprocesso',
+      exigirDestinatarioGrupo: true,
+      waitUntil: (p) => {
+        try {
+          c.executionCtx.waitUntil(p);
+        } catch {
+          void p;
+        }
+      },
+    });
+    const notaId = 'nota_id' in r ? (r.nota_id ?? null) : null;
+    const resultado = `xml:${r.resultado}`;
+    await c.env.DB.prepare(
+      `UPDATE email_anexos SET resultado = ?, nota_id = COALESCE(?, nota_id) WHERE hash = ?`
+    )
+      .bind(resultado, notaId, anexo.hash)
+      .run();
+    return c.json({ ok: true, resultado, nota_id: notaId });
+  }
+
+  let r = await casarBoletoPdf(c.env, bytes, nome, {
     emailId: anexo.email_id,
     remetente: anexo.remetente,
     assunto: anexo.assunto,
@@ -276,13 +355,13 @@ emailsRouter.post('/anexo/:hash/reprocessar', async (c) => {
     }
   }
   await c.env.DB.prepare(
-    `UPDATE email_anexos SET resultado = ?, nota_id = ?,
+    `UPDATE email_anexos SET resultado = ?, nota_id = ?, notas_json = ?,
             cnpj_beneficiario = COALESCE(?, cnpj_beneficiario),
             valor_centavos = COALESCE(?, valor_centavos),
             vencimento = COALESCE(?, vencimento)
       WHERE hash = ?`
   )
-    .bind(r.resultado, r.notaId, r.dados?.cnpj ?? null, r.dados?.valor ?? null, r.dados?.vencimento ?? null, anexo.hash)
+    .bind(r.resultado, r.notaId, r.notasJson ?? null, r.dados?.cnpj ?? null, r.dados?.valor ?? null, r.dados?.vencimento ?? null, anexo.hash)
     .run();
   // Casou → o aviso pendente do sino sai da caixa (senão fica órfão apontando
   // pra um boleto que já resolveu).
@@ -290,6 +369,83 @@ emailsRouter.post('/anexo/:hash/reprocessar', async (c) => {
     await arquivarAvisoPendenteDoEmail(c.env.DB, anexo.email_id);
   }
   return c.json({ ok: true, resultado: r.resultado, nota_id: r.notaId });
+});
+
+// POST /api/emails/anexo/:hash/casar — { nota_ids: string[] } (1..6)
+// CASAMENTO MANUAL (30/07, pedido do Guilherme): quando a escada automática
+// não casou (ou casou errado), o humano aponta a(s) nota(s) — decisão
+// ABSOLUTA: vale mesmo com valor diferente (juros, desconto, parcela).
+// Escreve com as MESMAS regras do automático: vencimento/PDF só onde estava
+// vazio; boleto_valor SÓ com 1 nota e valor idêntico. Auditado como manual.
+emailsRouter.post('/anexo/:hash/casar', async (c) => {
+  let corpo: { nota_ids?: unknown } = {};
+  try {
+    corpo = await c.req.json();
+  } catch {
+    return c.json({ ok: false, erro: 'Corpo inválido.' }, 400);
+  }
+  const ids = Array.isArray(corpo.nota_ids)
+    ? corpo.nota_ids.filter((x): x is string => typeof x === 'string').slice(0, 6)
+    : [];
+  if (ids.length === 0) {
+    return c.json({ ok: false, erro: 'Escolha pelo menos uma nota.' }, 400);
+  }
+
+  const anexo = await carregarAnexo(c.env.DB, c.req.param('hash'));
+  if (!anexo) return c.json({ ok: false, erro: 'Anexo não encontrado.' }, 404);
+  if (anexo.resultado?.startsWith('casado')) {
+    return c.json({ ok: false, erro: 'Este boleto já está casado — desfaça pela nota antes.' }, 400);
+  }
+  if (anexo.resultado?.startsWith('xml')) {
+    return c.json({ ok: false, erro: 'Este anexo é um XML, não um boleto.' }, 400);
+  }
+
+  const marcadores = ids.map(() => '?').join(',');
+  const { results } = await c.env.DB.prepare(
+    `SELECT id, numero, emitente_nome, emitente_cnpj, valor, boleto_valor,
+            boleto_vencimento, boleto_r2_key, status
+       FROM notas
+      WHERE descartada = 0 AND id IN (${marcadores})`
+  )
+    .bind(...ids)
+    .all<NotaCandidata>();
+  const notas = results ?? [];
+  if (notas.length !== ids.length) {
+    return c.json({ ok: false, erro: 'Alguma das notas não existe mais (ou está na lixeira).' }, 400);
+  }
+
+  // Arquivo do boleto (quando guardado) entra em cada nota escolhida.
+  let bytes: ArrayBuffer | null = null;
+  if (anexo.r2_key) {
+    const obj = await c.env.STORAGE.get(anexo.r2_key);
+    bytes = obj ? await obj.arrayBuffer() : null;
+  }
+
+  const gravarValor =
+    notas.length === 1 && anexo.valor_centavos !== null && notas[0].valor === anexo.valor_centavos;
+  const r = await aplicarCasamento(c.env, {
+    notas,
+    bytes,
+    nome: anexo.nome ?? 'boleto',
+    vencimento: anexo.vencimento,
+    valorBoleto: anexo.valor_centavos,
+    remetente: anexo.remetente,
+    gravarValor,
+    manual: true,
+  });
+
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `UPDATE email_anexos SET resultado = 'casado:manual', nota_id = ?, notas_json = ? WHERE hash = ?`
+    ).bind(r.notaId, r.notasJson, anexo.hash),
+    // O aviso pendente correspondente sai da caixa (⚠️ LIKE ≤50 bytes no D1).
+    c.env.DB.prepare(
+      `UPDATE avisos SET status = 'resolvido', lido = 1
+        WHERE tipo = 'boleto_pendente' AND status = 'aberto' AND chave LIKE ?`
+    ).bind(`%${anexo.email_id}%`),
+  ]);
+
+  return c.json({ ok: true, resultado: 'casado:manual', nota_id: r.notaId });
 });
 
 // POST /api/emails/anexo/:hash/descartar — { bloquear_fornecedor?: boolean }
@@ -408,22 +564,14 @@ emailsRouter.post('/anexo/:hash/vincular', async (c) => {
   }
 
   const nota = await c.env.DB.prepare(
-    `SELECT id, numero, emitente_nome, valor, boleto_valor, boleto_vencimento, boleto_r2_key, status
+    `SELECT id, numero, emitente_nome, emitente_cnpj, valor, boleto_valor,
+            boleto_vencimento, boleto_r2_key, status
        FROM notas
       WHERE id = ? AND descartada = 0 AND garantia = 0
         AND status IN ('recebida','enviada_gestor','autorizada','enviada_financeiro')`
   )
     .bind(notaId)
-    .first<{
-      id: string;
-      numero: string | null;
-      emitente_nome: string | null;
-      valor: number | null;
-      boleto_valor: number | null;
-      boleto_vencimento: string | null;
-      boleto_r2_key: string | null;
-      status: string;
-    }>();
+    .first<NotaCandidata>();
   if (!nota) return c.json({ ok: false, erro: 'Nota não encontrada ou não está mais a pagar.' }, 404);
 
   // Anexa o PDF guardado (quando há) — mesmo destino do casamento automático.
@@ -434,13 +582,19 @@ emailsRouter.post('/anexo/:hash/vincular', async (c) => {
   }
   const parcela =
     anexo.valor_centavos !== null && valorExplicaNota(anexo.valor_centavos, nota.valor) === 'parcela';
-  await preencherBoletoNaNota(
-    c.env,
-    nota,
-    { vencimento: anexo.vencimento, valorBoleto: anexo.valor_centavos, parcela },
-    { origem: 'boleto_email_manual', remetente: anexo.remetente, arquivo: anexo.nome ?? 'boleto' },
-    bytes
-  );
+  // Escreve pelo MESMO caminho do casamento automático (aplicarCasamento é o
+  // único lugar que toca a nota) — antes havia dois escritores, e dois
+  // escritores é como as regras começam a divergir sem ninguém notar.
+  await aplicarCasamento(c.env, {
+    notas: [nota],
+    bytes,
+    nome: anexo.nome ?? 'boleto',
+    vencimento: anexo.vencimento,
+    valorBoleto: anexo.valor_centavos,
+    remetente: anexo.remetente,
+    gravarValor: !parcela,
+    manual: true,
+  });
   await c.env.DB.prepare(`UPDATE email_anexos SET resultado = 'casado', nota_id = ? WHERE hash = ?`)
     .bind(nota.id, anexo.hash)
     .run();

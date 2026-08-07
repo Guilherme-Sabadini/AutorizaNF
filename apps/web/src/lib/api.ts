@@ -3121,8 +3121,8 @@ export interface AnexoEmail {
   confianca: number | null
   /** JSON {cnpj, valor_centavos, vencimento, tributo, descricao} lido pela IA */
   campos_ia: string | null
-  /** 1 = a IA diz "nota fiscal" e ela NÃO está no sistema (buraco da NFS-e) */
-  nota_nao_encontrada: number | null
+  /** JSON [{id, numero}] quando o boleto casou com mais de uma nota */
+  notas_json: string | null
 }
 
 /** Fase 2 fatia 2 — a fila de conferência do modo sombra. */
@@ -3176,6 +3176,19 @@ export function caminhoAnexoEmail(hash: string): string {
 
 export async function excluirAnexoEmail(hash: string): Promise<void> {
   await requisitar(`/api/emails/anexo/${hash}`, { method: 'DELETE' })
+}
+
+/** CASAMENTO MANUAL (30/07): aponta 1..6 notas pro boleto — decisão absoluta
+ *  do humano; vale mesmo com valor diferente (juros/parcela/desconto). */
+export async function casarAnexoEmail(
+  hash: string,
+  notaIds: string[],
+): Promise<{ resultado: string; nota_id: string | null }> {
+  return requisitar(`/api/emails/anexo/${hash}/casar`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ nota_ids: notaIds }),
+  })
 }
 
 export async function reprocessarAnexoEmail(
@@ -3233,10 +3246,48 @@ export interface AreaBoletos {
   notas_email: AnexoEmail[]
   xmls: AnexoEmail[]
   descartados: AnexoEmail[]
+  /** Quantos anexos em cada seção (pros títulos, sem baixar as listas).
+   *  São COUNT de verdade no servidor — não a contagem de uma fatia. */
+  contagens: {
+    total: number
+    precisa: number
+    casados: number
+    guias: number
+    links: number
+    notas: number
+    descartados: number
+  } | null
 }
 
+/** Resumo + contagens (leve). As LISTAS vêm por seção, paginadas.
+ *  `secao=resumo` de propósito: a URL SEM parâmetro mantém o formato antigo
+ *  (4 listas) pra aba aberta com bundle velho não quebrar (lição de 30/07). */
 export async function obterAreaBoletos(): Promise<AreaBoletos> {
-  return requisitar<{ ok: true } & AreaBoletos>('/api/emails/boletos')
+  return requisitar<{ ok: true } & AreaBoletos>('/api/emails/boletos?secao=resumo')
+}
+
+/**
+ * Seções da área de Boletos. `precisa` é a FILA DE TRABALHO (o que espera
+ * decisão sua, ordenado por dinheiro); as outras são consulta.
+ * `guias` = tributo (GNRE/DARF…), `links` = documento que veio só como link,
+ * `notas` = XML/PDF que virou nota no sistema.
+ */
+export type SecaoBoletos =
+  | 'precisa'
+  | 'casados'
+  | 'guias'
+  | 'links'
+  | 'notas'
+  | 'descartados'
+
+/** Uma seção da área de Boletos, paginada (25 por página no servidor). */
+export async function obterSecaoBoletos(
+  secao: SecaoBoletos,
+  pagina: number,
+): Promise<{ itens: AnexoEmail[]; paginacao: Paginacao }> {
+  return requisitar<{ ok: true; itens: AnexoEmail[]; paginacao: Paginacao }>(
+    `/api/emails/boletos?secao=${secao}&pagina=${pagina}`,
+  )
 }
 
 /** Nota candidata pra VINCULAR um boleto pendente (item B). */

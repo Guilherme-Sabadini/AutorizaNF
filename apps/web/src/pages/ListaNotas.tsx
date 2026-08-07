@@ -21,6 +21,7 @@ import {
   Prohibit,
   Receipt,
   Signature,
+  SortAscending,
   Trash,
   Warning,
   WhatsappLogo,
@@ -497,6 +498,7 @@ export default function ListaNotas() {
   const rotaEstoque = useTelas((s) => s.notasRotaEstoque)
   const pedeCodigo = useTelas((s) => s.notasPedeCodigo)
   const despesasGerais = useTelas((s) => s.notasDespesasGerais)
+  const verOrganizado = useTelas((s) => s.notasOrganizado)
   const setFiltro = useTelas((s) => s.setNotasFiltro)
   const limparFiltros = useTelas((s) => s.limparFiltrosNotas)
 
@@ -600,6 +602,7 @@ export default function ListaNotas() {
       rota_estoque: rotaEstoque || undefined,
       pede_codigo: pedeCodigo || undefined,
       despesas_gerais: despesasGerais || undefined,
+      // Modo de VISUALIZAÇÃO (não filtro): a tela na ordem do PDF organizado
       pagina,
       por_pagina: POR_PAGINA,
       descartada: verDescartadas || undefined,
@@ -1222,6 +1225,21 @@ export default function ListaNotas() {
                   Baixar organizado (dia/fornecedor/filial)
                 </>
               )}
+            </button>
+            {/* 30/07: a TELA na mesma ordem do PDF organizado — liga/desliga e
+                fica lembrado; pra conferir contra o PDF sem pesquisar nota a nota. */}
+            <button
+              type="button"
+              onClick={() => setFiltro('notasOrganizado', !verOrganizado)}
+              title="Mostra a lista na mesma ordem do PDF organizado: dia de emissão > fornecedor > filial"
+              className={`inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-medium transition-colors ${
+                verOrganizado
+                  ? 'bg-blue-600 text-white hover:bg-blue-700'
+                  : 'border border-[var(--separador-forte)] bg-[var(--fundo-elevado)] text-[var(--texto-medio)] hover:bg-[var(--fundo-sutil-2)]'
+              }`}
+            >
+              <SortAscending size={14} />
+              {verOrganizado ? 'Vendo organizado' : 'Ver organizado'}
             </button>
           </>
         )}

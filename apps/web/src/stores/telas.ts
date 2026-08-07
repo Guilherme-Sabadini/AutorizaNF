@@ -35,7 +35,7 @@ interface EstadoTelas {
   notasSelecionadas: string[]
   notasPagina: number
   /** true = lista na ordem do PDF "Baixar organizado" (dia > fornecedor >
-   *  filial), só as notas com PDF — pra conferir a pilha impressa. */
+   *  filial) — pra conferir a pilha impressa nota por nota. */
   notasOrganizado: boolean
   setNotasOrganizado: (valor: boolean) => void
   setNotasFiltro: (
@@ -59,7 +59,8 @@ interface EstadoTelas {
       | 'notasComRetencao'
       | 'notasRotaEstoque'
       | 'notasPedeCodigo'
-      | 'notasDespesasGerais',
+      | 'notasDespesasGerais'
+      | 'notasOrganizado',
     valor: string | boolean,
   ) => void
   setNotasSelecionadas: (ids: string[]) => void

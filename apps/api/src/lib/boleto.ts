@@ -93,6 +93,27 @@ export function dataDoFator(fator: number, hoje: Date = new Date()): string | nu
 }
 
 /** Acha e decodifica a PRIMEIRA linha digitável válida no texto. */
+/**
+ * Teto de plausibilidade do valor de UM boleto/guia: R$ 1.000.000,00.
+ *
+ * Não é chute — é medição em produção (06/08/2026). Entre os boletos que
+ * CASARAM com uma nota (ou seja, valor conferido contra o documento), o maior
+ * era **R$ 4.981,23** e a média R$ 912,52. Já entre os NÃO casados apareciam
+ * valores de até **R$ 946.480.300,14**, média de R$ 63 milhões: são leituras
+ * falsas, em que um pedaço qualquer de número virou "linha digitável" e os 10
+ * últimos dígitos viraram "valor".
+ *
+ * Um valor acima do teto não é rejeitado em silêncio — o boleto simplesmente
+ * não é dado por LIDO, e cai na fila pra conferência humana com o arquivo à
+ * mão. Melhor dizer "não consegui ler" do que informar R$ 946 milhões.
+ */
+export const VALOR_MAXIMO_PLAUSIVEL = 100_000_000; // centavos
+
+/** O valor lido faz sentido pra um boleto/guia único? */
+export function valorPlausivel(centavos: number | null | undefined): boolean {
+  return typeof centavos === 'number' && centavos > 0 && centavos <= VALOR_MAXIMO_PLAUSIVEL;
+}
+
 export function lerLinhaDigitavel(texto: string, hoje: Date = new Date()): BoletoLido | null {
   // Varre janelas de dígitos tolerando pontos/espaços/quebras entre grupos.
   const candidatos = texto.match(/[\d][\d .\-\n\r]{40,80}[\d]/g) ?? [];
@@ -104,7 +125,9 @@ export function lerLinhaDigitavel(texto: string, hoje: Date = new Date()): Bolet
       for (let i = 0; i + tam <= d.length; i++) {
         const lin = d.slice(i, i + tam);
         const lido = tam === 47 ? decodificarBancario(lin, hoje) : decodificarArrecadacao(lin);
-        if (lido) return lido;
+        // Valor fora da faixa plausível = a "linha" era coincidência de
+        // números soltos. Segue procurando em vez de dar por lido.
+        if (lido && valorPlausivel(lido.valor)) return lido;
       }
     }
   }
@@ -271,6 +294,47 @@ export function valorExplicaNota(
     if (n >= 2 && n <= 24) return 'parcela';
   }
   return null;
+}
+
+/**
+ * Combinações de 2..maxTam valores que somam EXATAMENTE o alvo (centavos
+ * inteiros, sem tolerância) — o caso "um boleto pra NFE + NFS do mesmo
+ * fornecedor". Devolve os ÍNDICES de cada combinação; para de procurar ao
+ * achar `maxCombos` (só precisamos saber se a solução é ÚNICA — 2+ = ambíguo,
+ * o sistema não chuta). Busca com poda: valores ordenados, corta o ramo
+ * quando a soma passa do alvo.
+ */
+export function combinacoesQueSomam(
+  valores: number[],
+  alvo: number,
+  maxTam = 4,
+  maxCombos = 2
+): number[][] {
+  const ordem = valores
+    .map((v, i) => ({ v, i }))
+    .filter((x) => Number.isInteger(x.v) && x.v > 0 && x.v < alvo)
+    .sort((a, b) => a.v - b.v);
+  const achadas: number[][] = [];
+  const atual: number[] = [];
+
+  function busca(inicio: number, soma: number) {
+    if (achadas.length >= maxCombos) return;
+    for (let k = inicio; k < ordem.length; k++) {
+      const nova = soma + ordem[k].v;
+      if (nova > alvo) return; // ordenado: os próximos só crescem
+      atual.push(ordem[k].i);
+      if (nova === alvo) {
+        if (atual.length >= 2) achadas.push([...atual]);
+      } else if (atual.length < maxTam) {
+        busca(k + 1, nova);
+      }
+      atual.pop();
+      if (achadas.length >= maxCombos) return;
+    }
+  }
+
+  busca(0, 0);
+  return achadas;
 }
 
 /** Data "vencimento dd/mm/aaaa" solta no texto (fallback da arrecadação). */

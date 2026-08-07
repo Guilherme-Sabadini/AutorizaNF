@@ -4,12 +4,15 @@
 // REPROCESSAR ("puxar de volta" — ex.: a nota chegou depois do boleto) e
 // DESCARTAR com opção de BLOQUEAR o fornecedor (CNPJ do beneficiário nunca
 // mais gera pendência). Email continua nunca decidindo nada.
-import { useState } from 'react'
-import { Bank, CheckCircle, EnvelopeSimple, Eye, FileText, FileX, LinkSimple, MagnifyingGlass, Prohibit, Question, Sparkle, Trash } from '@phosphor-icons/react'
+import { useEffect, useMemo, useState } from 'react'
+import { CheckCircle, EnvelopeSimple, Eye, FileText, FileX, Handshake, LinkSimple, MagnifyingGlass, Prohibit, Question, Trash, X } from '@phosphor-icons/react'
 import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useAreaBoletos, useBloqueiosBoleto } from '../hooks/queries'
+import { useAreaBoletos, useBloqueiosBoleto, useSecaoBoletos } from '../hooks/queries'
+import Paginador from '../components/Paginador'
+import { casarAnexoEmail, listarNotas, type SecaoBoletos } from '../lib/api'
+import { STATUS_LABEL } from '../lib/formato'
 import { dataBr, dataHoraBr, dinheiro, cnpj as fmtCnpj } from '../lib/formato'
 import { useTitulo } from '../lib/titulo'
 import {
@@ -17,30 +20,19 @@ import {
   caminhoAnexoEmail,
   caminhoArquivoNota,
   caminhoDanfe,
-  confirmarClasseAnexo,
   descartarAnexoEmail,
   desbloquearBoleto,
   excluirAnexoEmail,
-  obterTriagemIa,
   reprocessarAnexoEmail,
-  sugerirNotasParaAnexo,
-  vincularAnexoANota,
   type AnexoEmail,
-  type AnexoTriagem,
 } from '../lib/api'
 import Colapsavel from '../components/Colapsavel'
-
-const ROTULO_XML: Record<string, string> = {
-  'xml:criada': 'XML virou nota no sistema',
-  'xml:duplicada': 'XML — a nota já estava no sistema',
-  'xml:ignorada': 'XML ignorado (não é nota a pagar)',
-  'xml:guardado_lixeira': 'XML na lixeira da importação (revisar)',
-  'xml:erro': 'XML com erro de leitura',
-}
 
 const ROTULO_RESULTADO: Record<string, string> = {
   casado: 'casado com a nota',
   'casado:parcela': 'casado (boleto parcelado)',
+  'casado:soma': 'casado (soma de várias notas)',
+  'casado:manual': 'casado por você',
   'pendente:sem_nota': 'sem nota correspondente',
   'pendente:ambiguo': 'pode ser de mais de uma nota',
   'pendente:ilegivel': 'PDF ilegível',
@@ -51,67 +43,13 @@ const ROTULO_RESULTADO: Record<string, string> = {
   'descartado_auto:acerto': 'acerto/reembolso de motorista (não é boleto)',
   'descartado_auto:assunto': 'assunto na lista de descarte (Configurações)',
   'descartado_auto:nao_barbieri': 'pagador não é Barbieri/Blue',
-  'descartado_auto:comprovante': 'comprovante de descarga/chapa (descartado pela IA)',
-  'nota:criada': 'virou NOTA no sistema (com o PDF)',
-  'nota:duplicada': 'a nota já estava no sistema',
-  pdf_nao_e_nota: 'PDF que não é nota nem boleto',
-  'link:pendente': 'documento está atrás de link',
-  'link:nao_e_pdf': 'link não entrega o PDF direto (portal com login/JS)',
-  'link:nao_respondeu': 'o site do fornecedor não respondeu',
-  'link:http_erro': 'o site recusou o acesso',
-  'link:grande_demais': 'arquivo grande demais',
-  'link:url_insegura': 'link fora do padrão seguro',
-  'guia:gnre': 'GNRE — tributo estadual',
-  'guia:darf': 'DARF — tributo federal',
-  'guia:das': 'DAS — Simples Nacional',
-  'guia:gps': 'GPS — Previdência',
-  'guia:fgts': 'FGTS (GRF)',
-  'guia:dae': 'DAE — tributo estadual',
-  'guia:gare': 'GARE — tributo de SP',
+  'descartado_auto:ilegivel': 'scan/foto sem texto (comprovante, não boleto)',
 }
 
 function rotulo(r: string | null): string {
   if (!r) return '—'
-  if (ROTULO_RESULTADO[r]) return ROTULO_RESULTADO[r]
-  if (ROTULO_XML[r]) return ROTULO_XML[r]
-  // Subtipo de XML novo/desconhecido: honesto, não afirma que virou nota.
-  if (r.startsWith('xml')) return 'XML recebido'
-  if (r.startsWith('guia')) return 'guia de tributo'
-  return r
-}
-
-const ROTULO_CLASSE: Record<string, string> = {
-  boleto: 'boleto',
-  fatura: 'fatura',
-  guia: 'guia de tributo',
-  danfe: 'nota fiscal (DANFE)',
-  os: 'ordem de serviço',
-  comprovante: 'comprovante/recibo',
-  outro: 'não identificado',
-}
-
-/** Chip do MODO SOMBRA (Fase 2): o que a IA acha que o documento é. Ela ainda
- *  não age — o chip existe justamente pra medirmos a taxa de acerto. */
-function ChipSombra({ a }: { a: Pick<AnexoEmail, 'classe_sugerida' | 'confianca' | 'campos_ia'> }) {
-  if (!a.classe_sugerida || a.classe_sugerida === 'outro') return null
-  let detalhe = ''
-  try {
-    const campos = a.campos_ia ? (JSON.parse(a.campos_ia) as { descricao?: string | null; valor_centavos?: number | null; vencimento?: string | null }) : null
-    if (campos?.descricao) detalhe = campos.descricao
-    if (campos?.valor_centavos) detalhe += `${detalhe ? ' · ' : ''}${dinheiro(campos.valor_centavos)}`
-    if (campos?.vencimento) detalhe += `${detalhe ? ' · vence ' : 'vence '}${dataBr(campos.vencimento)}`
-  } catch {
-    // campos_ia malformado: só o chip básico
-  }
-  return (
-    <span
-      className="inline-flex items-center gap-1 rounded-full bg-violet-100 px-2.5 py-0.5 text-[11px] font-semibold text-violet-800"
-      title={`Sugestão da IA em modo sombra (ela ainda não age — estamos medindo o acerto).${detalhe ? ` ${detalhe}` : ''}`}
-    >
-      <Sparkle size={11} weight="fill" aria-hidden />
-      IA: {ROTULO_CLASSE[a.classe_sugerida] ?? a.classe_sugerida} · {a.confianca ?? 0}%
-    </span>
-  )
+  if (r.startsWith('xml')) return 'XML — virou nota no sistema'
+  return ROTULO_RESULTADO[r] ?? r
 }
 
 function BotaoMini({
@@ -146,6 +84,181 @@ function BotaoMini({
   )
 }
 
+/** CASAMENTO MANUAL (30/07): você aponta a(s) nota(s) do boleto na mão —
+ *  absoluto (vale mesmo com valor diferente: juros, desconto, parcela).
+ *  Multi-seleção cobre o caso "um boleto pra NFE + NFS-e do fornecedor". */
+function ModalCasarBoleto({ a, onFechar }: { a: AnexoEmail; onFechar: () => void }) {
+  const qc = useQueryClient()
+  const [busca, setBusca] = useState('')
+  const [buscaDeb, setBuscaDeb] = useState('')
+  const [escolhidas, setEscolhidas] = useState<Map<string, { numero: string | null; valor: number | null; emitente: string | null }>>(new Map())
+
+  useEffect(() => {
+    const t = setTimeout(() => setBuscaDeb(busca.trim()), 300)
+    return () => clearTimeout(t)
+  }, [busca])
+
+  // Sem busca digitada: sugere as notas do CNPJ do beneficiário (quando lido).
+  const { data, isPending } = useQuery({
+    queryKey: ['emails', 'casar-busca', a.hash, buscaDeb] as const,
+    queryFn: () =>
+      listarNotas(
+        buscaDeb
+          ? { busca: buscaDeb, pagina: 1, por_pagina: 10 }
+          : { fornecedor: a.cnpj_beneficiario ?? undefined, pagina: 1, por_pagina: 10 },
+      ),
+    enabled: buscaDeb.length > 0 || !!a.cnpj_beneficiario,
+    staleTime: 30_000,
+  })
+  const notas = data?.notas ?? []
+
+  const casar = useMutation({
+    mutationFn: () => casarAnexoEmail(a.hash, [...escolhidas.keys()]),
+    onSuccess: () => {
+      toast.success(
+        escolhidas.size === 1
+          ? 'Boleto casado com a nota.'
+          : `Boleto casado com ${escolhidas.size} notas.`,
+      )
+      void qc.invalidateQueries({ queryKey: ['emails'] })
+      void qc.invalidateQueries({ queryKey: ['notas'] })
+      onFechar()
+    },
+    onError: (e) => toast.error(e instanceof Error ? e.message : 'Não foi possível casar.'),
+  })
+
+  const soma = useMemo(
+    () => [...escolhidas.values()].reduce((s, n) => s + (n.valor ?? 0), 0),
+    [escolhidas],
+  )
+  const valorBate = a.valor_centavos !== null && soma === a.valor_centavos
+
+  function alternar(id: string, info: { numero: string | null; valor: number | null; emitente: string | null }) {
+    setEscolhidas((atual) => {
+      const novo = new Map(atual)
+      if (novo.has(id)) novo.delete(id)
+      else if (novo.size < 6) novo.set(id, info)
+      return novo
+    })
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+      onClick={onFechar}
+    >
+      <div
+        className="card max-h-[85vh] w-full max-w-lg overflow-y-auto p-5"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h3 className="text-base font-semibold text-[var(--texto)]">Casar boleto com nota(s)</h3>
+            <p className="mt-0.5 truncate text-xs text-[var(--texto-2)]" title={a.nome ?? ''}>
+              {a.nome ?? 'boleto'}
+              {a.valor_centavos !== null && <> · <span className="font-medium">{dinheiro(a.valor_centavos)}</span></>}
+              {a.vencimento && <> · vence {dataBr(a.vencimento)}</>}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onFechar}
+            className="rounded-full p-2 text-[var(--texto-2)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
+            aria-label="Fechar"
+          >
+            <X size={16} />
+          </button>
+        </div>
+
+        <label className="mt-4 flex items-center gap-2 rounded-2xl border border-[var(--separador-forte)] bg-[var(--fundo-elevado)] px-3 py-2">
+          <MagnifyingGlass size={15} className="shrink-0 text-[var(--texto-2)]" aria-hidden />
+          <input
+            value={busca}
+            onChange={(e) => setBusca(e.target.value)}
+            placeholder="Buscar por emitente, número ou chave…"
+            className="w-full bg-transparent text-sm text-[var(--texto)] outline-none"
+            autoFocus
+          />
+        </label>
+        {!buscaDeb && a.cnpj_beneficiario && (
+          <p className="mt-1.5 text-[11px] text-[var(--texto-2)]">
+            Mostrando as notas do CNPJ do beneficiário ({fmtCnpj(a.cnpj_beneficiario)}) — busque acima pra achar outras.
+          </p>
+        )}
+
+        <div className="mt-3 max-h-64 divide-y divide-[var(--separador)] overflow-y-auto rounded-2xl border border-[var(--separador)]">
+          {isPending && (buscaDeb || a.cnpj_beneficiario) ? (
+            <div className="skeleton m-3 h-8" />
+          ) : notas.length === 0 ? (
+            <p className="p-4 text-sm text-[var(--texto-2)]">
+              {buscaDeb || a.cnpj_beneficiario
+                ? 'Nenhuma nota encontrada — tente buscar pelo número ou pelo nome do fornecedor.'
+                : 'Digite acima pra buscar a nota.'}
+            </p>
+          ) : (
+            notas.map((n) => (
+              <label
+                key={n.id}
+                className="flex cursor-pointer items-center gap-3 px-3 py-2.5 transition-colors hover:bg-[var(--fundo-sutil)]"
+              >
+                <input
+                  type="checkbox"
+                  checked={escolhidas.has(n.id)}
+                  onChange={() =>
+                    alternar(n.id, { numero: n.numero, valor: n.valor, emitente: n.emitente_nome })
+                  }
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm font-medium text-[var(--texto)]">
+                    NF {n.numero ?? 's/nº'} · {n.emitente_nome ?? '(sem emitente)'}
+                  </span>
+                  <span className="block text-xs text-[var(--texto-2)]">
+                    {n.valor !== null ? dinheiro(n.valor) : 'sem valor'} · {STATUS_LABEL[n.status] ?? n.status}
+                  </span>
+                </span>
+              </label>
+            ))
+          )}
+        </div>
+
+        {escolhidas.size > 0 && (
+          <div
+            className={`mt-3 rounded-2xl px-3 py-2 text-xs ${
+              valorBate ? 'bg-green-50 text-green-800' : 'bg-amber-50 text-amber-800'
+            }`}
+          >
+            {escolhidas.size} nota(s) · soma {dinheiro(soma)}
+            {a.valor_centavos !== null &&
+              (valorBate
+                ? ' — bate exatamente com o boleto.'
+                : ` — o boleto é ${dinheiro(a.valor_centavos)} (diferente; pode ser parcela/juros — você decide).`)}
+          </div>
+        )}
+
+        <div className="mt-4 flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={onFechar}
+            className="rounded-full px-4 py-2 text-sm font-medium text-[var(--texto-medio)] transition-colors hover:bg-[var(--fundo-sutil-2)]"
+          >
+            Cancelar
+          </button>
+          <button
+            type="button"
+            onClick={() => casar.mutate()}
+            disabled={escolhidas.size === 0 || casar.isPending}
+            className="rounded-full bg-blue-600 px-5 py-2 text-sm font-semibold text-white transition-colors hover:bg-blue-700 disabled:opacity-50"
+          >
+            {casar.isPending
+              ? 'Casando…'
+              : `Casar com ${escolhidas.size || '…'} nota(s)`}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function Linha({
   a,
   corChip,
@@ -154,12 +267,23 @@ function Linha({
   a: AnexoEmail
   corChip: string
   /** quais ações mostrar nesta seção */
-  comAcoes?: { excluir?: boolean; reprocessar?: boolean; descartar?: boolean; vincular?: boolean }
+  comAcoes?: { excluir?: boolean; reprocessar?: boolean; descartar?: boolean; casar?: boolean }
 }) {
   const qc = useQueryClient()
   const [confirmando, setConfirmando] = useState<'excluir' | 'descartar' | null>(null)
   const [bloquear, setBloquear] = useState(false)
-  const [vinculando, setVinculando] = useState(false)
+  const [casando, setCasando] = useState(false)
+
+  // Boleto que casou com VÁRIAS notas: a lista completa vem em notas_json.
+  const notasCasadas = useMemo(() => {
+    if (!a.notas_json) return null
+    try {
+      const lista = JSON.parse(a.notas_json) as { id: string; numero: string | null }[]
+      return Array.isArray(lista) && lista.length > 1 ? lista : null
+    } catch {
+      return null
+    }
+  }, [a.notas_json])
 
   const invalidar = () => void qc.invalidateQueries({ queryKey: ['emails'] })
   const excluir = useMutation({
@@ -233,8 +357,18 @@ function Linha({
           <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${corChip}`}>
             {rotulo(a.resultado)}
           </span>
-          <ChipSombra a={a} />
-          {a.nota_id && (
+          {notasCasadas ? (
+            // um boleto pra VÁRIAS notas — um chip por nota
+            notasCasadas.map((n) => (
+              <Link
+                key={n.id}
+                to={`/notas/${n.id}`}
+                className="rounded-full bg-blue-600 px-3 py-1 text-xs font-semibold text-white transition-colors hover:bg-blue-700"
+              >
+                NF {n.numero ?? 's/nº'}
+              </Link>
+            ))
+          ) : a.nota_id ? (
             <Link
               to={`/notas/${a.nota_id}`}
               className="rounded-full bg-blue-600 px-3 py-1 text-xs font-semibold text-white transition-colors hover:bg-blue-700"
@@ -242,7 +376,7 @@ function Linha({
               {a.nota_numero ? `NF ${a.nota_numero}` : 'Abrir nota'}
               {a.boleto_vencimento ? ` · vence ${dataBr(a.boleto_vencimento)}` : ''}
             </Link>
-          )}
+          ) : null}
           {a.r2_key && !ehXmlRow && (
             <BotaoMini onClick={ver} tom="acao" title="Ver o arquivo que chegou no email">
               <Eye size={13} /> {a.resultado?.startsWith('casado') ? 'Ver boleto' : 'Ver'}
@@ -253,13 +387,15 @@ function Linha({
               <FileText size={13} /> Ver NF
             </BotaoMini>
           )}
-          {comAcoes?.vincular && (
+          {comAcoes?.casar &&
+            !a.resultado?.startsWith('casado') &&
+            (a.nome?.toLowerCase().endsWith('.pdf') ?? false) && (
             <BotaoMini
-              onClick={() => setVinculando((v) => !v)}
+              onClick={() => setCasando(true)}
               tom="acao"
-              title="Ligar este boleto a uma nota já no sistema (o vencimento entra sozinho)"
+              title="Escolher na mão qual(is) nota(s) este boleto paga"
             >
-              <LinkSimple size={13} /> {vinculando ? 'Fechar' : 'Vincular a uma nota'}
+              <Handshake size={13} /> Casar com nota…
             </BotaoMini>
           )}
           {comAcoes?.reprocessar && a.r2_key && (
@@ -314,299 +450,51 @@ function Linha({
         </div>
       )}
 
-      {vinculando && (
-        <PickerVincular
-          hash={a.hash}
-          onDone={() => {
-            setVinculando(false)
-            invalidar()
-          }}
-        />
-      )}
+      {casando && <ModalCasarBoleto a={a} onFechar={() => setCasando(false)} />}
     </div>
   )
 }
 
-// Item B — picker de "vincular a uma nota": busca + lista de candidatas, cada
-// uma com um botão que liga o boleto e preenche o vencimento (o humano decide).
-function PickerVincular({ hash, onDone }: { hash: string; onDone: () => void }) {
-  const [q, setQ] = useState('')
-  const candidatas = useQuery({
-    queryKey: ['emails', 'candidatas', hash, q] as const,
-    queryFn: () => sugerirNotasParaAnexo(hash, q),
-    staleTime: 15_000,
-    placeholderData: (prev) => prev,
-  })
-  const vincular = useMutation({
-    mutationFn: (notaId: string) => vincularAnexoANota(hash, notaId),
-    onSuccess: (r) => {
-      toast.success(`Vinculado à NF ${r.numero ?? r.nota_id} — vencimento e arquivo preenchidos.`)
-      onDone()
-    },
-    onError: () => toast.error('Não foi possível vincular. A nota ainda está a pagar?'),
-  })
-
-  const lista = candidatas.data?.candidatas ?? []
-  return (
-    <div className="mt-2 rounded-xl bg-blue-50/70 p-3">
-      <div className="flex items-center gap-2">
-        <MagnifyingGlass size={14} className="text-blue-700" aria-hidden />
-        <input
-          autoFocus
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          placeholder="Buscar por nº da nota, fornecedor ou CNPJ…"
-          className="w-full rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-sm outline-none focus:border-blue-400"
-        />
-      </div>
-      {!q && (
-        <p className="mt-1.5 text-[11px] text-[var(--texto-2)]">
-          Sugeridas por CNPJ do beneficiário e valor do boleto. Digite pra buscar outra.
-        </p>
-      )}
-      <div className="mt-2 max-h-72 divide-y divide-blue-100 overflow-y-auto">
-        {candidatas.isPending ? (
-          <p className="py-3 text-xs text-[var(--texto-2)]">Buscando…</p>
-        ) : lista.length === 0 ? (
-          <p className="py-3 text-xs text-[var(--texto-2)]">Nenhuma nota a pagar encontrada.</p>
-        ) : (
-          lista.map((n) => (
-            <div key={n.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-sm text-[var(--texto)]">
-                  NF {n.numero ?? 's/nº'} · {n.emitente_nome ?? 'sem nome'}
-                </p>
-                <p className="truncate text-[11px] text-[var(--texto-2)]">
-                  {n.valor !== null ? dinheiro(n.valor) : 'sem valor'}
-                  {n.emitente_cnpj ? ` · ${fmtCnpj(n.emitente_cnpj)}` : ''}
-                  {n.boleto_vencimento ? ` · já vence ${dataBr(n.boleto_vencimento)}` : ' · sem vencimento'}
-                </p>
-              </div>
-              <BotaoMini
-                onClick={() => vincular.mutate(n.id)}
-                tom="acao"
-                disabled={vincular.isPending}
-                title="Ligar este boleto a esta nota"
-              >
-                <LinkSimple size={13} /> Vincular
-              </BotaoMini>
-            </div>
-          ))
-        )}
-      </div>
-    </div>
-  )
-}
-
-// Fase 2, fatia 2 — TRIAGEM: cada sugestão da IA vira uma pergunta de 1 clique.
-// Confirmar mede a acurácia (o número que decide quando ligar ações) e, com o
-// "ensinar" marcado, grava a regra por CNPJ (o próximo documento daquele CNPJ
-// já entra classificado com 100%).
-function LinhaTriagem({
-  a,
-  onConfirmar,
-  confirmando,
+/** Uma seção da área, paginada no servidor (25 por página) — cada uma tem a
+ *  própria página e o próprio Paginador, pra tela nunca baixar tudo de uma vez. */
+function ListaSecao({
+  secao,
+  corChip,
+  comAcoes,
+  vazio,
 }: {
-  a: AnexoTriagem
-  onConfirmar: (classe: string, aprender: boolean) => void
-  confirmando: boolean
+  secao: SecaoBoletos
+  corChip: string
+  comAcoes?: { excluir?: boolean; reprocessar?: boolean; descartar?: boolean; casar?: boolean }
+  vazio: string
 }) {
-  const [aprender, setAprender] = useState(false)
-  const temCnpj = !!a.cnpj_beneficiario || !!(a.campos_ia && a.campos_ia.includes('"cnpj":"'))
+  const [pagina, setPagina] = useState(1)
+  const { data, isPending } = useSecaoBoletos(secao, pagina)
 
-  function ver() {
-    const janela = window.open('', '_blank')
-    abrirArquivoProtegido(caminhoAnexoEmail(a.hash), janela).catch(() =>
-      toast.error('Não foi possível abrir o arquivo.'),
-    )
+  if (isPending) {
+    return <div className="skeleton my-3 h-10 w-full" />
   }
-
-  return (
-    <div className="py-2.5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-medium text-[var(--texto)]" title={a.nome ?? ''}>
-            {a.nome ?? '(sem nome)'}
-            {a.valor_centavos !== null && (
-              <span className="ml-2 font-normal text-[var(--texto-2)]">{dinheiro(a.valor_centavos)}</span>
-            )}
-          </p>
-          <p className="mt-0.5 truncate text-xs text-[var(--texto-2)]" title={a.assunto ?? ''}>
-            {a.assunto ?? '(sem assunto)'} · {dataHoraBr(a.criado_em)}
-          </p>
-        </div>
-        <span className="flex shrink-0 flex-wrap items-center gap-1.5">
-          <ChipSombra a={a} />
-          {a.r2_key && (
-            <BotaoMini onClick={ver} tom="acao" title="Ver o arquivo">
-              <Eye size={13} /> Ver
-            </BotaoMini>
-          )}
-          <BotaoMini
-            onClick={() => onConfirmar(a.classe_sugerida ?? 'outro', aprender)}
-            tom="acao"
-            disabled={confirmando}
-            title="A IA acertou — confirma a classe sugerida"
-          >
-            <CheckCircle size={13} /> É isso
-          </BotaoMini>
-          <select
-            defaultValue=""
-            onChange={(e) => {
-              if (e.target.value) onConfirmar(e.target.value, aprender)
-            }}
-            disabled={confirmando}
-            className="rounded-full border border-[var(--separador-forte)] bg-[var(--fundo-elevado)] px-2 py-1 text-xs text-[var(--texto-medio)]"
-            title="A IA errou — diga o que o documento é de verdade"
-          >
-            <option value="" disabled>
-              é outra coisa…
-            </option>
-            {Object.entries(ROTULO_CLASSE).map(([v, r]) => (
-              <option key={v} value={v}>
-                {r}
-              </option>
-            ))}
-          </select>
-        </span>
-      </div>
-      {temCnpj && (
-        <label className="mt-1 flex items-center gap-1.5 text-[11px] text-[var(--texto-2)]">
-          <input type="checkbox" checked={aprender} onChange={(e) => setAprender(e.target.checked)} />
-          Ensinar: todo documento deste CNPJ é dessa classe (vale pros próximos)
-        </label>
-      )}
-    </div>
-  )
-}
-
-function SecaoTriagem() {
-  const qc = useQueryClient()
-  const { data } = useQuery({
-    queryKey: ['emails', 'triagem'] as const,
-    queryFn: obterTriagemIa,
-    staleTime: 30_000,
-  })
-  const confirmar = useMutation({
-    mutationFn: (p: { hash: string; classe: string; aprender: boolean }) =>
-      confirmarClasseAnexo(p.hash, p.classe, p.aprender),
-    onSuccess: (r) => {
-      toast.success(
-        r.aprendeu_cnpj
-          ? `Confirmado — e aprendido: documento do CNPJ ${fmtCnpj(r.aprendeu_cnpj)} é "${ROTULO_CLASSE[r.classe] ?? r.classe}".`
-          : 'Confirmado — cada conferência mede o acerto da IA.',
-      )
-      void qc.invalidateQueries({ queryKey: ['emails'] })
-    },
-    onError: (e) => toast.error(e instanceof Error ? e.message : 'Não consegui confirmar.'),
-  })
-
-  if (!data || (data.pendentes.length === 0 && data.acuracia.conferidos === 0)) return null
-  const { pendentes, acuracia } = data
-  const pct = acuracia.conferidos > 0 ? Math.round((acuracia.acertos / acuracia.conferidos) * 100) : null
-
-  return (
-    <div className="card overflow-hidden border-l-4 border-l-violet-500 p-0">
-      <div className="p-5 pb-2">
-        <h2 className="flex items-center gap-2 text-base font-semibold text-violet-700">
-          <Sparkle size={20} weight="fill" aria-hidden />
-          Triagem da IA (modo sombra) — {pendentes.length} pra conferir
-        </h2>
-        <p className="mt-1 text-xs text-[var(--texto-2)]">
-          A IA classificou estes documentos mas AINDA NÃO AGE — cada confirmação sua mede o
-          acerto dela e pode ensinar o sistema por CNPJ. Quando a taxa estiver alta, ligamos as
-          ações automáticas (sempre com as travas do plano).
-          {pct !== null && (
-            <span className="ml-1 font-semibold text-violet-700">
-              Até agora: {acuracia.acertos} de {acuracia.conferidos} conferidos certos ({pct}%).
-            </span>
-          )}
-        </p>
-      </div>
-      <div className="divide-y divide-[var(--separador)] border-t border-[var(--separador)] px-5">
-        {pendentes.length === 0 ? (
-          <p className="py-4 text-sm text-[var(--texto-2)]">Nada pendente — tudo conferido.</p>
-        ) : (
-          pendentes.map((a) => (
-            <LinhaTriagem
-              key={a.hash}
-              a={a}
-              confirmando={confirmar.isPending}
-              onConfirmar={(classe, aprender) => confirmar.mutate({ hash: a.hash, classe, aprender })}
-            />
-          ))
-        )}
-      </div>
-    </div>
-  )
-}
-
-/** Fase 6: linha de email que veio SÓ com link — mostra os links pra abrir. */
-function LinhaComLinks({ a }: { a: AnexoEmail }) {
-  const qc = useQueryClient()
-  const [confirmando, setConfirmando] = useState(false)
-  const descartar = useMutation({
-    mutationFn: () => descartarAnexoEmail(a.hash, false),
-    onSuccess: () => {
-      toast.success('Descartado.')
-      setConfirmando(false)
-      void qc.invalidateQueries({ queryKey: ['emails'] })
-    },
-  })
-  let links: string[] = []
-  try {
-    const campos = a.campos_ia ? (JSON.parse(a.campos_ia) as { links?: string[] }) : null
-    links = campos?.links ?? []
-  } catch {
-    // campos_ia malformado: mostra só o registro
+  const itens = data?.itens ?? []
+  if (itens.length === 0) {
+    return <p className="py-4 text-sm text-[var(--texto-2)]">{vazio}</p>
   }
-
   return (
-    <div className="py-2.5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-medium text-[var(--texto)]" title={a.assunto ?? ''}>
-            {a.assunto ?? '(sem assunto)'}
-          </p>
-          <p className="mt-0.5 truncate text-xs text-[var(--texto-2)]">
-            {a.remetente ?? ''} · {dataHoraBr(a.criado_em)}
-          </p>
-        </div>
-        <span className="flex shrink-0 flex-wrap items-center gap-1.5">
-          {links.slice(0, 2).map((url) => (
-            <a
-              key={url}
-              href={url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 rounded-full bg-sky-600 px-3 py-1 text-xs font-semibold text-white transition-colors hover:bg-sky-700"
-              title={url}
-            >
-              <LinkSimple size={12} /> Abrir em {dominioCurto(url)}
-            </a>
-          ))}
-          <BotaoMini onClick={() => setConfirmando(true)} tom="perigo">
-            <Prohibit size={13} /> Descartar
-          </BotaoMini>
-        </span>
-      </div>
-      {confirmando && (
-        <div className="mt-2 flex flex-wrap items-center gap-2 rounded-xl bg-red-50 px-3 py-2">
-          <span className="text-xs text-red-800">Descartar este aviso?</span>
-          <BotaoMini onClick={() => descartar.mutate()} tom="perigo" disabled={descartar.isPending}>
-            {descartar.isPending ? 'Descartando…' : 'Sim'}
-          </BotaoMini>
-          <BotaoMini onClick={() => setConfirmando(false)}>Cancelar</BotaoMini>
-        </div>
+    <>
+      {itens.map((a) => (
+        <Linha key={a.hash} a={a} corChip={corChip} comAcoes={comAcoes} />
+      ))}
+      {data?.paginacao && data.paginacao.total_paginas > 1 && (
+        <Paginador
+          pagina={data.paginacao.pagina}
+          totalPaginas={data.paginacao.total_paginas}
+          total={data.paginacao.total}
+          onMudar={setPagina}
+          rotulo={{ singular: 'arquivo', plural: 'arquivos' }}
+          className="py-3"
+        />
       )}
-    </div>
+    </>
   )
-}
-
-/** "https://portal.energisa.com.br/fatura?x=1" -> "energisa.com.br" */
-function dominioCurto(url: string): string {
-  const m = url.match(/^https?:\/\/([^/:]+)/i)
-  return m ? m[1].replace(/^www\./i, '') : 'link'
 }
 
 export default function Boletos() {
@@ -638,7 +526,7 @@ export default function Boletos() {
     return <div className="card p-8 text-center text-sm text-[var(--texto-2)]">Não consegui carregar a área de boletos.</div>
   }
 
-  const { casados, avaliar, guias, links, notas_email: notasEmail, xmls, descartados, placar, barrados } = data
+  const { contagens, resumo } = data
 
   return (
     <div className="animate-fade-in space-y-5">
@@ -647,169 +535,86 @@ export default function Boletos() {
         <p className="mt-1 text-sm text-[var(--texto-2)]">
           Tudo que chegou em <span className="font-medium">boletos@boletosbluetransportes.com</span>.
           O sistema lê a linha digitável e casa com a nota sozinho — email nunca aprova nem paga nada.
-          Desde 06/08 <span className="font-medium">qualquer remetente é aceito</span> (fornecedor
-          mandando direto também): quem filtra é o conteúdo — só entra boleto cujo pagador é a
-          Barbieri/Blue e nota endereçada ao grupo.
+          {resumo && resumo.emails_ignorados > 0 && (
+            <> {resumo.emails_ignorados} email(s) de remetente de fora da empresa foram barrados sem abrir.</>
+          )}
         </p>
       </div>
 
-      {/* Placar HONESTO: casados ÷ boletos DE VERDADE (não ÷ tudo que chega). */}
-      {placar && placar.boletos_lidos > 0 && (
-        <div className="card flex flex-wrap items-baseline gap-x-4 gap-y-1 p-4">
-          <span className="text-lg font-semibold text-[var(--texto)]">
-            {placar.casados} de {placar.boletos_lidos} boletos casaram sozinhos
-          </span>
-          <span className="text-sm text-[var(--texto-2)]">
-            ({Math.round((placar.casados / placar.boletos_lidos) * 100)}%) · {placar.pendentes} aguardando avaliação
-          </span>
-          <span className="w-full text-[11px] text-[var(--texto-2)]">
-            Conta só boleto DE VERDADE (lido) — o resto do que entra (XML, comprovante, DANFE) não é boleto.
-          </span>
+      {/* 1 — A FILA DE TRABALHO. Vem PRIMEIRO de propósito: é a única seção
+             que espera decisão sua. Ordenada por DINHEIRO no servidor, e o que
+             a IA já reconheceu como não-boleto (comprovante, OS, lixo) nem
+             aparece aqui — foi isso que derrubou a fila de 155 pra 15 itens. */}
+      <div className="card overflow-hidden border-l-4 border-l-amber-500 p-0">
+        <div className="p-5 pb-2">
+          <h2 className="flex items-center gap-2 text-base font-semibold text-amber-700">
+            <Question size={20} weight="fill" aria-hidden />
+            Precisa de você — {contagens?.precisa ?? 0}
+          </h2>
+          <p className="mt-1 text-xs text-[var(--texto-2)]">
+            Boleto lido sem nota que case, e guias de tributo. Veja o arquivo, aponte a
+            nota certa, reprocesse quando ela chegar, ou descarte — com a opção de
+            bloquear o fornecedor. Maior valor primeiro.
+          </p>
         </div>
-      )}
+        <div className="divide-y divide-[var(--separador)] border-t border-[var(--separador)] px-5">
+          <ListaSecao
+            secao="precisa"
+            corChip="bg-amber-100 text-amber-800"
+            comAcoes={{ reprocessar: true, descartar: true, casar: true }}
+            vazio="Nada esperando por você."
+          />
+        </div>
+      </div>
 
-      {/* 1 — CASADOS (certeza) */}
+      {/* 2 — CASADOS (certeza) */}
       <div className="card overflow-hidden border-l-4 border-l-green-500 p-0">
         <div className="p-5 pb-2">
           <h2 className="flex items-center gap-2 text-base font-semibold text-green-700">
             <CheckCircle size={20} weight="fill" aria-hidden />
-            Casados com a nota — {casados.length}
+            Casados com a nota — {contagens?.casados ?? 0}
           </h2>
           <p className="mt-1 text-xs text-[var(--texto-2)]">
             Boleto lido, nota encontrada, vencimento preenchido e PDF anexado. Nada a fazer.
           </p>
         </div>
         <div className="divide-y divide-[var(--separador)] border-t border-[var(--separador)] px-5">
-          {casados.length === 0 ? (
-            <p className="py-4 text-sm text-[var(--texto-2)]">Nenhum ainda.</p>
-          ) : (
-            casados.map((a) => <Linha key={a.hash} a={a} corChip="bg-green-100 text-green-800" />)
-          )}
+          <ListaSecao secao="casados" corChip="bg-green-100 text-green-800" vazio="Nenhum ainda." />
         </div>
       </div>
 
-      {/* 2 — PRECISAM DE AVALIAÇÃO */}
-      <div className="card overflow-hidden border-l-4 border-l-amber-500 p-0">
-        <div className="p-5 pb-2">
-          <h2 className="flex items-center gap-2 text-base font-semibold text-amber-700">
-            <Question size={20} weight="fill" aria-hidden />
-            Precisam de avaliação — {avaliar.length}
+      {/* Documento que chegou só como LINK (fatura de concessionária, etc.) */}
+      {(contagens?.links ?? 0) > 0 && (
+        <div className="card p-5">
+          <h2 className="flex items-center gap-2 text-base font-semibold text-[var(--texto)]">
+            <LinkSimple size={20} aria-hidden />
+            Documento atrás de link — {contagens?.links ?? 0}
           </h2>
-          <p className="mt-1 text-xs text-[var(--texto-2)]">
-            Boleto lido mas sem nota que case (ou ambíguo/ilegível). Veja o arquivo, reprocesse
-            quando a nota chegar, ou descarte — com a opção de bloquear o fornecedor.
-          </p>
-        </div>
-        <div className="divide-y divide-[var(--separador)] border-t border-[var(--separador)] px-5">
-          {avaliar.length === 0 ? (
-            <p className="py-4 text-sm text-[var(--texto-2)]">Nenhuma pendência.</p>
-          ) : (
-            avaliar.map((a) => (
-              <Linha
-                key={a.hash}
-                a={a}
-                corChip="bg-amber-100 text-amber-800"
-                comAcoes={{ vincular: true, reprocessar: true, descartar: true }}
-              />
-            ))
-          )}
-        </div>
-      </div>
-
-      {/* TRIAGEM da IA (Fase 2 — modo sombra): confirmar mede o acerto e ensina */}
-      <SecaoTriagem />
-
-      {/* NOTAS FISCAIS por email que NÃO estão no sistema (buraco da NFS-e) */}
-      {notasEmail.length > 0 && (
-        <div className="card overflow-hidden border-l-4 border-l-rose-500 p-0">
-          <div className="p-5 pb-2">
-            <h2 className="flex items-center gap-2 text-base font-semibold text-rose-700">
-              <FileText size={20} weight="fill" aria-hidden />
-              Notas fiscais que chegaram por email — {notasEmail.length}
-            </h2>
-            <p className="mt-1 text-xs text-[var(--texto-2)]">
-              A IA reconheceu estes documentos como <strong>nota fiscal</strong> e não achou nenhuma
-              nota no sistema com o mesmo CNPJ e valor. Costuma ser{' '}
-              <strong>nota de serviço (NFS-e)</strong>, que o robô da Receita não busca — se for
-              conta a pagar, cadastre pela tela Nova nota. Confira antes: pode ser nota que a
-              própria Barbieri emitiu, ou carga transportada (aí é só descartar).
-            </p>
-          </div>
-          <div className="divide-y divide-[var(--separador)] border-t border-[var(--separador)] px-5">
-            {notasEmail.map((a) => (
-              <Linha
-                key={a.hash}
-                a={a}
-                corChip="bg-rose-100 text-rose-800"
-                comAcoes={{ reprocessar: true, descartar: true }}
-              />
-            ))}
+          <div className="mt-2 divide-y divide-[var(--separador)]">
+            <ListaSecao
+              secao="links"
+              corChip="bg-sky-100 text-sky-700"
+              comAcoes={{ reprocessar: true, descartar: true }}
+              vazio="Nenhum."
+            />
           </div>
         </div>
       )}
 
-      {/* FASE 6 — documento ATRÁS DE LINK (email sem anexo) */}
-      {links.length > 0 && (
-        <div className="card overflow-hidden border-l-4 border-l-sky-500 p-0">
-          <div className="p-5 pb-2">
-            <h2 className="flex items-center gap-2 text-base font-semibold text-sky-700">
-              <LinkSimple size={20} weight="bold" aria-hidden />
-              Documento atrás de link — {links.length}
-            </h2>
-            <p className="mt-1 text-xs text-[var(--texto-2)]">
-              Estes emails vieram <strong>sem anexo</strong>: o fornecedor mandou só um link
-              ("clique para ver sua fatura"). O sistema <strong>tenta baixar sozinho</strong> toda
-              madrugada — quando o portal exige login ou navegador, ele não cede o PDF e a linha
-              fica aqui com o motivo. Abra o link, baixe e reencaminhe pro boletos@ (aí entra
-              normal). Dica: no portal da maioria dos fornecedores dá pra pedir a fatura{' '}
-              <strong>anexada em PDF</strong>, e aí nunca mais precisa desse passo.
-            </p>
-          </div>
-          <div className="divide-y divide-[var(--separador)] border-t border-[var(--separador)] px-5">
-            {links.map((a) => (
-              <LinhaComLinks key={a.hash} a={a} />
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* GUIAS DE TRIBUTO (GNRE/DARF…) — dinheiro a pagar, balde próprio */}
-      {guias.length > 0 && (
-        <div className="card overflow-hidden border-l-4 border-l-indigo-500 p-0">
-          <div className="p-5 pb-2">
-            <h2 className="flex items-center gap-2 text-base font-semibold text-indigo-700">
-              <Bank size={20} weight="fill" aria-hidden />
-              Guias de tributo — {guias.length}
-            </h2>
-            <p className="mt-1 text-xs text-[var(--texto-2)]">
-              GNRE, DARF e afins que chegaram por email. Não são boleto de fornecedor — são
-              tributo pra pagar. Abra o arquivo pra pagar no banco; descarte quando resolver.
-            </p>
-          </div>
-          <div className="divide-y divide-[var(--separador)] border-t border-[var(--separador)] px-5">
-            {guias.map((a) => (
-              <Linha
-                key={a.hash}
-                a={a}
-                corChip="bg-indigo-100 text-indigo-800"
-                comAcoes={{ reprocessar: true, descartar: true }}
-              />
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* XMLs que são nota no sistema (viraram nota agora OU já estavam) */}
-      {xmls.length > 0 && (
+      {/* Notas fiscais que entraram por este canal (XML ou PDF) */}
+      {(contagens?.notas ?? 0) > 0 && (
         <div className="card p-5">
           <h2 className="flex items-center gap-2 text-base font-semibold text-[var(--texto)]">
             <EnvelopeSimple size={20} aria-hidden />
-            XMLs que são nota no sistema — {xmls.length}
+            Viraram nota no sistema — {contagens?.notas ?? 0}
           </h2>
           <div className="mt-2 divide-y divide-[var(--separador)]">
-            {xmls.map((a) => (
-              <Linha key={a.hash} a={a} corChip="bg-blue-100 text-blue-700" />
-            ))}
+            <ListaSecao
+              secao="notas"
+              corChip="bg-blue-100 text-blue-700"
+              comAcoes={{ reprocessar: true }}
+              vazio="Nenhum ainda."
+            />
           </div>
         </div>
       )}
@@ -840,52 +645,18 @@ export default function Boletos() {
         </div>
       )}
 
-      {/* Emails BARRADOS por remetente (informativo — o CT-e do multicte cai aqui) */}
-      {barrados.length > 0 && (
-        <Colapsavel
-          titulo={`Emails barrados por remetente — ${barrados.length}`}
-          id="boletos-barrados"
-        >
-          <div className="divide-y divide-[var(--separador)]">
-            {barrados.map((b) => (
-              <div key={b.remetente ?? 'sem'} className="flex flex-wrap items-center justify-between gap-2 py-2">
-                <p className="min-w-0 flex-1 truncate text-sm text-[var(--texto)]" title={b.motivo ?? ''}>
-                  {b.remetente ?? '(sem remetente)'}
-                  <span className="ml-2 text-xs text-[var(--texto-2)]">{b.motivo ?? ''}</span>
-                </p>
-                <span className="shrink-0 rounded-full bg-[var(--fundo-sutil-2)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--texto-2)]">
-                  {b.total} email(s)
-                </span>
-              </div>
-            ))}
-          </div>
-          <p className="mt-3 text-xs text-[var(--texto-2)]">
-            <strong>Histórico:</strong> esses emails chegaram antes de 06/08, quando o sistema só
-            aceitava remetente de dentro da empresa — foram descartados sem abrir. Hoje isso não
-            acontece mais: qualquer remetente entra e o filtro é pelo conteúdo. Se algum destes era
-            importante, peça pro fornecedor reenviar.
-          </p>
-        </Colapsavel>
-      )}
-
       {/* 3 — DESCARTADOS (recolhido) */}
       <Colapsavel
-        titulo={`Descartados — ${descartados.length} (imagens, PDFs que não são boleto, XML ignorado)`}
+        titulo={`Descartados — ${contagens?.descartados ?? 0} (imagens, comprovantes, PDFs que não são boleto, bloqueados)`}
         id="boletos-descartados"
       >
         <div className="divide-y divide-[var(--separador)]">
-          {descartados.length === 0 ? (
-            <p className="py-3 text-sm text-[var(--texto-2)]">Nada descartado.</p>
-          ) : (
-            descartados.map((a) => (
-              <Linha
-                key={a.hash}
-                a={a}
-                corChip="bg-[var(--fundo-sutil-2)] text-[var(--texto-2)]"
-                comAcoes={{ excluir: true, reprocessar: true }}
-              />
-            ))
-          )}
+          <ListaSecao
+            secao="descartados"
+            corChip="bg-[var(--fundo-sutil-2)] text-[var(--texto-2)]"
+            comAcoes={{ excluir: true, reprocessar: true, casar: true }}
+            vazio="Nada descartado."
+          />
         </div>
         <p className="mt-3 flex items-center gap-1.5 text-xs text-[var(--texto-2)]">
           <Trash size={13} aria-hidden />

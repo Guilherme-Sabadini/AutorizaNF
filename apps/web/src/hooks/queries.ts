@@ -99,6 +99,8 @@ import {
   listarNotasFornecedor,
   listarBloqueiosBoleto,
   obterAreaBoletos,
+  obterSecaoBoletos,
+  type SecaoBoletos,
   obterFornecedor,
   criarCategoriaPeca,
   editarCategoriaPeca,
@@ -821,12 +823,22 @@ export function useNotasFornecedor(id: string | undefined) {
 }
 
 // Área Boletos (29/07): o que chegou no boletos@ — casados/avaliar/descartados
+// 30/07: o resumo/contagens vêm aqui; as LISTAS vêm por seção, paginadas.
 export function useAreaBoletos() {
   return useQuery({
     queryKey: ['emails', 'boletos'] as const,
     queryFn: obterAreaBoletos,
     staleTime: 30_000,
     refetchOnWindowFocus: true,
+  })
+}
+
+export function useSecaoBoletos(secao: SecaoBoletos, pagina: number) {
+  return useQuery({
+    queryKey: ['emails', 'boletos', secao, pagina] as const,
+    queryFn: () => obterSecaoBoletos(secao, pagina),
+    staleTime: 30_000,
+    placeholderData: (anterior) => anterior, // troca de página sem flash
   })
 }
 

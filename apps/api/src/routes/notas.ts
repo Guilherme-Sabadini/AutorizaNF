@@ -2603,6 +2603,10 @@ notasRouter.get('/', async (c) => {
     ...parametros
   );
 
+  // A ordem sai da constante ORDEM_ORGANIZADA (linha 2414), COMPARTILHADA com o
+  // "Baixar organizado". Escrever a cláusula uma segunda vez aqui — como a
+  // união das duas versões chegou a fazer — colocaria a tela fora do compasso
+  // do PDF sem ninguém perceber.
   const sqlLista = `SELECT n.id, n.tipo, n.numero, n.serie, n.emitente_nome, n.emitente_cnpj,
             n.uf_emitente, n.valor, n.status, n.data_emissao, n.criada_em,
             n.gestor_id, g.nome AS gestor_nome, n.boleto_vencimento,
@@ -2793,7 +2797,9 @@ notasRouter.post('/backfill-vencimentos', async (c) => {
 // GET /api/notas/lote-pdf — junta os PDF (DANFE/DANFSe) das notas filtradas num
 // PDF ÚNICO. Ordem padrão: a MESMA da lista (criada_em DESC). Com
 // ?ordenar=organizado: agrupa por DIA (emissão) > FORNECEDOR > FILIAL (só muda a
-// ORDEM em que as notas entram no arquivo — SEM página separadora). Usa os
+// ORDEM em que as notas entram no arquivo — SEM página separadora) e o BOLETO
+// da nota (quando existe em PDF) entra LOGO ATRÁS dela (30/07, pedido do
+// Guilherme — imprimir a conferência já com nota + boleto juntos). Usa os
 // MESMOS filtros da listagem. Só entram notas com PDF — que desde 06/08/2026
 // inclui o documento PRÓPRIO em PDF (DANFSe da NFS-e), não só o DANFE gerado
 // de XML: antes, nenhuma nota de serviço saía impressa.
@@ -2830,35 +2836,28 @@ notasRouter.get('/lote-pdf', async (c) => {
   const saida = await PDFDocument.create();
   let incluidas = 0;
 
-  for (const n of results) {
-
-    const obj = await c.env.STORAGE.get(n.pdf_key);
-    if (!obj) continue;
+  /** Copia as páginas de um PDF do R2 pro documento de saída (tolerante:
+   *  arquivo ausente/corrompido só é pulado, nunca derruba o lote). */
+  async function anexarPdfDoR2(chave: string): Promise<boolean> {
+    const obj = await c.env.STORAGE.get(chave);
+    if (!obj) return false;
     try {
       const src = await PDFDocument.load(await obj.arrayBuffer());
       const paginas = await saida.copyPages(src, src.getPageIndices());
       paginas.forEach((p) => saida.addPage(p));
-      incluidas++;
+      return true;
     } catch {
-      // PDF corrompido/ilegível: pula essa nota, não derruba o lote inteiro.
-      continue;
+      return false; // corrompido/não-PDF (ex.: boleto em imagem): pula
     }
+  }
 
-    // No modo ORGANIZADO (a pilha que se imprime pra lançar/pagar), o BOLETO
-    // da nota sai logo atrás do DANFE dela (pedido do Guilherme, 04/08/2026).
-    // boleto_r2_key é sempre PDF (notas/{id}/boleto.pdf ou boletos-email/…);
-    // boleto ilegível/apagado não derruba o lote — a nota sai sem ele.
+  for (const n of results) {
+    // pdf_key = DANFE gerado do XML OU o documento próprio em PDF (DANFSe).
+    if (await anexarPdfDoR2(n.pdf_key)) incluidas++;
+    // No ORGANIZADO, o boleto da nota vem colado atrás dela — a pilha
+    // impressa sai pronta pra conferir e repassar (nota, boleto, nota, …).
     if (organizado && n.boleto_r2_key) {
-      const objBoleto = await c.env.STORAGE.get(n.boleto_r2_key);
-      if (objBoleto) {
-        try {
-          const srcBoleto = await PDFDocument.load(await objBoleto.arrayBuffer());
-          const paginasBoleto = await saida.copyPages(srcBoleto, srcBoleto.getPageIndices());
-          paginasBoleto.forEach((p) => saida.addPage(p));
-        } catch {
-          // boleto que não é PDF legível: só a nota entra
-        }
-      }
+      await anexarPdfDoR2(n.boleto_r2_key);
     }
   }
   if (incluidas === 0) {

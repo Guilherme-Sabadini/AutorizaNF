@@ -64,7 +64,9 @@ export const CONFIG_PADRAO: Configuracoes = {
   prazo_aprovador_horas: 48,
   auto_aprovacao_ativa: false,
   janela_envio_min: 0,
-  boletos_assuntos_descarte: ['acerto', 'reembolso'],
+  // 30/07: "pagamento de descarga" e "pagamento de chapa" entraram no padrão —
+  // os 5 "a revisar" fúteis de produção eram todos comprovantes desses dois.
+  boletos_assuntos_descarte: ['acerto', 'reembolso', 'pagamento de descarga', 'pagamento de chapa'],
   login_mestre_ativo: true,
   auto_descarte_comprovante: true,
   fatura_automatica: true,
