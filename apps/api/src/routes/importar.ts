@@ -535,19 +535,13 @@ export async function processarXmlImportado(
   // ESTABELECIMENTO") — valores que distorcem qualquer conta. A natureza da
   // operação denuncia: exportação, transferência entre estabelecimentos,
   // remessa de bonificação/demonstração e armazenagem nunca são compra nossa.
-  if (!ignorarFiltros && naturezaEhCargaTransportada(naturezaOperacao)) {
-    const descarteId = await registrarDescarte(env, bytes, {
-      ...baseDescarte,
-      categoria: 'carga_transportada',
-      motivo: `natureza "${naturezaOperacao}" e de carga, nao de compra`,
-    });
-    return {
-      resultado: 'ignorada',
-      motivo: 'carga_transportada',
-      detalhe: `A natureza "${naturezaOperacao}" indica carga transportada, não compra da Barbieri.`,
-      descarte_id: descarteId,
-    };
-  }
+  //
+  // ⚠️ NÃO descarta — CLASSIFICA. Correção do Guilherme no mesmo dia: "essas
+  // são tudo agenciamento de carga ou despachante, eu quem trato" e **"eles
+  // não devem ficar na fila mas ainda sim constar ali"**. Sumir com o
+  // documento seria pior que o problema original: ele precisa ver a nota, só
+  // não quer que ela ocupe a fila de um aprovador que não decide sobre ela.
+  const ehCarga = !ignorarFiltros && naturezaEhCargaTransportada(naturezaOperacao);
 
   // --- duplicidade: por chave quando existe; senão CNPJ + número + série ---
   const duplicata = await buscarDuplicata(env.DB, {
@@ -760,7 +754,9 @@ export async function processarXmlImportado(
         motivoRef,
         // Fase 3: fatura/guia vêm da política do fornecedor (a CPFL marcada
         // uma vez entra como fatura pra sempre). Sem política = nota normal.
-        classeValida(politica?.classe_padrao),
+        // A natureza de carga/agenciamento vence a classe padrão do fornecedor:
+        // é o próprio documento dizendo o que ele é.
+        ehCarga ? 'carga' : classeValida(politica?.classe_padrao),
         agora,
         agora
       )

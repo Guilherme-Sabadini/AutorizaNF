@@ -342,6 +342,16 @@ const LinhaNota = memo(function LinhaNota({
               tributo
             </span>
           )}
+          {/* Agenciamento de carga / despachante: consta aqui, mas nunca vai
+              pra fila de aprovador — quem trata é você. */}
+          {nota.classe === 'carga' && (
+            <span
+              className="shrink-0 rounded-full bg-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-700"
+              title="Agenciamento de carga / despachante — não vai pra aprovador, você mesmo trata"
+            >
+              carga
+            </span>
+          )}
           {nota.placa_ausente ? (
             <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800">
               <Warning size={12} weight="fill" />

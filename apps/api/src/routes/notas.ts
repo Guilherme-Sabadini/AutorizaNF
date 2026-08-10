@@ -672,7 +672,19 @@ type PoliticaFornecedor = {
 
 /** Classes de documento válidas (validação na aplicação — a coluna não tem
  *  CHECK de propósito, pra classe nova não exigir migration). */
-export const CLASSES_NOTA = ['nota', 'fatura', 'guia'] as const;
+/**
+ * 'carga' (07/08/2026) — agenciamento de carga e despachante.
+ *
+ * Decisão do Guilherme, textual: "essas são tudo agenciamento de carga ou
+ * despachante, eu quem trato" e **"eles não devem ficar na fila mas ainda sim
+ * constar ali"**. Ou seja: a nota CONTINUA visível no sistema (não é lixo, ele
+ * precisa vê-la), mas nunca vai pra fila de um aprovador — quem trata é ele.
+ *
+ * É por isso que isto virou CLASSE e não descarte: descartar sumia com o
+ * documento; deixar como nota comum enchia a fila de alguém que não decide
+ * sobre ela.
+ */
+export const CLASSES_NOTA = ['nota', 'fatura', 'guia', 'carga'] as const;
 export type ClasseNota = (typeof CLASSES_NOTA)[number];
 
 /** Normaliza a classe vinda de fora; qualquer coisa estranha vira 'nota'. */
@@ -1701,6 +1713,9 @@ notasRouter.post('/', async (c) => {
   // abaixo, depois da ramificação por tipo). Sem isso a nota entrava sem filial
   // e SUMIA quando o admin filtrava a lista por filial.
   let empresaCnpjNota: string | null = null;
+  /** 'carga' quando a natureza do documento diz agenciamento/despachante —
+   *  vence a classe padrão do fornecedor (é o documento se declarando). */
+  let classeForcada: ClasseNota | null = null;
   // Mapa de fornecedores (Fase 1): localização do emitente vinda do XML
   // (cMun validado pela SEFAZ). NFS-e fica null por ora.
   let emitenteCmun: string | null = null;
@@ -1772,15 +1787,12 @@ notasRouter.post('/', async (c) => {
           400
         );
       }
-      if (naturezaEhCargaTransportada(resultado.dados.natureza_operacao)) {
-        return c.json(
-          {
-            ok: false,
-            erro: `Esta nota é de CARGA TRANSPORTADA (natureza "${resultado.dados.natureza_operacao}") — a Barbieri levou a mercadoria, não comprou.`,
-          },
-          400
-        );
-      }
+      // Carga/agenciamento NÃO é bloqueada aqui: ela entra e fica visível,
+      // só nasce com classe 'carga' (mais abaixo) pra nunca ir pra fila de um
+      // aprovador. "Não devem ficar na fila mas ainda sim constar ali."
+      classeForcada = naturezaEhCargaTransportada(resultado.dados.natureza_operacao)
+        ? 'carga'
+        : null;
       dados = resultado.dados;
       // destCnpj aqui é null (sem dest no XML) OU uma raiz nossa (a checagem de
       // carga acima já barrou destinatário de fora do grupo).
@@ -2160,8 +2172,9 @@ notasRouter.post('/', async (c) => {
         empresaCnpjNota,
         motivoRoteamento,
         motivoRef,
-        // Fase 3: classe vinda da política do fornecedor (fatura/guia)
-        classeValida(politica?.classe_padrao),
+        // Fase 3: classe vinda da política do fornecedor (fatura/guia), a menos
+        // que o próprio documento se declare carga/agenciamento.
+        classeForcada ?? classeValida(politica?.classe_padrao),
         agora,
         agora
       )
@@ -5262,7 +5275,7 @@ notasRouter.post('/:id/enviar-whatsapp', async (c) => {
 
   const id = c.req.param('id');
   const nota = await c.env.DB.prepare(
-    `SELECT n.id, n.status, n.numero, n.emitente_nome, n.valor, n.data_emissao, n.descartada,
+    `SELECT n.id, n.status, n.numero, n.emitente_nome, n.valor, n.data_emissao, n.descartada, n.classe,
             (n.rota_estoque = 1 OR COALESCE(f.rota_estoque, 0) = 1) AS eh_estoque,
             g.id AS gestor_id, g.nome AS gestor_nome, g.whatsapp AS gestor_whatsapp
      FROM notas n
@@ -5279,6 +5292,7 @@ notasRouter.post('/:id/enviar-whatsapp', async (c) => {
       valor: number | null;
       data_emissao: string | null;
       descartada: number;
+      classe: string | null;
       eh_estoque: number;
       gestor_id: string | null;
       gestor_nome: string | null;
@@ -5297,6 +5311,17 @@ notasRouter.post('/:id/enviar-whatsapp', async (c) => {
   if (nota.eh_estoque === 1) {
     return c.json(
       { ok: false, erro: 'Esta é uma nota de estoque — ela é conferida pelo pessoal do estoque, não vai pro gestor.' },
+      400
+    );
+  }
+  // Agenciamento de carga / despachante: fica no sistema pra consulta, mas não
+  // entra na fila de aprovador nenhum — quem trata é o próprio Guilherme.
+  if (nota.classe === 'carga') {
+    return c.json(
+      {
+        ok: false,
+        erro: 'Esta é uma nota de agenciamento de carga/despachante — ela não vai pra aprovador, você mesmo trata.',
+      },
       400
     );
   }
@@ -5962,7 +5987,7 @@ notasRouter.post('/enviar-lote', async (c) => {
 
   const placeholders = ids.map(() => '?').join(',');
   const { results: notas } = await c.env.DB.prepare(
-    `SELECT n.id, n.status, n.numero, n.emitente_nome, n.valor, n.data_emissao, n.placa,
+    `SELECT n.id, n.status, n.numero, n.emitente_nome, n.valor, n.data_emissao, n.placa, n.classe,
             (n.rota_estoque = 1 OR COALESCE(f.rota_estoque, 0) = 1) AS eh_estoque,
             g.id AS gestor_id, g.nome AS gestor_nome, g.whatsapp AS gestor_whatsapp,
             g.tipo AS gestor_tipo,
@@ -5982,6 +6007,7 @@ notasRouter.post('/enviar-lote', async (c) => {
       valor: number | null;
       data_emissao: string | null;
       placa: string | null;
+      classe: string | null;
       eh_estoque: number;
       gestor_id: string | null;
       gestor_nome: string | null;
@@ -6043,6 +6069,12 @@ notasRouter.post('/enviar-lote', async (c) => {
   for (const nota of notas) {
     if (!ENVIAVEIS.has(nota.status)) {
       ignorados.push({ nota_id: nota.id, motivo: 'já autorizada ou finalizada' });
+      continue;
+    }
+    // Agenciamento de carga / despachante: consta no sistema, mas não vai pra
+    // fila de aprovador — quem trata é o próprio Guilherme.
+    if (nota.classe === 'carga') {
+      ignorados.push({ nota_id: nota.id, motivo: 'agenciamento de carga/despachante (você trata)' });
       continue;
     }
     // Nota de estoque não vai pro gestor — é conferida na área do estoque.
