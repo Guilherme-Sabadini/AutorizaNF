@@ -4337,6 +4337,57 @@ aceita localhost:3000, localhost:5173 e *.autorizanf.pages.dev).
   1 página, organizado = 3 — DANFE + boleto atrás), seeds limpos, deploy
   API+Pages, health 200.
 >>>>>>> 7b2b441
+- [x] **🔴 INCIDENTE DO NOME LIXO → diesel entrando (causa eliminada)**
+  *(10/08/2026 — NO AR; SEM migration; só API. Relato do Guilherme: "ta
+  entrado um monte de nota de diesel, com nome estranho... encontre daonde
+  vem, e elimine a causa")*:
+  - **Causa raiz, provada:** o crédito da Anthropic ACABOU (2ª vez — o
+    `teste-ia` devolveu "credit balance is too low"). O caminho
+    `nota-pdf-email` caiu no regex de rede de segurança, que pega o texto ao
+    redor do CNPJ — e gravou ENDEREÇO ("UZA, 0 - LOTE 76 BAIRRO/DISTRITO"),
+    cabeçalho de DANFE ("iar da Nota Fiscal Eletrônica NOME / RAZÃO SOCIAL")
+    e até o DESTINATÁRIO como `emitente_nome`. Como o filtro de posto decide
+    pelo NOME, ficou cego → ~25 notas de posto (Rede Marajó ×5 unidades,
+    Posto 7, etc.) entraram; 10+ na fila do gestor, 1 já autorizada. O defeito
+    de projeto: decisão de negócio dependendo de campo de baixa confiança que
+    depende de serviço externo pago.
+  - **Conserto em 4 camadas independentes** (nenhuma depende da IA):
+    1. **`nomeEmitenteConfiavel()`** (filtro-nfe.ts): peneira aplicada em TODA
+       extração de nome do parser-pdf (inclusive no que a IA devolve) — rótulo
+       de formulário, endereço, fragmento em minúscula, quase-só-número viram
+       NULL. Nulo o sistema sabe tratar; nome errado não.
+    2. **`textoIndicaPostoDeCombustivel()`**: detecta posto pelo TEXTO INTEIRO
+       do PDF (marca de posto + produto de combustível), independente de
+       nome/IA. ⚠️ SEM o veto `NAO_E_POSTO` — "TRANSPORTES" aparece em TODO
+       documento (Barbieri é destinatária) e anularia a função (provado com os
+       DANFEs reais); a proteção do "POSTO DE MOLAS" virou lookahead. A
+       exceção de ESTOQUE fica no chamador: posto + valor > R$ 5.500 entra.
+    3. **`ingestorPdfNota` sem nome confiável NÃO cria nota**: tenta o
+       CADASTRO pelo CNPJ (que vem da chave, DV conferido) e, sem cadastro,
+       devolve **'aguardando'** (≠ 'ignorada'). O contrato do parser ganhou
+       `ia_falhou` na falha; o cron NÃO carimba `pdf_nao_e_nota` em
+       'aguardando' — pane de IA nunca mais queima documento (a lição dos 81
+       do classificador). Quando a IA voltar, a nota entra com o nome certo.
+    4. **`descartar_importacao=1` nos 12 CNPJs de posto** conhecidos — nota
+       deles nasce arquivada pra sempre, sem depender de leitura nenhuma.
+       `criadorDeFatura` ganhou as mesmas travas (peneira + posto por texto).
+  - **Produção limpa** (backup em JSON no scratchpad ANTES): nomes reais
+    restaurados nas notas e nos cadastros contaminados (lidos dos PRÓPRIOS
+    PDFs no R2 — Posto 7 Nova Granada, Marajó Uruaçu/Aparecida/Cuiabá/
+    Brasilândia/Porangatu, Valdecir Oliva, Real Acessórios); 25 notas de posto
+    → lixeira (recuperáveis) com breadcrumb
+    `user_agent='limpeza-posto-2026-08-10'`. Verificado: 0 notas de posto
+    vivas, 0 nomes lixo, 25 breadcrumbs.
+  - **Validado:** 78/78 no testa-filtro-nfe (17 novos: os nomes lixo REAIS do
+    banco + os textos REAIS dos DANFEs com "BARBIERI TRANSPORTES" dentro),
+    22/22 suítes, tsc limpo; prova de reprodução com PDFs sintéticos
+    (12/12: lixo não grava, nome bom preserva, `ia_falhou` só com chave
+    configurada); detector testado contra os 6 PDFs reais baixados do R2.
+    Deploy só da API, health/DB 200 (9 gestores).
+  - ⚠️ **AÇÃO DO GUILHERME: recarregar o crédito da Anthropic** (Plans &
+    Billing) — sem ele, NFS-e municipal/fatura por PDF fica acumulando como
+    'aguardando' (nada se perde; entra sozinho quando voltar) e o
+    classificador/resumo ficam parados. Vale avaliar auto-reload de crédito.
 - [ ] **Depois:** repositório GitHub + CI/CD (ainda não criado — só git
   local).
 
