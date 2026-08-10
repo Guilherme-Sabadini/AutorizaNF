@@ -184,6 +184,25 @@ export async function processarEmailBoletos(
   let status: 'processado' | 'ignorado' | 'erro' = 'processado';
   let detalhe: string | null = null;
 
+  // O registro do email entra ANTES do laço de anexos (10/08). Antes ele só
+  // era gravado no FIM — se o handler estourasse tempo/CPU no meio (15 anexos
+  // × parse de PDF), os anexos já inseridos ficavam ÓRFÃOS (sem linha em
+  // emails_recebidos): apareciam na tela mas toda ação dava 404. Agora a
+  // linha nasce primeiro e o fecho só ATUALIZA os contadores/status.
+  let registrado = false;
+  try {
+    await env.DB.prepare(
+      `INSERT INTO emails_recebidos (id, remetente, assunto, anexos_total, casados, pendentes,
+                                     xml_ingeridos, duplicados, status, detalhe, criado_em)
+       VALUES (?, ?, NULL, 0, 0, 0, 0, 0, 'processado', 'processando…', ?)`
+    )
+      .bind(emailId, remetente, agora)
+      .run();
+    registrado = true;
+  } catch (erro) {
+    console.error('Registro inicial do email falhou (segue):', erro);
+  }
+
   try {
     if (raw.byteLength > MAX_EMAIL_BYTES) {
       status = 'ignorado';
@@ -262,6 +281,7 @@ export async function processarEmailBoletos(
               emailId,
               remetente,
               assunto,
+              hash,
             });
             resultado = casamento.resultado;
             notaId = casamento.notaId;
@@ -413,25 +433,47 @@ export async function processarEmailBoletos(
   }
 
   try {
-    await env.DB.prepare(
-      `INSERT INTO emails_recebidos (id, remetente, assunto, anexos_total, casados, pendentes,
-                                     xml_ingeridos, duplicados, status, detalhe, criado_em)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-      .bind(
-        emailId,
-        remetente,
-        assunto,
-        contas.anexos,
-        contas.casados,
-        contas.pendentes,
-        contas.xml,
-        contas.duplicados,
-        status,
-        detalhe,
-        agora
+    if (registrado) {
+      await env.DB.prepare(
+        `UPDATE emails_recebidos SET remetente = ?, assunto = ?, anexos_total = ?,
+                casados = ?, pendentes = ?, xml_ingeridos = ?, duplicados = ?,
+                status = ?, detalhe = ?
+          WHERE id = ?`
       )
-      .run();
+        .bind(
+          remetente,
+          assunto,
+          contas.anexos,
+          contas.casados,
+          contas.pendentes,
+          contas.xml,
+          contas.duplicados,
+          status,
+          detalhe,
+          emailId
+        )
+        .run();
+    } else {
+      await env.DB.prepare(
+        `INSERT INTO emails_recebidos (id, remetente, assunto, anexos_total, casados, pendentes,
+                                       xml_ingeridos, duplicados, status, detalhe, criado_em)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+        .bind(
+          emailId,
+          remetente,
+          assunto,
+          contas.anexos,
+          contas.casados,
+          contas.pendentes,
+          contas.xml,
+          contas.duplicados,
+          status,
+          detalhe,
+          agora
+        )
+        .run();
+    }
   } catch (erro) {
     console.error('Registro do email falhou:', erro);
   }
@@ -444,7 +486,14 @@ export async function casarBoletoPdf(
   env: EnvBoletos,
   bytes: ArrayBuffer,
   nome: string,
-  origem: { emailId: string; remetente: string | null; assunto: string | null }
+  origem: {
+    emailId: string;
+    remetente: string | null;
+    assunto: string | null;
+    /** SHA-256 do anexo — vai no payload do aviso pendente, é o que permite
+     *  arquivar o aviso CERTO quando este anexo (e só ele) for resolvido. */
+    hash?: string | null;
+  }
 ): Promise<{
   resultado: string;
   notaId: string | null;
@@ -499,6 +548,7 @@ export async function casarBoletoPdf(
       titulo: `${guia.rotulo}${valorTxtGuia} chegou por email`,
       descricao: `Guia de tributo recebida em boletos@ (assunto: "${origem.assunto ?? 'sem assunto'}")${dadosGuia.vencimento ? `, vence ${dadosGuia.vencimento.split('-').reverse().join('/')}` : ''}. Está na área Boletos, seção "Guias de tributo" — é pagamento, não deixa passar.`,
       chave: `boleto_pendente:guia:${origem.emailId}:${nome}`,
+      hash: origem.hash,
     });
     return { resultado: `guia:${guia.tipo}`, notaId: null, dados: dadosGuia };
   }
@@ -643,6 +693,7 @@ export async function casarBoletoPdf(
       titulo: `Boleto de ${valorTxt} sem nota correspondente`,
       descricao: `Chegou por email (assunto: "${origem.assunto ?? 'sem assunto'}")${vencimento ? `, vence ${vencimento.split('-').reverse().join('/')}` : ''}${cnpjs.length > 0 ? `, CNPJ ${cnpjs[0]}` : ''} — nenhuma nota casa pelas regras automáticas. Na área Boletos dá pra CASAR NA MÃO ("Casar com nota…") ou reprocessar quando a nota chegar.`,
       chave: `boleto_pendente:sem_nota:${origem.emailId}:${nome}`,
+      hash: origem.hash,
     });
     return { resultado: 'pendente:sem_nota', notaId: null, dados };
   }
@@ -654,6 +705,7 @@ export async function casarBoletoPdf(
       .map((n) => `NF ${n.numero ?? 's/nº'} · ${n.emitente_nome ?? ''}`)
       .join(' | ')}). Na área Boletos, use "Casar com nota…" pra apontar a certa — não escolhi sozinho de propósito.`,
     chave: `boleto_pendente:ambiguo:${origem.emailId}:${nome}`,
+    hash: origem.hash,
   });
   return { resultado: 'pendente:ambiguo', notaId: null, dados };
 }
@@ -771,15 +823,19 @@ async function buscarNotaPorChave(db: D1Database, chave: string): Promise<NotaCa
     .first<NotaCandidata>();
 }
 
-/** Arquiva os avisos "boleto pendente" daquele email (quando ele casa/some).
- *  ⚠️ D1 limita o padrão do LIKE a 50 BYTES — só o UUID entre % cabe (38). */
-export async function arquivarAvisoPendenteDoEmail(db: D1Database, emailId: string): Promise<void> {
+/** Arquiva o aviso "boleto pendente" DESTE anexo (quando ele casa/some).
+ *  Por HASH no payload — arquivar por email (o desenho antigo, `chave LIKE
+ *  %emailId%`) derrubava os avisos dos OUTROS boletos do mesmo email, e os
+ *  avisos criados sem payload nunca eram arquivados por ninguém (produção
+ *  chegou a 157 avisos abertos pra 134 pendências reais). */
+export async function arquivarAvisoPendenteDoAnexo(db: D1Database, hash: string): Promise<void> {
   await db
     .prepare(
       `UPDATE avisos SET status = 'ignorado', lido = 1
-        WHERE tipo = 'boleto_pendente' AND status = 'aberto' AND chave LIKE ?`
+        WHERE tipo = 'boleto_pendente' AND status = 'aberto'
+          AND json_extract(payload, '$.hash') = ?`
     )
-    .bind(`%${emailId}%`)
+    .bind(hash)
     .run();
 }
 
@@ -811,10 +867,13 @@ export async function reavaliarPendenciasAntigas(
   const palavras = cfg.boletos_assuntos_descarte;
 
   const { results } = await env.DB.prepare(
+    // Mais novas primeiro: sem ORDER BY, o LIMIT devolvia sempre as MESMAS
+    // 200 linhas (ordem de rowid) e as pendências novas nunca eram olhadas.
     `SELECT a.hash, a.classe_sugerida, a.confianca, e.assunto
        FROM email_anexos a
        LEFT JOIN emails_recebidos e ON e.id = a.email_id
       WHERE a.resultado LIKE 'pendente%'
+      ORDER BY a.criado_em DESC
       LIMIT 200`
   ).all<{ hash: string; classe_sugerida: string | null; confianca: number | null; assunto: string | null }>();
 
@@ -912,19 +971,26 @@ export async function reprocessarOrfaos(env: EnvBoletos): Promise<{ baixados: nu
       emailId: a.email_id,
       remetente: a.remetente,
       assunto: a.assunto,
+      hash: a.hash,
     });
+    // notas_json entra aqui TAMBÉM (a rota manual de reprocesso já gravava —
+    // dois caminhos que fazem a mesma coisa não podem divergir: casamento por
+    // SOMA sem a lista mostrava só a 1ª nota na tela). E o UPDATE é guardado
+    // pelo resultado antigo: corrida com um casamento manual não sobrescreve.
     await env.DB.prepare(
-      `UPDATE email_anexos SET resultado = ?, nota_id = ?,
+      `UPDATE email_anexos SET resultado = ?, nota_id = ?, notas_json = ?,
               cnpj_beneficiario = COALESCE(?, cnpj_beneficiario),
               valor_centavos = COALESCE(?, valor_centavos),
               vencimento = COALESCE(?, vencimento)
-        WHERE hash = ?`
+        WHERE hash = ? AND resultado = 'pendente:sem_nota'`
     )
-      .bind(r.resultado, r.notaId, r.dados?.cnpj ?? null, r.dados?.valor ?? null, r.dados?.vencimento ?? null, a.hash)
+      .bind(r.resultado, r.notaId, r.notasJson ?? null, r.dados?.cnpj ?? null, r.dados?.valor ?? null, r.dados?.vencimento ?? null, a.hash)
       .run();
-    if (r.resultado.startsWith('casado')) {
-      casados++;
-      await arquivarAvisoPendenteDoEmail(env.DB, a.email_id);
+    if (r.resultado.startsWith('casado') || r.resultado.startsWith('descartado')) {
+      if (r.resultado.startsWith('casado')) casados++;
+      // Saiu da fila (casou OU as regras de hoje descartam) → o aviso DESTE
+      // anexo sai da caixa junto, senão vira cobrança órfã no sino.
+      await arquivarAvisoPendenteDoAnexo(env.DB, a.hash);
     }
   }
   return { baixados, casados };
@@ -1145,13 +1211,17 @@ async function avisoCasado(
 
 async function avisoPendente(
   env: EnvBoletos,
-  a: { titulo: string; descricao: string; chave: string }
+  a: { titulo: string; descricao: string; chave: string; hash?: string | null }
 ) {
   await criarAviso(env.DB, {
     tipo: 'boleto_pendente',
     severidade: 'atencao',
     titulo: a.titulo,
     descricao: a.descricao,
+    // O hash do anexo é a IDENTIDADE do aviso: sem ele, nenhum arquivamento
+    // automático consegue apontar o aviso certo (era o furo que deixava 157
+    // avisos abertos pra 134 pendências reais — 10/08).
+    payload: a.hash ? { hash: a.hash } : undefined,
     chave: a.chave,
   });
 }

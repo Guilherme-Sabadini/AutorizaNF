@@ -11,7 +11,7 @@ import {
   casarBoletoPdf,
   contentTypeDoNome,
   pareceXml,
-  arquivarAvisoPendenteDoEmail,
+  arquivarAvisoPendenteDoAnexo,
   type NotaCandidata,
 } from '../lib/email-boletos';
 import { valorExplicaNota, VALOR_MAXIMO_PLAUSIVEL } from '../lib/boleto';
@@ -59,6 +59,9 @@ type LinhaAnexo = {
   boleto_vencimento: string | null;
   nota_tem_danfe: number | null;
   nota_arquivo_r2_key: string | null;
+  /** nome do fornecedor no cadastro (pelo CNPJ do beneficiário) — o humano
+   *  decide por NOME, não decorando CNPJ */
+  beneficiario_nome: string | null;
   // Fase 2 — modo sombra (a IA opina, não age)
   classe_sugerida: string | null;
   confianca: number | null;
@@ -78,8 +81,14 @@ const FILTRO_VIROU_NOTA = `a.resultado IN ('xml:criada','xml:duplicada','nota:cr
  * o item da fila de trabalho: medido em produção (06/08), dos 45 "boletos
  * ilegíveis" só 3 eram boleto — o resto era nota, guia, ordem de serviço ou
  * comprovante, todos empilhados como "precisa de avaliação".
+ *
+ * ⚠️ COALESCE obrigatório (bug de produção, 10/08): com o freio de custo a IA
+ * parou de rodar em todo anexo, então `classe_sugerida` agora nasce NULL — e
+ * em SQL `NOT (NULL AND …)` é NULL, que EXCLUI a linha do WHERE. Efeito
+ * medido: 125 das 134 pendências sumiram da tela (nem em "Precisa de você",
+ * nem em "Descartados"). NULL tem que valer como "a IA ainda não opinou".
  */
-const NAO_E_BOLETO = `(a.classe_sugerida IN ('comprovante','os','outro') AND a.confianca >= 85)`;
+const NAO_E_BOLETO = `(COALESCE(a.classe_sugerida, '') IN ('comprovante','os','outro') AND COALESCE(a.confianca, 0) >= 85)`;
 
 /**
  * SEÇÕES da área. Cada uma é um WHERE no servidor, com COUNT próprio — nunca
@@ -120,7 +129,8 @@ const COLUNAS_ANEXO = `a.hash, a.nome, a.resultado, a.nota_id, a.criado_em,
         n.numero AS nota_numero, n.emitente_nome AS nota_emitente,
         n.boleto_vencimento,
         (n.danfe_r2_key IS NOT NULL) AS nota_tem_danfe,
-        n.arquivo_r2_key AS nota_arquivo_r2_key`;
+        n.arquivo_r2_key AS nota_arquivo_r2_key,
+        f.nome AS beneficiario_nome`;
 
 /**
  * ⚠️ LEFT JOIN em emails_recebidos, NÃO JOIN: em produção havia **8 anexos
@@ -129,7 +139,8 @@ const COLUNAS_ANEXO = `a.hash, a.nome, a.resultado, a.nota_id, a.criado_em,
  */
 const DE_ANEXOS = `FROM email_anexos a
        LEFT JOIN emails_recebidos e ON e.id = a.email_id
-       LEFT JOIN notas n ON n.id = a.nota_id`;
+       LEFT JOIN notas n ON n.id = a.nota_id
+       LEFT JOIN fornecedores f ON f.cnpj = a.cnpj_beneficiario`;
 
 // GET /api/emails/boletos?secao=<seção>&pagina=N
 //   sem `secao` (ou `secao=resumo`) → só o RESUMO com as contagens REAIS.
@@ -202,17 +213,25 @@ emailsRouter.get('/boletos', async (c) => {
     });
   }
 
-  const filtro = FILTRO_SECAO[secao];
+  // `secao=constructor` e afins não podem cair no protótipo do objeto (isso
+  // devolvia uma FUNÇÃO truthy interpolada na SQL → 500 por input de usuário).
+  const filtro = Object.prototype.hasOwnProperty.call(FILTRO_SECAO, secao)
+    ? FILTRO_SECAO[secao]
+    : undefined;
   if (!filtro) return c.json({ ok: false, erro: 'Seção desconhecida.' }, 400);
   const pag = lerPaginacao(c.req.query('pagina'), c.req.query('por_pagina'), 25);
 
-  // A fila de trabalho vem ordenada por DINHEIRO (maior primeiro): o boleto de
-  // R$ 40 mil não pode ficar embaixo de dez comprovantes de R$ 80. As demais
-  // seções seguem cronológicas.
+  // A fila de trabalho vem ordenada por URGÊNCIA: quem VENCE primeiro no topo
+  // (boleto de R$ 180 que vence amanhã acima do de R$ 40 mil pra daqui 30
+  // dias); sem vencimento, decide o dinheiro (maior primeiro) e depois a
+  // idade (mais antigo primeiro — pendência não pode apodrecer no fim da
+  // página 3). As demais seções seguem cronológicas.
   const ordem =
     secao === 'precisa'
-      ? `ORDER BY (a.valor_centavos IS NULL OR a.valor_centavos > ${VALOR_MAXIMO_PLAUSIVEL}),
-                  a.valor_centavos DESC, a.criado_em DESC`
+      ? `ORDER BY (a.vencimento IS NULL),
+                  a.vencimento ASC,
+                  (a.valor_centavos IS NULL OR a.valor_centavos > ${VALOR_MAXIMO_PLAUSIVEL}),
+                  a.valor_centavos DESC, a.criado_em ASC`
       : `ORDER BY a.criado_em DESC`;
 
   const [totalRes, itensRes] = await c.env.DB.batch([
@@ -232,14 +251,17 @@ emailsRouter.get('/boletos', async (c) => {
 });
 
 
-/** Carrega um anexo pelo hash (guard de todas as ações). */
+/** Carrega um anexo pelo hash (guard de todas as ações).
+ *  ⚠️ LEFT JOIN, igual à listagem: anexo cujo email sumiu (órfão) aparece na
+ *  tela — se o guard fosse JOIN interno, TODAS as ações dele dariam 404 e o
+ *  item ficava travado pra sempre. */
 async function carregarAnexo(db: D1Database, hash: string) {
   return db
     .prepare(
       `SELECT a.hash, a.email_id, a.nome, a.resultado, a.nota_id, a.r2_key,
               a.cnpj_beneficiario, a.valor_centavos, a.vencimento,
               e.remetente, e.assunto
-         FROM email_anexos a JOIN emails_recebidos e ON e.id = a.email_id
+         FROM email_anexos a LEFT JOIN emails_recebidos e ON e.id = a.email_id
         WHERE a.hash = ?`
     )
     .bind(hash)
@@ -347,6 +369,7 @@ emailsRouter.post('/anexo/:hash/reprocessar', async (c) => {
     emailId: anexo.email_id,
     remetente: anexo.remetente,
     assunto: anexo.assunto,
+    hash: anexo.hash,
   });
   // 06/08 — não é boleto? Pode ser a própria NOTA em PDF: tenta cadastrar (o
   // PDF vira o documento da nota). É o que faz os PDFs já parados na tela
@@ -377,10 +400,15 @@ emailsRouter.post('/anexo/:hash/reprocessar', async (c) => {
   )
     .bind(r.resultado, r.notaId, r.notasJson ?? null, r.dados?.cnpj ?? null, r.dados?.valor ?? null, r.dados?.vencimento ?? null, anexo.hash)
     .run();
-  // Casou → o aviso pendente do sino sai da caixa (senão fica órfão apontando
-  // pra um boleto que já resolveu).
-  if (r.resultado.startsWith('casado')) {
-    await arquivarAvisoPendenteDoEmail(c.env.DB, anexo.email_id);
+  // Resolvido (casou, virou nota ou foi descartado) → o aviso pendente DESTE
+  // anexo sai da caixa. Por HASH, não por email: um email pode ter 3 boletos
+  // pendentes, e resolver 1 não pode arquivar a cobrança dos outros 2.
+  if (
+    r.resultado.startsWith('casado') ||
+    r.resultado.startsWith('nota:') ||
+    r.resultado.startsWith('descartado')
+  ) {
+    await arquivarAvisoPendenteDoAnexo(c.env.DB, anexo.hash);
   }
   return c.json({ ok: true, resultado: r.resultado, nota_id: r.notaId });
 });
@@ -425,7 +453,7 @@ emailsRouter.post('/anexo/:hash/ler-ia', async (c) => {
       )
         .bind(resultado, rn.nota_id ?? null, anexo.hash)
         .run();
-      await arquivarAvisoPendenteDoEmail(c.env.DB, anexo.email_id);
+      await arquivarAvisoPendenteDoAnexo(c.env.DB, anexo.hash);
       return c.json({ ok: true, resultado, nota_id: rn.nota_id ?? null });
     }
     // Não virou nota (não é nossa, é posto, IA não confirmou...) — o resultado
@@ -551,11 +579,13 @@ emailsRouter.post('/anexo/:hash/casar', async (c) => {
     c.env.DB.prepare(
       `UPDATE email_anexos SET resultado = 'casado:manual', nota_id = ?, notas_json = ? WHERE hash = ?`
     ).bind(r.notaId, r.notasJson, anexo.hash),
-    // O aviso pendente correspondente sai da caixa (⚠️ LIKE ≤50 bytes no D1).
+    // O aviso pendente DESTE anexo sai da caixa — por HASH no payload, não
+    // por email (email com 3 boletos: resolver 1 não arquiva os outros 2).
     c.env.DB.prepare(
       `UPDATE avisos SET status = 'resolvido', lido = 1
-        WHERE tipo = 'boleto_pendente' AND status = 'aberto' AND chave LIKE ?`
-    ).bind(`%${anexo.email_id}%`),
+        WHERE tipo = 'boleto_pendente' AND status = 'aberto'
+          AND json_extract(payload, '$.hash') = ?`
+    ).bind(anexo.hash),
   ]);
 
   return c.json({ ok: true, resultado: 'casado:manual', nota_id: r.notaId });
@@ -594,15 +624,9 @@ emailsRouter.post('/anexo/:hash/descartar', async (c) => {
   await c.env.DB.prepare(`UPDATE email_anexos SET resultado = 'descartado_manual' WHERE hash = ?`)
     .bind(anexo.hash)
     .run();
-  // Aviso pendente correspondente sai da caixa junto (senão fica órfão).
-  // ⚠️ D1 limita o padrão do LIKE a 50 BYTES — com prefixo + UUID estourava
-  // ("LIKE pattern too complex", pego no e2e); só o UUID entre % cabe (38).
-  await c.env.DB.prepare(
-    `UPDATE avisos SET status = 'ignorado', lido = 1
-      WHERE tipo = 'boleto_pendente' AND status = 'aberto' AND chave LIKE ?`
-  )
-    .bind(`%${anexo.email_id}%`)
-    .run();
+  // Aviso pendente DESTE anexo sai da caixa junto (senão fica órfão) — por
+  // HASH no payload, nunca por email (arquivaria os avisos dos irmãos).
+  await arquivarAvisoPendenteDoAnexo(c.env.DB, anexo.hash);
 
   return c.json({ ok: true, bloqueado });
 });
@@ -711,7 +735,7 @@ emailsRouter.post('/anexo/:hash/vincular', async (c) => {
   await c.env.DB.prepare(`UPDATE email_anexos SET resultado = 'casado', nota_id = ? WHERE hash = ?`)
     .bind(nota.id, anexo.hash)
     .run();
-  await arquivarAvisoPendenteDoEmail(c.env.DB, anexo.email_id);
+  await arquivarAvisoPendenteDoAnexo(c.env.DB, anexo.hash);
   return c.json({ ok: true, nota_id: nota.id, numero: nota.numero });
 });
 

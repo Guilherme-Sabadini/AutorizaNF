@@ -2900,7 +2900,7 @@ notasRouter.get('/lote-pdf', async (c) => {
             AND LOWER(nome) LIKE '%.pdf'
             AND valor_centavos IS NOT NULL
             AND valor_centavos BETWEEN 1 AND ?
-            AND NOT (classe_sugerida IN ('comprovante','os','outro') AND confianca >= 85)
+            AND NOT (COALESCE(classe_sugerida, '') IN ('comprovante','os','outro') AND COALESCE(confianca, 0) >= 85)
             AND cnpj_beneficiario IN (${bloco.map(() => '?').join(',')})
           ORDER BY criado_em`
       )

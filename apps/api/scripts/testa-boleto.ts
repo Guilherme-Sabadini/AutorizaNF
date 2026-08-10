@@ -289,6 +289,18 @@ ok(
   identificarGuiaTributo('DANFE Documento Auxiliar da Nota Fiscal Eletronica') === null,
   'DANFE não é guia'
 );
+// 10/08 — caso real: GA do Banrisul/RS (ICMS R$ 4.001,63) escapou da lista e
+// virou "nota" na fila do gestor. "GUIA DE ARRECADAÇÃO" por extenso pega.
+ok(
+  identificarGuiaTributo(
+    'ESTADO DO RIO GRANDE DO SUL SECRETARIA DA FAZENDA GUIA DE ARRECADAÇÃO - GA CONTRIBUINTE BARBIERI TRANSPS S/A'
+  )?.tipo === 'dae',
+  'GUIA DE ARRECADAÇÃO por extenso (GA do RS) é guia'
+);
+ok(
+  identificarGuiaTributo('Guia de Arrecadacao Estadual - pagamento ate 21/08')?.tipo === 'dae',
+  'guia de arrecadacao sem acento também pega'
+);
 // ---- combinações que somam (boleto pra NFE + NFS-e — 30/07) ----
 const c1v = combinacoesQueSomam([100, 250, 350], 350 + 100);
 ok(c1v.length === 1, 'soma única: 100+350=450 acha 1 combinação');

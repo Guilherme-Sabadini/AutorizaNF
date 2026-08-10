@@ -22,7 +22,7 @@ import { analisarPdfFiscal, extrairTextoPdf, type DadosDocumentoAmplo } from '..
 import { analisarPdfComCache } from '../lib/analise-cache';
 import { registrarGastoIa, orcamentoIaDisponivel } from '../lib/ia-orcamento';
 import { lerConfiguracoes } from '../lib/configuracoes';
-import { ehPagadorBarbieri } from '../lib/boleto';
+import { ehPagadorBarbieri, identificarGuiaTributo } from '../lib/boleto';
 import { normalizarCnpj, normalizarCnpjValido } from '../lib/cnpj';
 import { escolherPlacaComFrota, calcularPlacaAusente } from '../lib/placa';
 import { carregarFrota } from '../lib/frota';
@@ -30,6 +30,7 @@ import {
   filtrarNfeCombustivel,
   naturezaEhCargaTransportada,
   textoIndicaPostoDeCombustivel,
+  pdfIndicaCargaTransportada,
   nomeEmitenteConfiavel,
   LIMITE_DIESEL_CENTAVOS,
 } from '../lib/filtro-nfe';
@@ -1187,6 +1188,14 @@ export function ingestorPdfNota(
       return { resultado: 'ignorada' };
     }
 
+    // GUIA DE TRIBUTO nunca vira nota de aprovação (10/08 — caso real: uma
+    // "GUIA DE ARRECADAÇÃO - GA" do RS de R$ 4.001,63 virou "nota" e foi pra
+    // fila do gestor). O lugar dela é o balde "Guias de tributo" da área
+    // Boletos — o casarBoletoPdf já a rotula lá; aqui é a 2ª rede.
+    if (identificarGuiaTributo(textoPrevio)) {
+      return { resultado: 'ignorada' };
+    }
+
     // FREIO DE CUSTO (10/08 — "não quero mais a IA lendo todo doc do email"):
     // 1º passo é SEMPRE por regra, sem IA (DANFE pela chave de acesso +
     // rótulos, DANFSe nacional) — grátis. Só se a regra falhar (ou não
@@ -1198,7 +1207,12 @@ export function ingestorPdfNota(
       const cad = await env.DB.prepare(`SELECT nome FROM fornecedores WHERE cnpj = ? LIMIT 1`)
         .bind(cnpj)
         .first<{ nome: string }>();
-      return cad?.nome ?? null;
+      // A MESMA peneira do nome vale pro CADASTRO (10/08): um cadastro
+      // contaminado por nome-lixo (aprendido antes do conserto de 08/08)
+      // realimentava o lixo em toda nota nova daquele CNPJ — a nota da DR
+      // COMERCIO entrou com "…Município / Sigla UF Marabá…" DEPOIS do deploy
+      // da peneira, porque o fallback do cadastro não passava por ela.
+      return cad?.nome && nomeEmitenteConfiavel(cad.nome) ? cad.nome : null;
     };
 
     let lido: { dados: DadosDocumentoAmplo; texto?: string | null } | null = null;
@@ -1238,6 +1252,32 @@ export function ingestorPdfNota(
     }
     // Sem valor não dá pra tratar como conta a pagar (evita criar nota vazia).
     if (!lido.dados.valor || lido.dados.valor <= 0) return { resultado: 'ignorada' };
+
+    // SEM CNPJ DE EMITENTE, não é conta a pagar (10/08 — caso real: um
+    // "RESUMO DE EMBARQUES (Prévia)" da Allianz virou DUAS notas de
+    // R$ 12.872,63 sem CNPJ nenhum). Documento pagável de verdade — NF-e,
+    // NFS-e, fatura — SEMPRE identifica o emitente; sem CNPJ não dá nem pra
+    // deduplicar nem pra ter fornecedor. Fica na área Boletos pra revisão.
+    if (!normalizarCnpjValido(lido.dados.emitente_cnpj ?? '')) {
+      return { resultado: 'ignorada' };
+    }
+
+    // CARGA TRANSPORTADA nunca vira conta a pagar (10/08 — caso real: DANFE
+    // da JBS de R$ 298 mil onde o destinatário é a SEARA e a Barbieri é só a
+    // TRANSPORTADORA impressa — que é exatamente o que faz o documento passar
+    // na trava ehPagadorBarbieri lá em cima). O caminho do XML barra pelo
+    // dest/CNPJ do documento; este é o equivalente pro PDF, pelas âncoras de
+    // texto ("DESTINATÁRIO"/"DEST/REME" sem nós por perto + um terceiro CNPJ
+    // = o cliente). Só pra NF-e (tem chave) — NFS-e/fatura nunca é carga.
+    // Falso positivo não perde nada: o anexo segue na área Boletos.
+    if (
+      lido.dados.chave_acesso &&
+      pdfIndicaCargaTransportada(textoPrevio, lido.dados.emitente_cnpj, {
+        cnpjValido: normalizarCnpjValido,
+      })
+    ) {
+      return { resultado: 'ignorada' };
+    }
 
     // REDE DETERMINÍSTICA DE POSTO (08/08/2026): decide pelo TEXTO INTEIRO do
     // PDF, sem depender do nome extraído nem da IA — foi pelo nome cego que o

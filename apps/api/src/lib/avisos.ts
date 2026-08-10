@@ -148,6 +148,9 @@ export interface PayloadAviso {
   destino_id?: string | null;
   destino_nome?: string | null;
   observacao?: string | null;
+  /** Boleto por email: SHA-256 do anexo — a identidade que permite arquivar
+   *  o aviso CERTO quando aquele anexo (e só ele) é resolvido (10/08). */
+  hash?: string;
 }
 
 export async function criarAviso(

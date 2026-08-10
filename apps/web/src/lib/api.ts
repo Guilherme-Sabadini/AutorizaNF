@@ -3116,6 +3116,8 @@ export interface AnexoEmail {
   boleto_vencimento: string | null
   nota_tem_danfe: number | null
   nota_arquivo_r2_key: string | null
+  /** nome do fornecedor no cadastro (pelo CNPJ do beneficiário) */
+  beneficiario_nome: string | null
   /** Fase 2 — modo sombra: o que a IA ACHA que o documento é (ela não age) */
   classe_sugerida: string | null
   confianca: number | null
@@ -3237,28 +3239,30 @@ export interface BoletoBarrado {
   ultimo: string
 }
 
+/**
+ * O que `?secao=resumo` devolve DE VERDADE — só resumo/placar/contagens.
+ * ⚠️ Este tipo já MENTIU uma vez: declarava as listas (casados[], avaliar[]…)
+ * do formato antigo como obrigatórias, sendo que o resumo não as manda —
+ * qualquer `data.casados.length` compilava e explodia em produção (a mesma
+ * classe do incidente de tela branca de 30/07). Tipo = resposta real, sempre.
+ */
 export interface AreaBoletos {
   resumo: {
-    total: number
-    casados: number
-    pendentes: number
-    xmls: number
+    emails: number
     emails_ignorados: number
   } | null
   /** Placar honesto: casados ÷ boletos DE VERDADE (lidos), não ÷ tudo. */
-  placar: { boletos_lidos: number; casados: number; pendentes: number } | null
+  placar: {
+    boletos_lidos: number
+    casados: number
+    pendentes: number
+    /** Quanto dinheiro está PARADO na fila esperando decisão (centavos). */
+    parado_centavos: number
+    /** Itens da fila com valor impossível (leitura falsa) — a tela declara. */
+    valores_ilegiveis: number
+  } | null
   /** Emails barrados por remetente (CT-e do multicte etc.) — só informativo. */
   barrados: BoletoBarrado[]
-  casados: AnexoEmail[]
-  avaliar: AnexoEmail[]
-  /** Guias de tributo (GNRE/DARF/DAS…) — balde próprio, não é boleto de fornecedor */
-  guias: AnexoEmail[]
-  /** Fase 6: fatura/nota que chegou só como LINK (email sem anexo) */
-  links: AnexoEmail[]
-  /** Notas fiscais que chegaram por email e NÃO estão no sistema (NFS-e etc.) */
-  notas_email: AnexoEmail[]
-  xmls: AnexoEmail[]
-  descartados: AnexoEmail[]
   /** Quantos anexos em cada seção (pros títulos, sem baixar as listas).
    *  São COUNT de verdade no servidor — não a contagem de uma fatia. */
   contagens: {

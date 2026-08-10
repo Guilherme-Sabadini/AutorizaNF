@@ -95,6 +95,10 @@ async function resgatarSemAgendamento(db: D1Database, agoraIso: string): Promise
           WHERE n.status = 'recebida' AND n.descartada = 0
             AND n.enviar_em IS NULL AND COALESCE(n.envio_cancelado, 0) = 0
             AND n.gestor_id IS NOT NULL AND n.rota_estoque = 0
+            -- carga/guia NUNCA vai pra aprovador (10/08: foi este resgate que
+            -- mandou as notas de carga da JBS — R$ 592 mil — pra fila de um
+            -- gestor; o envio manual já barrava, o automático não)
+            AND COALESCE(n.classe, 'nota') NOT IN ('carga', 'guia')
             AND (f.estado IS NULL OR f.estado NOT IN ('bloqueado', 'inativo'))
           ORDER BY n.criada_em ASC
           LIMIT ?`
@@ -172,6 +176,7 @@ export async function enviarAgendados(env: {
       WHERE n.enviar_em IS NOT NULL AND n.enviar_em <= ?
         AND n.status = 'recebida' AND n.descartada = 0
         AND n.gestor_id IS NOT NULL AND n.rota_estoque = 0
+        AND COALESCE(n.classe, 'nota') NOT IN ('carga', 'guia')
       ORDER BY n.enviar_em
       LIMIT ?`
   )

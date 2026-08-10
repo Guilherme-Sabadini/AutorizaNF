@@ -226,6 +226,87 @@ teste('texto vazio -> nao e posto', textoIndicaPostoDeCombustivel(null), false);
 // (a exceção de ESTOQUE por valor — posto detectado mas > R$ 5.500 entra — fica
 // no CHAMADOR, que conhece o valor; a função só diz "o texto é de posto?")
 
+// ---- 10/08/2026 (2º round do incidente): posto que escapava + carga em PDF ----
+import { pdfIndicaCargaTransportada } from '../src/lib/filtro-nfe.ts';
+import { normalizarCnpjValido } from '../src/lib/cnpj.ts';
+
+// A NOSSA empresa nunca é emitente de compra — o regex de emergência pegava o
+// "DEST/REME: BARBIERI..." do canhoto como nome do emitente e o filtro de
+// posto ficava cego (7 comprinhas de posto entraram assim).
+teste('nome nosso nunca e emitente (S/A)', nomeEmitenteConfiavel('BARBIERI TRANSPORTES S/A'), false);
+teste('nome nosso nunca e emitente (SA)', nomeEmitenteConfiavel('BARBIERI TRANSPORTES SA'), false);
+teste('nome nosso nunca e emitente (espaco no meio)', nomeEmitenteConfiavel('BARBIERI TRANSPORTES S /A'), false);
+teste('Blue tambem e nosso', nomeEmitenteConfiavel('BLUE TRANSPORTES LTDA'), false);
+
+// Recorte REAL do Posto Sol da Dutra: "DIESEL ORIGINAL IPIRANGA" não casava
+// com os padrões antigos (OLEO DIESEL / DIESEL S10) e a comprinha entrou.
+const danfePostoSolReal = `POSTO SOL DA DUTRA LTDA ROD PRESIDENTE DUTRA KM, 304 - PARAISO
+DADOS DOS PRODUTOS / SERVIÇOS 4 820101012 DIESEL ORIGINAL IPIRANGA 76,90 27101921
+CÓD. PROD. CÓD. ANP DESCRIÇÃO DO PRODUTO/SERVIÇO`;
+teste('DANFE real Posto Sol (DIESEL ORIGINAL) -> posto', textoIndicaPostoDeCombustivel(danfePostoSolReal), true);
+
+// Recorte REAL do W L VISANI (posto de estrada SEM a palavra posto no nome):
+// a coluna "CÓD. ANP" é a assinatura de bomba que nenhuma nota de peça tem.
+const danfeVisaniReal = `W L VISANI LTDA RODOVIA BR 158 SN - KM 143, SN - ZONA RURAL
+32 BIOAR ARLA 32 GRANEL - L T 4,88 31021010 000 5929 L 10,018 2,79
+CÓD. PROD. CÓD. ANP DESCRIÇÃO DO PRODUTO/SERVIÇO PLACA: UDA0G20 KM: 63437 MOTORISTA: CARLOS`;
+teste('DANFE real W L Visani (sem "posto" no nome, com COD ANP) -> posto', textoIndicaPostoDeCombustivel(danfeVisaniReal), true);
+// ...mas nota de peças que cita diesel SEM marca de posto/ANP continua entrando
+teste(
+  'peca com "filtro diesel" sem marca de posto -> NAO e posto',
+  textoIndicaPostoDeCombustivel('PRATAO COMERCIO DE PECAS LTDA\nFILTRO DIESEL MOTOR MB'),
+  false,
+);
+
+// CARGA TRANSPORTADA em PDF — recorte REAL do DANFE da JBS de R$ 298 mil que
+// foi parar na fila do gestor: destinatário SEARA (cliente), Barbieri só no
+// quadro do transportador.
+const danfeJbsCargaReal = `SEARA ALIMENTOS LTDA OSASCO INDUSTRIAL ANHANGUERA 06276190 SP
+AV DAS COMUNICACOES - 333 02.914.460/0281-60 CÁLCULO DO IMPOSTO TRANSPORTADOR/VOLUMES TRANSPORTADOS
+298.854,17 BARBIERI TRANSPORTES SA ROD BR 163364 MT SN VARZEA GRANDE MT 07.063.949/0008-56 139083600
+FATURA DESTINATÁRIO / REMETENTE DESCRIÇÃO DO PRODUTO / SERVIÇO CÓDIGO UND COM QTDE COM NCM/SH
+NATUREZA DA OPERAÇÃO VENDA PROD DO ESTABELEC 02.916.265/0047-42 JBS SA RECORTE BOV CONG`;
+teste(
+  'DANFE real da JBS (Barbieri so transportadora) -> carga',
+  pdfIndicaCargaTransportada(danfeJbsCargaReal, '02916265004742', { cnpjValido: normalizarCnpjValido }),
+  true,
+);
+// COMPRA de verdade (recorte real do Posto 44): nosso CNPJ/nome logo depois
+// do marcador de destinatário -> NUNCA acusa carga.
+const danfeCompraReal = `RECEBEMOS DE POSTO 44 INTERNACIONAL COMERCIO DE COMBUSTIVEIS LTDA OS PRODUTOS
+DEST/REME: BARBIERI TRANSPORTES SA VALOR TOTAL: 1.892,03
+DESTINATÁRIO / REMETENTE NOME/RAZÃO SOCIAL: BARBIERI TRANSPORTES SA CNPJ/CPF: 07.063.949/0011-51`;
+teste(
+  'DANFE de compra (Barbieri no destinatario) -> NAO e carga',
+  pdfIndicaCargaTransportada(danfeCompraReal, '41876743000107', { cnpjValido: normalizarCnpjValido }),
+  false,
+);
+// Canhoto com "DE ST/REME:" (espaço no meio, emissor real) também confirma compra
+const canhotoEspacado = `DE ST/REME: BARBIERI TRANSPORTES S/A VALOR TOTAL: 393,15
+DESTINATÁRIO / REMETENTE NOME/RAZÃO SOCIAL: BARBIERI TRANSPORTES S/A CNPJ/CPF: 07.063.949/0002-60`;
+teste(
+  'canhoto "DE ST/REME" -> NAO e carga',
+  pdfIndicaCargaTransportada(canhotoEspacado, '06012414000460', { cnpjValido: normalizarCnpjValido }),
+  false,
+);
+// NFS-e / fatura (sem marcador de destinatário de DANFE) -> a regra não opina
+teste(
+  'NFS-e sem marcador -> NAO e carga',
+  pdfIndicaCargaTransportada('NOTA FISCAL DE SERVICO ELETRONICA PRESTADOR X TOMADOR BARBIERI 07.063.949/0001-80', null, { cnpjValido: normalizarCnpjValido }),
+  false,
+);
+// Sem TERCEIRO CNPJ (só emitente + nós, e nós LONGE do marcador) -> na
+// dúvida, NAO acusa — falso negativo é preferível a derrubar compra legítima.
+teste(
+  'sem terceiro CNPJ -> NAO e carga',
+  pdfIndicaCargaTransportada(
+    `DESTINATÁRIO / REMETENTE DESCRIÇÃO DO PRODUTO ${'X '.repeat(200)} 07.063.949/0008-56 e o emitente 02.916.265/0047-42`,
+    '02916265004742',
+    { cnpjValido: normalizarCnpjValido },
+  ),
+  false,
+);
+
 console.log(`
 Filtro NF-e: ${passou} passaram, ${falhou} falharam.`);
 if (falhou > 0) process.exit(1);

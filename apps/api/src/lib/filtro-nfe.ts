@@ -126,6 +126,14 @@ export function nomeEmitenteConfiavel(nome: string | null | undefined): boolean 
   const n = normalizar(cru);
   // Nome de empresa não é rótulo de formulário nem endereço.
   if (LIXO_DE_DANFE.test(n)) return false;
+  // ⚠️ A NOSSA empresa NUNCA é o emitente de uma compra (10/08, 2º round do
+  // incidente): com a IA fora do ar, o regex de emergência pegava o
+  // "DEST/REME: BARBIERI TRANSPORTES S/A" do canhoto do DANFE como nome do
+  // EMITENTE — e "BARBIERI TRANSPORTES" passa em toda peneira porque parece
+  // nome legítimo (e tem "TRANSPORTES", o veto do filtro de posto). Resultado
+  // real: 7 comprinhas de POSTO entraram com nome "Barbieri" e o filtro de
+  // combustível cego. Nome nosso como emitente = extração errada, sempre.
+  if (/\bBARBIERI\b/.test(n) || /\bBLUE\s*TRANSPORTES?\b/.test(n)) return false;
   // Precisa ter letra de verdade; "0 - 76/12" não é nome.
   const letras = (n.match(/[A-Z]/g) ?? []).length;
   if (letras < 4) return false;
@@ -150,19 +158,98 @@ export function textoIndicaPostoDeCombustivel(texto: string | null | undefined):
   // destinatário de todo documento) — o veto anularia a função exatamente nos
   // PDFs do incidente (provado com os DANFEs reais da Rede Marajó). A proteção
   // da oficina "POSTO DE MOLAS" vira lookahead na própria palavra.
+  //
+  // 10/08 (2º round): além do nome, a ASSINATURA DE BOMBA — os cupons de
+  // posto (Linx AutoSystem etc.) trazem coluna "CÓD. ANP" e campos
+  // nBico/nBomba/vEncIni que NENHUM outro documento tem. Foi o que pegou o
+  // "W L VISANI LTDA" (posto de estrada SEM a palavra posto/combustível no
+  // nome) vendendo arla na bomba.
   const marcaDePosto =
     /\bAUTO ?POSTOS?\b/.test(t) ||
     /\bREDE DE POSTOS?\b/.test(t) ||
     /\bPOSTOS?\b(?!\s+DE\s+(MOLAS?|SERVICOS?))/.test(t) ||
-    /\bCOMBUSTIVE(L|IS)\b/.test(t);
+    /\bCOMBUSTIVE(L|IS)\b/.test(t) ||
+    /\bCOD\.? ?ANP\b/.test(t) ||
+    /\bN ?BICO\b|\bN ?BOMBA\b|\bVENCINI\b/.test(t.replace(/[^A-Z0-9 ]/g, ''));
   if (!marcaDePosto) return false;
+  // Produto por PALAVRA-CHAVE ampla (10/08): "DIESEL ORIGINAL IPIRANGA" não
+  // casava com "OLEO DIESEL"/"DIESEL S10" e a comprinha de posto entrava. Com
+  // a marca de posto exigida JUNTO, a palavra solta é segura — nota de peças
+  // que cita "filtro diesel" não tem marca de posto nem coluna ANP.
   const produto =
-    /\bOLEO DIESEL\b/.test(t) ||
-    /\bDIESEL (B ?)?S ?-?(10|500)\b/.test(t) ||
-    /\bARLA ?-? ?32\b/.test(t) ||
-    /\bGASOLINA (COMUM|ADITIVADA)\b/.test(t) ||
-    /\bETANOL (HIDRATADO|COMUM)\b/.test(t);
+    /\bDIESEL\b/.test(t) ||
+    /\bARLA\b/.test(t) ||
+    /\bGASOLINA\b/.test(t) ||
+    /\bETANOL\b/.test(t);
   return produto;
+}
+
+/**
+ * O PDF é uma NF-e de CARGA TRANSPORTADA (a Barbieri é só a TRANSPORTADORA)?
+ * (10/08/2026 — o furo que pôs a JBS de R$ 298 mil na fila do gestor.)
+ *
+ * O caminho do XML barra carga pelo DESTINATÁRIO (dest/CNPJ fora da raiz do
+ * grupo); o caminho do PDF não tinha como — e a trava "é nosso"
+ * (ehPagadorBarbieri) PASSA em todo DANFE de carga, porque a Barbieri está
+ * impressa no quadro TRANSPORTADOR. Regra, provada com os PDFs reais:
+ *
+ *   - Todo DANFE tem o marcador de destinatário ("DESTINATÁRIO / REMETENTE"
+ *     no corpo e/ou "DEST/REME:" no canhoto).
+ *   - Numa COMPRA nossa, o nosso CNPJ (raiz 07063949) ou o nosso nome aparece
+ *     LOGO DEPOIS de um desses marcadores (é o campo do destinatário).
+ *   - Numa CARGA, depois dos marcadores vem o CLIENTE — o nosso CNPJ só
+ *     aparece longe, no quadro do transportador.
+ *
+ * Só acusa carga com as TRÊS provas juntas: (1) existe marcador de
+ * destinatário, (2) nenhum nosso perto de marcador nenhum, (3) existe um
+ * TERCEIRO CNPJ válido no documento (nem nosso, nem da raiz do emitente) —
+ * o cliente. Na dúvida, NÃO acusa (falso negativo é preferível a derrubar
+ * compra legítima; quem acusar errado fica na área Boletos, recuperável).
+ */
+export function pdfIndicaCargaTransportada(
+  texto: string | null | undefined,
+  emitenteCnpj: string | null | undefined,
+  opts?: {
+    /** raiz do CNPJ do grupo (default Barbieri) */
+    raizPropria?: string;
+    /** valida DV do CNPJ — injetado pra manter este módulo autocontido */
+    cnpjValido?: (bruto: string) => string | null;
+  }
+): boolean {
+  if (!texto) return false;
+  const raiz = opts?.raizPropria ?? '07063949';
+  const t = normalizar(texto);
+
+  // (1) marcadores de destinatário — sem eles não é DANFE, não opina.
+  // "DE\s?ST" porque o canhoto real sai "DE ST/REME:" (espaço no meio) em
+  // alguns emissores — visto no PDF do Posto Sol da Dutra.
+  const marcadores = [...t.matchAll(/DE\s?ST\s?\/?\s?REME|DESTINATARIO/g)];
+  if (marcadores.length === 0) return false;
+
+  // (2) nosso CNPJ/nome PERTO de algum marcador = compra confirmada
+  const JANELA = 320;
+  for (const m of marcadores) {
+    const trecho = t.slice(m.index ?? 0, (m.index ?? 0) + JANELA);
+    if (trecho.replace(/\D/g, '').includes(raiz)) return false;
+    if (/\bBARBIERI\b/.test(trecho) || /\bBLUE\s*TRANSPORTES?\b/.test(trecho)) return false;
+  }
+
+  // O nosso CNPJ precisa existir em ALGUM lugar (é o que fez o doc passar na
+  // trava "é nosso" — como transportador); sem ele, o doc nem é nosso assunto.
+  if (!t.replace(/\D/g, '').includes(raiz)) return false;
+
+  // (3) um TERCEIRO CNPJ válido (o cliente) — nem nosso, nem da raiz do emitente
+  const emitenteRaiz = (emitenteCnpj ?? '').replace(/\D/g, '').slice(0, 8) || null;
+  const achados = texto.match(/(?<!\d)\d{2}\.?\d{3}\.?\d{3}\/?\d{4}-?\d{2}(?!\d)/g) ?? [];
+  for (const bruto of achados) {
+    const c = opts?.cnpjValido ? opts.cnpjValido(bruto) : bruto.replace(/\D/g, '');
+    if (!c) continue;
+    const r = c.slice(0, 8);
+    if (r === raiz) continue;
+    if (emitenteRaiz && r === emitenteRaiz) continue;
+    return true;
+  }
+  return false;
 }
 
 export type ResultadoFiltro = {

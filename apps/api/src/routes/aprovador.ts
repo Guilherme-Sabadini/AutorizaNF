@@ -278,6 +278,11 @@ aprovadorRouter.post('/:token/fila', async (c) => {
        -- caindo na fila a pagar. Eram 34 notas / R$ 2,26 mi em produção.
        AND n.descartada = 0
        AND NOT (n.rota_estoque = 1 OR COALESCE(f.rota_estoque, 0) = 1)
+       -- Carga transportada e guia de tributo NUNCA são decisão de aprovador
+       -- (10/08: 3 notas de carga da JBS — R$ 592 mil — estavam nesta fila
+       -- porque a classe não era filtrada aqui; um toque em Autorizar e iam
+       -- pra fila a pagar).
+       AND COALESCE(n.classe, 'nota') NOT IN ('carga', 'guia')
      ORDER BY n.criada_em ASC`
   )
     .bind(gestor.id)
@@ -417,12 +422,17 @@ aprovadorRouter.post('/:token/responder', async (c) => {
   // A nota tem que ser DO aprovador do link, estar pendente e NÃO estar
   // descartada (a lixeira do admin tira a nota do fluxo — ver a fila acima).
   const nota = await c.env.DB.prepare(
-    'SELECT id, gestor_id, status, descartada FROM notas WHERE id = ?'
+    'SELECT id, gestor_id, status, descartada, classe FROM notas WHERE id = ?'
   )
     .bind(notaId)
-    .first<{ id: string; gestor_id: string | null; status: string; descartada: number }>();
+    .first<{ id: string; gestor_id: string | null; status: string; descartada: number; classe: string | null }>();
   if (!nota || !nota.gestor_id || nota.gestor_id !== gestor.id || nota.descartada === 1) {
     return c.json({ ok: false, erro: 'Esta nota não faz parte da sua fila.' }, 404);
+  }
+  // Carga/guia nunca é decisão de aprovador (10/08) — mesmo por página aberta
+  // antes do conserto, responder é recusado.
+  if (['carga', 'guia'].includes(nota.classe ?? 'nota')) {
+    return c.json({ ok: false, erro: 'Esta nota não é de aprovação (carga/tributo) — o escritório trata.' }, 404);
   }
 
   const agora = new Date().toISOString();

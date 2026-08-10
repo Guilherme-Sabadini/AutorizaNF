@@ -407,6 +407,9 @@ publicoRouter.post('/:token/fila', async (c) => {
      FROM notas n
      LEFT JOIN fornecedores f ON f.cnpj = n.emitente_cnpj
      WHERE n.gestor_id = ? AND n.status = 'enviada_gestor'
+       -- Carga/guia fora da fila do gestor (10/08 — mesma regra da página
+       -- fixa /p/: classe de documento que não é decisão de aprovador).
+       AND COALESCE(n.classe, 'nota') NOT IN ('carga', 'guia')
      ORDER BY n.criada_em ASC`
   )
     .bind(linha.gestor_id)
@@ -583,12 +586,17 @@ publicoRouter.post('/:token/responder', async (c) => {
   // A nota tem que ser DO MESMO gestor do link e estar pendente. A transição
   // é atômica (WHERE status='enviada_gestor'): se já foi respondida, changes=0.
   const nota = await c.env.DB.prepare(
-    'SELECT id, gestor_id, status, itens_json FROM notas WHERE id = ?'
+    'SELECT id, gestor_id, status, itens_json, classe FROM notas WHERE id = ?'
   )
     .bind(notaId)
-    .first<{ id: string; gestor_id: string | null; status: string; itens_json: string | null }>();
+    .first<{ id: string; gestor_id: string | null; status: string; itens_json: string | null; classe: string | null }>();
   if (!nota || !linha.gestor_id || nota.gestor_id !== linha.gestor_id) {
     return c.json({ ok: false, erro: 'Esta nota não faz parte da sua fila.' }, 404);
+  }
+  // Carga/guia nunca é decisão de aprovador (10/08) — mesmo que uma página
+  // aberta antes do conserto ainda mostre a nota, responder é recusado.
+  if (['carga', 'guia'].includes(nota.classe ?? 'nota')) {
+    return c.json({ ok: false, erro: 'Esta nota não é de aprovação (carga/tributo) — o escritório trata.' }, 404);
   }
   if (nota.status !== 'enviada_gestor') {
     return c.json({ ok: false, erro: 'Esta nota já foi respondida.', situacao: 'respondida' }, 409);

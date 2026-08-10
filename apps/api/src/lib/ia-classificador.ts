@@ -336,16 +336,18 @@ export async function talvezAutoDescartar(
     .bind(hash, ...RESULTADOS_PARA_SOMBRA)
     .run();
   if ((r.meta?.changes ?? 0) === 0) return false; // já mudou de estado no meio-tempo
-  // Arquiva o aviso "boleto pendente" que o ilegível gerou (senão fica órfão no
-  // sino). Mesma query do arquivarAvisoPendenteDoEmail (copiada aqui pra não
-  // criar ciclo de import com email-boletos). D1 limita o LIKE a 50 bytes → só
-  // o UUID entre % (38) cabe.
+  // Arquiva o aviso "boleto pendente" DESTE anexo (senão fica órfão no sino).
+  // Por HASH no payload — arquivar por email (o desenho antigo) derrubava os
+  // avisos dos OUTROS boletos do mesmo email. Query copiada de
+  // arquivarAvisoPendenteDoAnexo (email-boletos) pra não criar ciclo de import.
+  void emailId; // mantido na assinatura pros chamadores; a identidade é o hash
   await db
     .prepare(
       `UPDATE avisos SET status = 'ignorado', lido = 1
-        WHERE tipo = 'boleto_pendente' AND status = 'aberto' AND chave LIKE ?`
+        WHERE tipo = 'boleto_pendente' AND status = 'aberto'
+          AND json_extract(payload, '$.hash') = ?`
     )
-    .bind(`%${emailId}%`)
+    .bind(hash)
     .run();
   return true;
 }

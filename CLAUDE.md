@@ -4450,6 +4450,125 @@ aceita localhost:3000, localhost:5173 e *.autorizanf.pages.dev).
     Descartados direto — mesmo destino, custo zero).
   - ⚠️ O crédito da Anthropic segue ZERADO — recarregar é ação do Guilherme;
     quando voltar, o gasto entra já freado e visível no painel.
+- [x] **Área Boletos — FAIXA 1 dos consertos (a tela volta a dizer a verdade)**
+  *(10/08/2026 — NO AR; SEM migration; API + Pages `--branch=main`, bundle
+  `index-BKgKzXvR.js` conferido no ar. Base: ANALISE_BOLETOS_2026-08-10.md na
+  raiz do repo principal — auditoria com 2 agentes + números de produção)*:
+  - **🔴 C1 — 125 de 134 pendências INVISÍVEIS na tela**: o filtro da seção
+    "Precisa de você" usava `classe_sugerida IN (...) AND confianca >= 85`
+    sem COALESCE — com o freio de custo (10/08) todo anexo novo nasce com
+    classe NULL, e em SQL `NOT (NULL)` EXCLUI a linha das DUAS seções
+    (precisa E descartados). Corrigido com COALESCE em `routes/emails.ts`
+    (NAO_E_BOLETO) e no mesmo padrão em `routes/notas.ts` (boleto solto no
+    "Baixar organizado"). **Regra que fica: filtro SQL sobre coluna anulável
+    SEMPRE com COALESCE** — a lógica de 3 valores esconde linha em silêncio.
+  - **🔴 C4+C5 — sino cobrando fantasma** (157 avisos abertos pra 134
+    pendências): `avisoPendente` não gravava payload e o arquivamento buscava
+    `json_extract(payload,'$.hash')` (nunca casava = aviso eterno); os outros
+    pontos arquivavam por `chave LIKE %email_id%` (resolver 1 boleto matava
+    os avisos dos irmãos do mesmo email). Agora o aviso nasce com
+    `payload:{hash}` e TODO arquivamento é cirúrgico por hash
+    (`arquivarAvisoPendenteDoAnexo` substituiu o `...DoEmail`; ia-classificador
+    idem). Provado no e2e: descartar o boleto A arquivou SÓ o aviso do A.
+  - **🔴 C7 — anexo órfão travado**: `emails_recebidos` agora é gravado ANTES
+    do laço de anexos (crash no meio não órfã mais ninguém; o fecho vira
+    UPDATE) e o guard `carregarAnexo` virou LEFT JOIN (órfão legado responde
+    às ações — provado no e2e: descartar anexo de email inexistente = 200).
+  - **C9 (front)**: `isError` + "Tentar de novo" por seção (falha de rede não
+    vira mais "nada esperando por você"); onError em TODAS as mutations;
+    clamp de paginação (página presa no vazio volta sozinha); invalidations
+    completas (['notas'], ['mesa'], ['nota', id] — casar boleto e abrir a
+    nota mostrava cache velho sem o boleto); checkbox "bloquear fornecedor"
+    reseta no cancelar.
+  - **I1/I2 — a fila decide por urgência**: seção "precisa" ordena por
+    VENCIMENTO (quem vence primeiro no topo; ilegível não vai mais pro fim),
+    chip de vencimento colorido na linha, NOME do fornecedor (JOIN novo em
+    fornecedores) ao lado do CNPJ, e o PLACAR que o servidor já mandava
+    finalmente na tela (R$ parado esperando decisão + lidos/casados/
+    pendentes + valores ilegíveis). Tipo `AreaBoletos` corrigido pra resposta
+    REAL (declarava listas que o resumo não manda — a classe do incidente de
+    tela branca de 30/07). Guarda `hasOwnProperty` no `?secao=` (500 por
+    `?secao=constructor`). `reavaliarPendenciasAntigas` ganhou ORDER BY (não
+    re-varre as mesmas 200 linhas) e `reprocessarOrfaos` grava notas_json +
+    guarda de corrida + arquiva o aviso por hash.
+  - **Produção**: avisos órfãos… (a poda dos 157 ficou ABSORVIDA pela
+    limpeza de intrusos abaixo + o arquivamento por hash daqui pra frente;
+    os avisos antigos sem payload não são arquivháveis por ação — vão sendo
+    resolvidos/ignorados na tela). Validado: 23/23 suítes, tsc API+web, e2e
+    local completo (seed + wrangler dev + curl: pendência com classe NULL
+    aparece, ordenação por vencimento, nome do fornecedor, placar, descarte
+    cirúrgico do aviso, órfão respondendo, email registrado antes do laço).
+- [x] **🔴 INTRUSOS NA ÁREA DE NOTAS — 23 removidas + 5 cortes pela raiz**
+  *(10/08/2026 — NO AR; SEM migration; API + Pages. Pedido do Guilherme:
+  "vejo diversas coisas que não são do meu interesse — retire-as, entenda o
+  porquê entraram e corte pela raiz")*. Todas entraram pelo caminho
+  `nota-pdf-email` (PDF do boletos@ vira nota). Causas PROVADAS baixando os
+  PDFs reais do R2 e rodando os detectores contra eles:
+  - **O que entrou e por quê:**
+    1. **8 notas de CARGA (JBS ×7 + Alimentos Estrela, R$ 673 mil no total,
+       quase todas na fila de gestor, 1 já autorizada)**: no DANFE de carga a
+       Barbieri está impressa no quadro TRANSPORTADOR — é exatamente isso que
+       fazia o doc passar na trava "é nosso" (`ehPagadorBarbieri`). O caminho
+       do XML barra pelo dest/CNPJ; o do PDF não tinha equivalente. E as que
+       ganharam `classe='carga'` foram pra fila mesmo assim porque a JANELA
+       DE ENVIO (cron 10 min) e as filas /p/ e /a/ não filtravam classe.
+    2. **11 comprinhas de POSTO com nome "BARBIERI TRANSPORTES"/"ADA 1"**:
+       IA sem crédito → o regex de emergência pegou o "DEST/REME: BARBIERI…"
+       do canhoto como NOME DO EMITENTE — que passa em toda peneira (parece
+       legítimo e tem "TRANSPORTES", o veto do filtro de posto). O detector
+       de posto por texto também falhava: "DIESEL ORIGINAL IPIRANGA" não
+       casava com os padrões antigos, e o posto W L VISANI/a Marajó de Belém
+       (VAZ, OLIVEIRA & CRUZ) nem têm "posto" no nome.
+    3. **1 GUIA DE ARRECADAÇÃO (GA/Banrisul, ICMS R$ 4.001,63)** virou
+       "nota" na fila do gestor — a GA por extenso não estava na lista do
+       `identificarGuiaTributo` (só GNRE/DARF/DAS/GPS/FGTS/DAE/GARE).
+    4. **2 "RESUMOS DE EMBARQUES (Prévia)" da Allianz** viraram notas de
+       R$ 12.872,63 SEM CNPJ nenhum de emitente — não havia exigência de
+       CNPJ pra criar nota por PDF.
+    5. **Nome-lixo repovoado pelo CADASTRO**: o fallback `nomeDoCadastro`
+       devolvia nome contaminado (aprendido antes da peneira de 08/08) sem
+       re-peneirar — a DR COMERCIO entrou com "…Município/CEP…" DEPOIS do
+       deploy da peneira.
+  - **Cortes pela raiz (5, todos com teste):**
+    1. `nomeEmitenteConfiavel` rejeita BARBIERI/BLUE TRANSPORTES — a NOSSA
+       empresa nunca é emitente de compra (filtro-nfe.ts).
+    2. `textoIndicaPostoDeCombustivel` ampliado: produto por palavra solta
+       (DIESEL/ARLA/GASOLINA/ETANOL — seguro porque a marca de posto é
+       exigida JUNTO) + assinatura de bomba ("CÓD. ANP", nBico/nBomba/
+       vEncIni) que pega posto sem "posto" no nome.
+    3. **`pdfIndicaCargaTransportada` (novo)**: âncoras de texto — marcador
+       de destinatário (DESTINATÁRIO/DEST/REME, inclusive "DE ST/REME" com
+       espaço) SEM nós na janela de 320 chars + nosso CNPJ em outro lugar
+       (transportador) + um TERCEIRO CNPJ válido (o cliente) = carga →
+       'ignorada' (fica na área Boletos, recuperável). Na dúvida NÃO acusa.
+       Só roda em NF-e (tem chave). Provado com os PDFs reais: JBS = carga;
+       as 3 compras de posto e PSV/Codema = NÃO carga.
+    4. `ingestorPdfNota` exige **CNPJ de emitente válido** (prévia/resumo
+       nunca vira nota) + checa `identificarGuiaTributo` (2ª rede) + peneira
+       no nome vindo do CADASTRO; `identificarGuiaTributo` ganhou "GUIA DE
+       ARRECADAÇÃO" por extenso.
+    5. **classe carga/guia NUNCA vai pra aprovador**: excluída da janela de
+       envio (resgate + envio), das filas /p/ e /a/, e recusada no /responder
+       das duas páginas (cinto pra página aberta antiga).
+  - **Produção limpa** (backup completo em JSON no scratchpad ANTES;
+    breadcrumbs `user_agent='limpeza-intrusos-2026-08-10'`): **23 notas →
+    lixeira** (8 carga + 11 posto + 1 guia + 2 prévias + 1 carga JBS antiga
+    já autorizada), **6 nomes de nota corrigidos** (Mariane ×4, DR Comercio
+    ×2 — fornecedores REAIS, só o nome estava contaminado), **2 cadastros
+    corrigidos** (DR Comercio; Posto Sol da Dutra que estava gravado como
+    "BARBIERI TRANSPORTES S/A") e **4 CNPJs de posto com
+    `descartar_importacao=1`** (Posto Sol da Dutra, Posto 44 Internacional,
+    W L Visani, VAZ/Marajó Belém). Verificado depois: 0 carga viva, 0 posto
+    vivo, 0 nome-lixo (os "16 restantes" eram COMUNICAÇÃO casando em
+    `%Munic%` — falso alarme), 4 postos bloqueados. ⚠️ Achado de método: a
+    "compra legítima" VAZ OLIVEIRA & CRUZ que minha triagem manual ia manter
+    era a Rede Marajó de Belém vendendo arla — o detector novo pegou; máquina
+    validada contra PDF real > olhômetro.
+  - **Validado:** 90 verificações no testa-filtro-nfe (10 novas com os
+    TEXTOS REAIS dos PDFs) + 86 no testa-boleto (2 da GA), 23/23 suítes, tsc
+    API+web, prova com 8 PDFs intrusos (8/8 vereditos certos) + 3 compras
+    legítimas (PSV/Codema/— nenhuma derrubada), deploy API + Pages, health/db
+    200 (9 gestores).
 - [ ] **Depois:** repositório GitHub + CI/CD (ainda não criado — só git
   local).
 

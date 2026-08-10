@@ -57,6 +57,27 @@ function rotulo(r: string | null): string {
   return ROTULO_RESULTADO[r] ?? r
 }
 
+/** Chip de urgência do vencimento — o dado nº 1 pra decidir a fila. Régua do
+ *  semáforo da casa: vencido/hoje = vermelho, ≤3 dias vermelho claro, ≤7 âmbar. */
+function ChipVencimento({ venc }: { venc: string | null }) {
+  if (!venc) return null
+  const hoje = new Date()
+  hoje.setHours(0, 0, 0, 0)
+  const dias = Math.round((new Date(`${venc}T00:00:00`).getTime() - hoje.getTime()) / 86_400_000)
+  const cor =
+    dias < 0
+      ? 'bg-red-100 text-red-800'
+      : dias <= 3
+        ? 'bg-red-50 text-red-700'
+        : dias <= 7
+          ? 'bg-amber-100 text-amber-800'
+          : 'bg-[var(--fundo-sutil-2)] text-[var(--texto-2)]'
+  const texto = dias < 0 ? `venceu ${dataBr(venc)}` : dias === 0 ? 'vence HOJE' : `vence ${dataBr(venc)}`
+  return (
+    <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${cor}`}>{texto}</span>
+  )
+}
+
 function BotaoMini({
   onClick,
   children,
@@ -127,6 +148,13 @@ function ModalCasarBoleto({ a, onFechar }: { a: AnexoEmail; onFechar: () => void
       )
       void qc.invalidateQueries({ queryKey: ['emails'] })
       void qc.invalidateQueries({ queryKey: ['notas'] })
+      void qc.invalidateQueries({ queryKey: ['mesa'] })
+      // o DETALHE de cada nota casada ganhou vencimento/PDF — sem isto, abrir
+      // a nota pelo chip que acabou de aparecer mostrava o cache VELHO (sem o
+      // boleto) e parecia que o casamento não funcionou
+      for (const id of escolhidas.keys()) {
+        void qc.invalidateQueries({ queryKey: ['nota', id] })
+      }
       onFechar()
     },
     onError: (e) => toast.error(e instanceof Error ? e.message : 'Não foi possível casar.'),
@@ -290,13 +318,26 @@ function Linha({
     }
   }, [a.notas_json])
 
-  const invalidar = () => void qc.invalidateQueries({ queryKey: ['emails'] })
+  // As ações daqui ESCREVEM em notas (casar/reprocessar/ler-ia gravam
+  // vencimento e PDF, e até CRIAM nota) — sem invalidar ['notas']/['mesa'],
+  // a lista de Notas e a Mesa ficavam mentindo até um F5.
+  const invalidar = (notaId?: string | null) => {
+    void qc.invalidateQueries({ queryKey: ['emails'] })
+    void qc.invalidateQueries({ queryKey: ['notas'] })
+    void qc.invalidateQueries({ queryKey: ['mesa'] })
+    if (notaId) void qc.invalidateQueries({ queryKey: ['nota', notaId] })
+  }
+  // ⚠️ TODA mutation com onError: falha silenciosa (o backend devolve 400 com
+  // mensagens úteis) fazia o usuário clicar de novo achando que não pegou.
+  const erroToast = (e: unknown) =>
+    toast.error(e instanceof Error ? e.message : 'Não foi possível concluir a ação.')
   const excluir = useMutation({
     mutationFn: () => excluirAnexoEmail(a.hash),
     onSuccess: () => {
       toast.success('Excluído.')
       invalidar()
     },
+    onError: erroToast,
   })
   const reprocessar = useMutation({
     mutationFn: () => reprocessarAnexoEmail(a.hash),
@@ -306,8 +347,9 @@ function Linha({
           ? 'Casou com uma nota!'
           : `Reprocessado — resultado: ${rotulo(r.resultado)}.`,
       )
-      invalidar()
+      invalidar(r.nota_id)
     },
+    onError: erroToast,
   })
   // Freio de custo (10/08): com o fim da leitura automática de todo anexo,
   // este botão é o gasto SOB DEMANDA — a IA olha ESTE documento agora.
@@ -318,9 +360,9 @@ function Linha({
       else if (r.descartado) toast.success('A IA reconheceu um comprovante — foi pros descartados.')
       else if (r.classe) toast.success(`A IA classificou como "${r.classe}" (${r.confianca ?? '?'}%).`)
       else toast.info(r.detalhe ?? 'A IA olhou, mas não mudou nada.')
-      invalidar()
+      invalidar(r.nota_id)
     },
-    onError: (e) => toast.error((e as Error).message),
+    onError: erroToast,
   })
   const descartar = useMutation({
     mutationFn: () => descartarAnexoEmail(a.hash, bloquear),
@@ -331,8 +373,10 @@ function Linha({
           : 'Descartado.',
       )
       setConfirmando(null)
+      setBloquear(false)
       invalidar()
     },
+    onError: erroToast,
   })
 
   const ehXmlRow = a.resultado?.startsWith('xml') ?? false
@@ -379,10 +423,16 @@ function Linha({
           </p>
           <p className="mt-0.5 truncate text-xs text-[var(--texto-2)]" title={a.assunto ?? ''}>
             {a.assunto ?? '(sem assunto)'} · {a.remetente ?? ''} · {dataHoraBr(a.criado_em)}
-            {a.cnpj_beneficiario ? ` · beneficiário ${fmtCnpj(a.cnpj_beneficiario)}` : ''}
+            {a.cnpj_beneficiario
+              ? ` · ${a.beneficiario_nome ? `${a.beneficiario_nome} · ` : ''}${fmtCnpj(a.cnpj_beneficiario)}`
+              : ''}
           </p>
         </div>
         <span className="flex shrink-0 flex-wrap items-center gap-1.5">
+          {/* Vencimento na FILA (não só depois de casado): é o dado que decide
+              a urgência — sem ele, boleto vencendo amanhã parecia igual aos
+              outros. Casado já mostra a data no chip azul da NF. */}
+          {!a.resultado?.startsWith('casado') && <ChipVencimento venc={a.vencimento} />}
           <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${corChip}`}>
             {rotulo(a.resultado)}
           </span>
@@ -489,7 +539,16 @@ function Linha({
           <BotaoMini onClick={() => descartar.mutate()} tom="perigo" disabled={descartar.isPending}>
             {descartar.isPending ? 'Descartando…' : 'Confirmar'}
           </BotaoMini>
-          <BotaoMini onClick={() => setConfirmando(null)}>Cancelar</BotaoMini>
+          <BotaoMini
+            onClick={() => {
+              setConfirmando(null)
+              // cancelar TEM que desmarcar o bloqueio — senão o próximo
+              // "Confirmar" bloqueava o fornecedor sem intenção
+              setBloquear(false)
+            }}
+          >
+            Cancelar
+          </BotaoMini>
         </div>
       )}
 
@@ -512,10 +571,30 @@ function ListaSecao({
   vazio: string
 }) {
   const [pagina, setPagina] = useState(1)
-  const { data, isPending } = useSecaoBoletos(secao, pagina)
+  const { data, isPending, isError, refetch } = useSecaoBoletos(secao, pagina)
+
+  // Página presa no vazio: excluir/reprocessar os últimos itens da página 3
+  // deixava "nada aqui" SEM paginador (early-return abaixo) e sem volta a não
+  // ser F5. O clamp traz de volta pra última página que existe.
+  useEffect(() => {
+    const totalPaginas = Math.max(1, data?.paginacao?.total_paginas ?? 1)
+    if (data && pagina > totalPaginas) setPagina(totalPaginas)
+  }, [data, pagina])
 
   if (isPending) {
     return <div className="skeleton my-3 h-10 w-full" />
+  }
+  // Falha de rede NÃO pode virar "está tudo em dia" — numa tela cuja função é
+  // mostrar pendência, "falhei" e "não há nada" são coisas opostas.
+  if (isError) {
+    return (
+      <p className="py-4 text-sm text-red-700">
+        Não consegui carregar esta lista (pode ser a conexão).{' '}
+        <button type="button" onClick={() => void refetch()} className="font-semibold underline">
+          Tentar de novo
+        </button>
+      </p>
+    )
   }
   const itens = data?.itens ?? []
   if (itens.length === 0) {
@@ -551,6 +630,8 @@ export default function Boletos() {
       toast.success('Fornecedor desbloqueado — boletos dele voltam a ser avaliados.')
       void qc.invalidateQueries({ queryKey: ['emails'] })
     },
+    onError: (e) =>
+      toast.error(e instanceof Error ? e.message : 'Não foi possível desbloquear.'),
   })
 
   if (isPending) {
@@ -569,7 +650,7 @@ export default function Boletos() {
     return <div className="card p-8 text-center text-sm text-[var(--texto-2)]">Não consegui carregar a área de boletos.</div>
   }
 
-  const { contagens, resumo } = data
+  const { contagens, resumo, placar } = data
 
   return (
     <div className="animate-fade-in space-y-5">
@@ -579,10 +660,47 @@ export default function Boletos() {
           Tudo que chegou em <span className="font-medium">boletos@boletosbluetransportes.com</span>.
           O sistema lê a linha digitável e casa com a nota sozinho — email nunca aprova nem paga nada.
           {resumo && resumo.emails_ignorados > 0 && (
-            <> {resumo.emails_ignorados} email(s) de remetente de fora da empresa foram barrados sem abrir.</>
+            // honesto: com o funil aberto (06/08) ninguém é barrado por
+            // remetente — 'ignorado' hoje é email sem anexo/link aproveitável
+            <> {resumo.emails_ignorados} email(s) sem anexo aproveitável foram só registrados.</>
           )}
         </p>
       </div>
+
+      {/* PLACAR — o servidor sempre mandou estes números e a tela jogava
+          fora. "Tem R$ X parado esperando você" é o que ordena a atenção. */}
+      {placar && placar.boletos_lidos > 0 && (
+        <div className="card flex flex-wrap items-center gap-x-8 gap-y-3 p-4">
+          <div>
+            <p className="text-xs text-[var(--texto-2)]">Parado esperando decisão</p>
+            <p
+              className={`text-xl font-semibold ${
+                placar.parado_centavos > 0 ? 'text-amber-700' : 'text-[var(--texto)]'
+              }`}
+            >
+              {dinheiro(placar.parado_centavos)}
+            </p>
+          </div>
+          <div>
+            <p className="text-xs text-[var(--texto-2)]">Boletos lidos</p>
+            <p className="text-xl font-semibold text-[var(--texto)]">{placar.boletos_lidos}</p>
+          </div>
+          <div>
+            <p className="text-xs text-[var(--texto-2)]">Casaram sozinhos</p>
+            <p className="text-xl font-semibold text-green-700">{placar.casados}</p>
+          </div>
+          <div>
+            <p className="text-xs text-[var(--texto-2)]">Esperando você</p>
+            <p className="text-xl font-semibold text-amber-700">{placar.pendentes}</p>
+          </div>
+          {placar.valores_ilegiveis > 0 && (
+            <p className="text-xs text-[var(--texto-2)]">
+              {placar.valores_ilegiveis} item(ns) com valor ilegível não entram na soma — abra o
+              arquivo pra conferir.
+            </p>
+          )}
+        </div>
+      )}
 
       {/* 1 — A FILA DE TRABALHO. Vem PRIMEIRO de propósito: é a única seção
              que espera decisão sua. Ordenada por DINHEIRO no servidor, e o que
@@ -597,7 +715,7 @@ export default function Boletos() {
           <p className="mt-1 text-xs text-[var(--texto-2)]">
             Boleto lido sem nota que case, e guias de tributo. Veja o arquivo, aponte a
             nota certa, reprocesse quando ela chegar, ou descarte — com a opção de
-            bloquear o fornecedor. Maior valor primeiro.
+            bloquear o fornecedor. Quem vence primeiro aparece no topo.
           </p>
         </div>
         <div className="divide-y divide-[var(--separador)] border-t border-[var(--separador)] px-5">

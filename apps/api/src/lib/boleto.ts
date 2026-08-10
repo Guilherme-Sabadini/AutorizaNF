@@ -228,6 +228,12 @@ export function identificarGuiaTributo(texto: string): GuiaTributo | null {
   if (/\bGARE\b/i.test(texto)) {
     return { tipo: 'gare', rotulo: 'GARE (tributo de SP)' };
   }
+  // "GUIA DE ARRECADAÇÃO" por extenso (10/08 — caso real: GA do Banrisul/RS,
+  // ICMS de R$ 4.001,63, que escapou da lista e virou "nota" na fila do
+  // gestor). Por extenso é inconfundível — nenhuma NF usa esse título.
+  if (/GUIA\s+DE\s+ARRECADA[ÇC][ÃA]O/i.test(texto)) {
+    return { tipo: 'dae', rotulo: 'Guia de arrecadação estadual' };
+  }
   return null;
 }
 
