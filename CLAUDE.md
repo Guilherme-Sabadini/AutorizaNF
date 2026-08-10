@@ -4388,6 +4388,68 @@ aceita localhost:3000, localhost:5173 e *.autorizanf.pages.dev).
     Billing) — sem ele, NFS-e municipal/fatura por PDF fica acumulando como
     'aguardando' (nada se perde; entra sozinho quando voltar) e o
     classificador/resumo ficam parados. Vale avaliar auto-reload de crédito.
+- [x] **FREIO DE CUSTO DA IA — "não quero mais a IA lendo todo doc do email"**
+  *(10/08/2026 — NO AR; migration **0075** aplicada e registrada no remoto
+  ANTES do deploy; API + Pages `--branch=main`, bundle `index-D-ny70eX.js`
+  conferido no ar. Decisões do Guilherme: modo "só documento nosso, 1
+  leitura, com teto"; resumo ✨ MANTIDO ligado)*. O inventário (agente
+  Explore) mediu o desperdício: 1 email/PDF disparava até **4 chamadas** (o
+  MESMO PDF em base64 pra IA 2×), toda FOTO custava 1 chamada de visão (90%
+  é comprovante de chapa), toda nota criada custava 1 resumo, cron 03:00
+  até ~80 chamadas/noite, sem teto nenhum. Corte estimado: **~80-90%**.
+  - **Migration 0075:** tabela `ia_gastos` (dia BR × finalidade × pesada) —
+    o contador. `lib/ia-orcamento.ts`: `registrarGastoIa` /
+    `orcamentoIaDisponivel` / `gastoDeHoje`. **O teto vale SÓ pras chamadas
+    PESADAS** (arquivo em base64); texto (resumo, categoria, XML) conta no
+    painel mas não bloqueia. Fail-open: pane de banco nunca trava o funil.
+  - **Configs novas:** `ia_teto_diario` (1-500, default 40) e
+    `ia_email_automatica` (default true; **false = modo "só no clique"**,
+    zero IA automática). PUT valida; GET devolve `ia_gasto_hoje`.
+  - **MORREU o bloco de sombra ao vivo** (email-boletos.ts): era ele que lia
+    toda foto e RE-lia todo PDF. Foto agora cai nos Descartados com 0 gasto.
+    `classificarSombraLote` saiu do cron (a rota manual /classificar-sombra
+    fica pra backfill). Auto-descarte/fatura por classificador só rodam no
+    botão manual agora.
+  - **`ingestorPdfNota` = regra primeiro, IA única e orçada:** passo 1 SEM
+    chave (DANFE pela chave + rótulos, DANFSe nacional) — resolveu = nota
+    com 0 IA (provado no e2e). Passo 2 só se: regra falhou/sem nome + texto
+    + `ehPagadorBarbieri` + toggle ligado + orçamento — e aí **1 chamada
+    máx.** (`analisarPdfFiscal` ganhou a opção `economico`: NFS-e usa direto
+    a ferramenta ampla; DANFE que falha não re-tenta). Cache SHA-256
+    (`analisarPdfComCache` movido pra `lib/analise-cache.ts`) agora cobre o
+    email também — mesmo arquivo nunca paga 2× em 24h. Barrado por
+    toggle/teto → **'aguardando'** (o cron re-tenta amanhã dentro do
+    orçamento novo). Preview/cadastro da UI mantêm o modo cheio.
+  - **Botão "Ler com IA"** (Sparkle) nas linhas pendentes/descartadas da
+    área Boletos → `POST /api/emails/anexo/:hash/ler-ia`: PDF vai pelo
+    ingestor com IA FORÇADA (ignora toggle e teto — clique humano); imagem
+    vai pro classificador + auto-descarte/fatura. Gasto registrado igual.
+  - **Painel em Configurações → Boletos por email:** "Hoje: X leituras de
+    documento (teto Y) · Z chamadas de texto" + toggle + campo do teto.
+    Texto desatualizado da seção ("só remetente da empresa") corrigido.
+  - **CONSERTO no meio (peneira por candidato):** o e2e pegou que a peneira
+    do nome (incidente 08/08) matava o fallback — `primeiroNomeEmpresa(depois)`
+    devolvia "DESTINATARIO BARBIERI...", a peneira zerava e o
+    `ultimoNomeEmpresa(antes)` (que tinha o nome CERTO) nunca rodava. Agora
+    a peneira vale POR candidato (`[depois, antes].find(confiavel)`).
+  - **Validado:** 23/23 suítes (`testa-orcamento` novo, 11 asserts com D1
+    falso + fail-open), tsc API+web; **e2e local 15/15** (wrangler dev +
+    rota email-teste, leituras/writes TUDO pela API — ⚠️ `wrangler d1
+    execute --local` concorrente com o dev server dá ECONNRESET): PUT
+    inválido 400×3, foto → 0 IA e Descartados, PDF por regra → nota com 0
+    IA e nome certo, PDF que precisa de IA (chave falsa) → EXATAMENTE 1
+    tentativa e pendente (não queimado), teto segura sem tentar, toggle OFF
+    zero, botão força +1 mesmo com toggle off; **UI no navegador** (vite +
+    sessão injetada): painel "Hoje: 12 leituras (teto 40) · 2 de texto"
+    batendo com o e2e, botão Sparkle em todas as pendências, rede 200.
+    `.dev.vars`/`.env.local` APAGADOS antes do build.
+  - **Consequências aceitas (declaradas):** a Triagem da IA para de crescer
+    sozinha (cresce pelo botão); primeira fatura de concessionária nova
+    entra como classe 'nota' (ensinar `classe_padrao` 1× no fornecedor);
+    foto de comprovante não é mais auto-descartada por IA (cai nos
+    Descartados direto — mesmo destino, custo zero).
+  - ⚠️ O crédito da Anthropic segue ZERADO — recarregar é ação do Guilherme;
+    quando voltar, o gasto entra já freado e visível no painel.
 - [ ] **Depois:** repositório GitHub + CI/CD (ainda não criado — só git
   local).
 
