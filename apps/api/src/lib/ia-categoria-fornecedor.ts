@@ -29,6 +29,7 @@
 // (node --experimental-strip-types) NÃO reescreve o caminho, e sem ela a suíte
 // quebra com ERR_MODULE_NOT_FOUND (o deploy passaria — o esbuild resolve).
 import { chamarIaComFerramenta } from './ia-extracao.ts';
+import { registrarGastoIa } from './ia-orcamento.ts';
 
 /** Abaixo disso não aplica — vira sugestão descartada, sem estrago. */
 const CONFIANCA_MINIMA = 80;
@@ -157,6 +158,8 @@ export async function classificarFornecedoresSemCategoria(
     const descricoes = [...(desc ?? []), ...(itens ?? [])].map((x) => x.d).filter(Boolean);
 
     let r: Awaited<ReturnType<typeof classificarFornecedor>> = null;
+    // Freio de custo (10/08): chamada de TEXTO — conta no painel, não no teto.
+    await registrarGastoIa(env.DB, 'categoria_fornecedor', false);
     try {
       r = await classificarFornecedor(
         env.ANTHROPIC_API_KEY,

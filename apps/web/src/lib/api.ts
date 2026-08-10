@@ -3197,6 +3197,19 @@ export async function reprocessarAnexoEmail(
   return requisitar(`/api/emails/anexo/${hash}/reprocessar`, { method: 'POST' })
 }
 
+/** Botão "Ler com IA" (freio de custo 10/08): a IA olha ESTE documento agora
+ *  — PDF tenta virar nota; foto/scan é classificada (+ auto-descarte/fatura). */
+export async function lerAnexoComIa(hash: string): Promise<{
+  resultado?: string | null
+  nota_id?: string | null
+  classe?: string
+  confianca?: number
+  descartado?: boolean
+  detalhe?: string
+}> {
+  return requisitar(`/api/emails/anexo/${hash}/ler-ia`, { method: 'POST' })
+}
+
 export async function descartarAnexoEmail(
   hash: string,
   bloquearFornecedor: boolean,
@@ -4326,6 +4339,19 @@ export interface Configuracoes {
   auto_descarte_comprovante: boolean
   /** Fase 3 — fatura/guia lida pela IA vira nota sozinha. Default ON */
   fatura_automatica: boolean
+  /** Freio de custo (10/08) — leitura automática de PDF por IA no email
+   *  (só documento nosso, 1 chamada máx). false = só pelo botão "Ler com IA" */
+  ia_email_automatica: boolean
+  /** Teto DIÁRIO de leituras de documento por IA (chamadas pesadas) */
+  ia_teto_diario: number
+}
+
+/** Gasto de IA de HOJE (painel de Configurações) */
+export interface IaGastoHoje {
+  /** Leituras de documento (arquivo em base64) — contam no teto */
+  pesadas: number
+  /** Chamadas só de texto (resumo, categoria) — não contam no teto */
+  texto: number
 }
 
 /** Item 13 — LINTER DO ROTEAMENTO: configuração incoerente vira erro visível
@@ -4352,6 +4378,12 @@ export async function linterRoteamento(): Promise<{
 export async function obterConfiguracoes(): Promise<Configuracoes> {
   const dados = await requisitar<{ ok: true; configuracoes: Configuracoes }>('/api/configuracoes')
   return dados.configuracoes
+}
+
+/** Painel "IA hoje" (freio de custo 10/08) — mesmo GET, só o gasto. */
+export async function obterGastoIaHoje(): Promise<IaGastoHoje> {
+  const dados = await requisitar<{ ok: true; ia_gasto_hoje?: IaGastoHoje }>('/api/configuracoes')
+  return dados.ia_gasto_hoje ?? { pesadas: 0, texto: 0 }
 }
 
 /** Atualização parcial — só as chaves enviadas mudam. */

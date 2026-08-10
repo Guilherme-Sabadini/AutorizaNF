@@ -231,13 +231,16 @@ async function parseDanfeNfe(
     if (idxCnpj !== -1) {
       const depois = texto.slice(idxCnpj, idxCnpj + 300);
       const antes = texto.slice(Math.max(0, idxCnpj - 150), idxCnpj);
-      const candidato = primeiroNomeEmpresa(depois) ?? ultimoNomeEmpresa(antes);
-      // A PENEIRA (08/08/2026): esta rede de segurança pega o texto ao redor do
-      // CNPJ, e no PDF isso é tanto o nome quanto o endereço, o cabeçalho do
-      // DANFE ou o bloco do destinatário. Só grava se parecer nome de empresa
-      // de verdade; senão fica NULO — nulo o sistema sabe tratar, nome errado
-      // não.
-      emitenteNome = nomeEmitenteConfiavel(candidato) ? candidato : null;
+      // A PENEIRA (08/08/2026) vale POR CANDIDATO: esta rede de segurança pega
+      // o texto ao redor do CNPJ, e no PDF isso é tanto o nome quanto o
+      // endereço, o cabeçalho do DANFE ou o bloco do destinatário. Um candidato
+      // reprovado NÃO mata o outro (o de "depois" pode ser o destinatário e o
+      // de "antes" o nome certo — visto no e2e). Nenhum confiável → NULO, que
+      // o sistema sabe tratar; nome errado não.
+      emitenteNome =
+        [primeiroNomeEmpresa(depois), ultimoNomeEmpresa(antes)].find((c) =>
+          nomeEmitenteConfiavel(c)
+        ) ?? null;
     }
   }
 
@@ -525,8 +528,21 @@ async function lerDocumentoInteiroComIa(
 
 export async function analisarPdfFiscal(
   bytes: ArrayBuffer,
-  apiKeyAnthropic?: string
+  apiKeyAnthropic?: string,
+  opcoes?: {
+    /**
+     * MODO ECONÔMICO (freio de custo 10/08): garante NO MÁXIMO 1 chamada de
+     * IA por documento — o ramo NFS-e usa direto a ferramenta AMPLA (que
+     * também tenta chave de acesso) em vez de tentar duas ferramentas, e o
+     * DANFE que falha NÃO re-tenta. Usado pelos cadastros AUTOMÁTICOS
+     * (email/cron); o preview da UI mantém o comportamento cheio ("documento
+     * legível nunca volta não-lida"), onde o admin está olhando e o cache já
+     * corta repetição.
+     */
+    economico?: boolean;
+  }
 ): Promise<ResultadoParsePdf> {
+  const economico = opcoes?.economico === true;
   let texto: string;
   try {
     // pdf.js DESTACA (detach) o ArrayBuffer que recebe — depois disso o mesmo
@@ -556,6 +572,18 @@ export async function analisarPdfFiscal(
   // IA estar indisponível ou falhar.
   const ehNfse = /NFS-?e|DANFSe|NOTA FISCAL DE SERVI/i.test(texto);
   if (ehNfse) {
+    // MODO ECONÔMICO: regra primeiro (grátis); se falhar, UMA chamada com a
+    // ferramenta AMPLA (que também tenta chave de acesso) e acabou.
+    if (economico) {
+      const viaTexto = parseDanfse(texto);
+      if (viaTexto.ok) return { ...viaTexto, texto };
+      if (apiKeyAnthropic) {
+        const total = await lerDocumentoInteiroComIa(bytes, apiKeyAnthropic, 'texto');
+        if (total.ok) return { ...total, texto };
+        return { ...total, ia_falhou: true };
+      }
+      return viaTexto;
+    }
     if (apiKeyAnthropic) {
       const viaIa = await extrairNfseComIa(bytes, apiKeyAnthropic);
       const resultadoIa = viaIa ? resultadoDaIa(viaIa) : null;
@@ -586,8 +614,9 @@ export async function analisarPdfFiscal(
     const resultado = await parseDanfeNfe(texto, bytes, chaveInfo, apiKeyAnthropic);
     if (resultado.ok) return { ...resultado, texto };
     // Caminho padrão falhou (modelo estranho, valor não achado…) → a IA lê o
-    // documento por conta própria em vez de devolver erro.
-    if (apiKeyAnthropic) {
+    // documento por conta própria em vez de devolver erro. No modo econômico
+    // a 2ª tentativa NÃO existe — parseDanfeNfe já gastou a chamada única.
+    if (apiKeyAnthropic && !economico) {
       const total = await lerDocumentoInteiroComIa(bytes, apiKeyAnthropic, 'texto');
       if (total.ok) return { ...total, texto };
     }

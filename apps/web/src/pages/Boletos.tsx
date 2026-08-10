@@ -5,7 +5,7 @@
 // DESCARTAR com opção de BLOQUEAR o fornecedor (CNPJ do beneficiário nunca
 // mais gera pendência). Email continua nunca decidindo nada.
 import { useEffect, useMemo, useState } from 'react'
-import { CheckCircle, EnvelopeSimple, Eye, FileText, FileX, Handshake, LinkSimple, MagnifyingGlass, Prohibit, Question, Trash, X } from '@phosphor-icons/react'
+import { CheckCircle, EnvelopeSimple, Eye, FileText, FileX, Handshake, LinkSimple, MagnifyingGlass, Prohibit, Question, Sparkle, Trash, X } from '@phosphor-icons/react'
 import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -25,6 +25,7 @@ import {
   caminhoArquivoNota,
   caminhoDanfe,
   descartarAnexoEmail,
+  lerAnexoComIa,
   desbloquearBoleto,
   excluirAnexoEmail,
   reprocessarAnexoEmail,
@@ -308,6 +309,19 @@ function Linha({
       invalidar()
     },
   })
+  // Freio de custo (10/08): com o fim da leitura automática de todo anexo,
+  // este botão é o gasto SOB DEMANDA — a IA olha ESTE documento agora.
+  const lerIa = useMutation({
+    mutationFn: () => lerAnexoComIa(a.hash),
+    onSuccess: (r) => {
+      if (r.nota_id) toast.success('A IA leu e a nota foi cadastrada!')
+      else if (r.descartado) toast.success('A IA reconheceu um comprovante — foi pros descartados.')
+      else if (r.classe) toast.success(`A IA classificou como "${r.classe}" (${r.confianca ?? '?'}%).`)
+      else toast.info(r.detalhe ?? 'A IA olhou, mas não mudou nada.')
+      invalidar()
+    },
+    onError: (e) => toast.error((e as Error).message),
+  })
   const descartar = useMutation({
     mutationFn: () => descartarAnexoEmail(a.hash, bloquear),
     onSuccess: (r) => {
@@ -420,6 +434,20 @@ function Linha({
               title="Ler de novo e tentar casar com uma nota (útil quando a nota chegou depois)"
             >
               {reprocessar.isPending ? 'Lendo…' : 'Reprocessar'}
+            </BotaoMini>
+          )}
+          {comAcoes?.reprocessar &&
+            a.r2_key &&
+            !ehXmlRow &&
+            !a.nota_id &&
+            !a.resultado?.startsWith('casado') && (
+            <BotaoMini
+              onClick={() => lerIa.mutate()}
+              disabled={lerIa.isPending}
+              tom="acao"
+              title="Mandar a IA ler ESTE documento agora (gasta 1 leitura do teto diário)"
+            >
+              <Sparkle size={13} /> {lerIa.isPending ? 'Lendo…' : 'Ler com IA'}
             </BotaoMini>
           )}
           {comAcoes?.descartar && (

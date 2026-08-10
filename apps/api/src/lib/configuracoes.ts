@@ -56,6 +56,21 @@ export interface Configuracoes {
    * voltarem a só aparecer na área Boletos.
    */
   fatura_automatica: boolean;
+  /**
+   * FREIO DE CUSTO DA IA (10/08 — "não quero mais a IA lendo todo doc que
+   * chega do email"): true = leitura automática de PDF por IA no email, mas SÓ
+   * quando a regra falhou E o documento tem prova de que é da Barbieri, e no
+   * máximo 1 chamada por documento. false = zero IA automática no email —
+   * cada pendente vira um botão "Ler com IA" na área Boletos.
+   */
+  ia_email_automatica: boolean;
+  /**
+   * Teto DIÁRIO de leituras de documento por IA (chamadas "pesadas", com o
+   * arquivo em base64 — onde o token explode). Estourou o teto → o documento
+   * fica 'aguardando' e o cron tenta no dia seguinte. Chamada de texto
+   * (resumo ✨, categoria) não conta no teto, só no painel.
+   */
+  ia_teto_diario: number;
 }
 
 export const CONFIG_PADRAO: Configuracoes = {
@@ -70,6 +85,8 @@ export const CONFIG_PADRAO: Configuracoes = {
   login_mestre_ativo: true,
   auto_descarte_comprovante: true,
   fatura_automatica: true,
+  ia_email_automatica: true,
+  ia_teto_diario: 40,
   avisos_ativos: {
     duplicata: true,
     // Diagnóstico 28/07 (decisão do Guilherme): filial, divergencia e
@@ -181,6 +198,12 @@ export async function lerConfiguracoes(db: D1Database): Promise<Configuracoes> {
         if (typeof v === 'boolean') config.auto_descarte_comprovante = v;
       } else if (linha.chave === 'fatura_automatica') {
         if (typeof v === 'boolean') config.fatura_automatica = v;
+      } else if (linha.chave === 'ia_email_automatica') {
+        if (typeof v === 'boolean') config.ia_email_automatica = v;
+      } else if (linha.chave === 'ia_teto_diario') {
+        if (typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 500) {
+          config.ia_teto_diario = v;
+        }
       } else if (linha.chave === 'login_mestre_ativo') {
         if (typeof v === 'boolean') config.login_mestre_ativo = v;
       } else if (linha.chave === 'avisos_ativos' && v && typeof v === 'object') {

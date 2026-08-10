@@ -7,6 +7,7 @@ import {
   TIPOS_AVISO,
   type Configuracoes,
 } from '../lib/configuracoes';
+import { gastoDeHoje } from '../lib/ia-orcamento';
 
 type Bindings = {
   DB: D1Database;
@@ -14,10 +15,14 @@ type Bindings = {
 
 const configuracoesRouter = new Hono<{ Bindings: Bindings }>();
 
-// GET /api/configuracoes — todas as chaves, mescladas com os padrões
+// GET /api/configuracoes — todas as chaves, mescladas com os padrões.
+// `ia_gasto_hoje` alimenta o painel "IA hoje" da tela (freio de custo 10/08).
 configuracoesRouter.get('/', async (c) => {
-  const config = await lerConfiguracoes(c.env.DB);
-  return c.json({ ok: true, configuracoes: config });
+  const [config, iaGastoHoje] = await Promise.all([
+    lerConfiguracoes(c.env.DB),
+    gastoDeHoje(c.env.DB),
+  ]);
+  return c.json({ ok: true, configuracoes: config, ia_gasto_hoje: iaGastoHoje });
 });
 
 // ---------------------------------------------------------------------------
@@ -341,6 +346,25 @@ configuracoesRouter.put('/', async (c) => {
       return c.json({ ok: false, erro: 'fatura_automatica deve ser true ou false.' }, 400);
     }
     aGravar.push({ chave: 'fatura_automatica', valor: v });
+  }
+
+  // Freio de custo da IA (10/08)
+  if ('ia_email_automatica' in corpo) {
+    const v = corpo.ia_email_automatica;
+    if (typeof v !== 'boolean') {
+      return c.json({ ok: false, erro: 'ia_email_automatica deve ser true ou false.' }, 400);
+    }
+    aGravar.push({ chave: 'ia_email_automatica', valor: v });
+  }
+  if ('ia_teto_diario' in corpo) {
+    const v = corpo.ia_teto_diario;
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 1 || v > 500) {
+      return c.json(
+        { ok: false, erro: 'Teto diário de IA inválido — informe um número de 1 a 500.' },
+        400
+      );
+    }
+    aGravar.push({ chave: 'ia_teto_diario', valor: v });
   }
 
   if ('avisos_ativos' in corpo) {

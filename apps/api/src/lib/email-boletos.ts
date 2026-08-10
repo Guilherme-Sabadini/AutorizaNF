@@ -22,15 +22,7 @@ import { lerConfiguracoes } from './configuracoes';
 import { extrairTextoPdf } from './parser-pdf';
 import { extrairLinksUteis, dominioDoLink } from './links-email.ts';
 import { buscarChaveNoTexto } from './parser-fiscal';
-import {
-  classificarDocumentoComIa,
-  gravarSugestaoNoAnexo,
-  aplicarClasseAprendida,
-  talvezAutoDescartar,
-  talvezCriarFatura,
-  RESULTADOS_PARA_SOMBRA,
-  type CriadorDeFatura,
-} from './ia-classificador';
+import { type CriadorDeFatura } from './ia-classificador';
 import {
   lerLinhaDigitavel,
   cnpjsBeneficiario,
@@ -322,54 +314,13 @@ export async function processarEmailBoletos(
             )
             .run();
 
-          // Fase 2 — MODO SOMBRA: a regra não soube dizer o que é (scan, foto,
-          // PDF mudo)? A IA opina em BACKGROUND (waitUntil — não atrasa o
-          // email) e grava só a sugestão. Ela NÃO age. Sem chave, nada roda.
-          if (
-            env.ANTHROPIC_API_KEY &&
-            opcoes?.waitUntil &&
-            RESULTADOS_PARA_SOMBRA.includes(resultado) &&
-            !ehXml
-          ) {
-            const apiKey = env.ANTHROPIC_API_KEY;
-            const bytesSombra = bytes as ArrayBuffer;
-            const ctSombra = contentTypeDoNome(nome, anexo.mimeType);
-            const hashSombra = hash;
-            opcoes.waitUntil(
-              (async () => {
-                const bruto = await classificarDocumentoComIa(apiKey, bytesSombra, ctSombra, {
-                  nome,
-                  assunto,
-                });
-                if (!bruto) return;
-                const s = await aplicarClasseAprendida(env.DB, bruto);
-                await gravarSugestaoNoAnexo(env.DB, hashSombra, s);
-                // 1ª ação (04/08): comprovante com confiança alta → descartado
-                // sozinho + aviso arquivado (recuperável). Respeita o kill switch.
-                const cfg = await lerConfiguracoes(env.DB);
-                const descartou = await talvezAutoDescartar(
-                  env.DB,
-                  hashSombra,
-                  emailId,
-                  s,
-                  cfg.auto_descarte_comprovante
-                );
-                // 2ª ação (06/08): FATURA/GUIA vira nota sozinha — é o
-                // "automático" pedido: conta de luz entra sem clique nenhum.
-                if (!descartou && opcoes.criarFatura) {
-                  await talvezCriarFatura(
-                    env.DB,
-                    hashSombra,
-                    nome,
-                    bytesSombra,
-                    s,
-                    cfg.fatura_automatica,
-                    opcoes.criarFatura
-                  );
-                }
-              })().catch((erro) => console.error('Sombra falhou (segue):', erro))
-            );
-          }
+          // 10/08 — FREIO DE CUSTO: o bloco de "modo sombra" que morava aqui
+          // (classificarDocumentoComIa em waitUntil pra TODO anexo não
+          // resolvido, foto inclusive) foi REMOVIDO a pedido do Guilherme —
+          // "não quero mais a IA lendo todo doc que chega do email". Foto e
+          // scan agora ficam nos Descartados sem gastar nada; PDF de nota
+          // passa pelo ingestorPdfNota (regra primeiro, IA única e orçada); o
+          // botão "Ler com IA" na área Boletos gasta só no clique.
         }
 
         // Item F: LINHA DIGITÁVEL NO CORPO do email (boleto sem PDF anexado).

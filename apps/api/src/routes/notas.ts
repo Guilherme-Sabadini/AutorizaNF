@@ -27,6 +27,8 @@ import { montarDanfeNFe } from '../lib/danfe-dados';
 import { gerarPdfDanfe } from '../lib/danfe-pdf';
 import { montarDanfseNfse } from '../lib/danfse-dados.ts';
 import { gerarPdfDanfse } from '../lib/danfse-pdf.ts';
+import { analisarPdfComCache } from '../lib/analise-cache';
+import { registrarGastoIa } from '../lib/ia-orcamento';
 import { PDFDocument } from 'pdf-lib';
 import { extrairNfseTextoComIa, arrayBufferParaBase64 } from '../lib/ia-extracao';
 import { buscarRecusaSemelhante } from '../lib/alertas';
@@ -779,63 +781,9 @@ export async function sha256Hex(bytes: ArrayBuffer): Promise<string> {
 // arquivo: mesmo arquivo, mesma análise, uma chamada de IA só. Erro de parse
 // não entra no cache (a próxima tentativa re-analisa). Limpeza no cron diário.
 
-type AnaliseCacheada = {
-  dados: DadosDocumentoAmplo;
-  avisos: string[];
-  /** Placa FINAL (regex sobre o texto > sugestão da IA), já resolvida */
-  placa: string | null;
-  placa_origem: 'regex' | 'ia' | null;
-  origem: 'texto' | 'ocr_ia';
-};
-
-const VALIDADE_CACHE_ANALISE_MS = 24 * 60 * 60 * 1000;
-
-async function analisarPdfComCache(
-  env: Bindings,
-  bytes: ArrayBuffer
-): Promise<({ ok: true } & AnaliseCacheada) | { ok: false; erro: string }> {
-  const hash = await sha256Hex(bytes);
-  const corte = new Date(Date.now() - VALIDADE_CACHE_ANALISE_MS).toISOString();
-  const linha = await env.DB.prepare(
-    'SELECT resultado_json FROM analises_cache WHERE hash = ? AND criado_em >= ?'
-  )
-    .bind(hash, corte)
-    .first<{ resultado_json: string }>();
-  if (linha) {
-    try {
-      const cacheado = JSON.parse(linha.resultado_json) as AnaliseCacheada;
-      if (cacheado && cacheado.dados && typeof cacheado.dados.tipo === 'string') {
-        return { ok: true, ...cacheado };
-      }
-    } catch {
-      // cache ilegível: re-analisa e regrava
-    }
-  }
-
-  const resultado = await analisarPdfFiscal(bytes, env.ANTHROPIC_API_KEY);
-  if (!resultado.ok) return resultado;
-
-  // Resolve a placa aqui pra valer igual no preview e no cadastro:
-  // regex sobre o texto tem prioridade; a sugestão da IA cobre o resto.
-  const placaRegex = extrairPlacaDeTextos([resultado.texto ?? null]);
-  const analise: AnaliseCacheada = {
-    dados: resultado.dados,
-    avisos: resultado.avisos,
-    placa: placaRegex ?? resultado.placa ?? null,
-    placa_origem: placaRegex ? 'regex' : resultado.placa ? 'ia' : null,
-    origem: resultado.origem,
-  };
-  try {
-    await env.DB.prepare(
-      'INSERT OR REPLACE INTO analises_cache (hash, resultado_json, criado_em) VALUES (?, ?, ?)'
-    )
-      .bind(hash, JSON.stringify(analise), new Date().toISOString())
-      .run();
-  } catch (erro) {
-    console.error('Falha ao gravar cache de análise (ignorada):', erro);
-  }
-  return { ok: true, ...analise };
-}
+// (10/08) `analisarPdfComCache` mudou pra lib/analise-cache.ts — o ingestor
+// do email passou a usar o mesmo cache. As 2 chamadas abaixo continuam com o
+// comportamento cheio (sem `economico`): preview/cadastro é o admin olhando.
 
 /**
  * Mediana do valor das notas já DECIDIDAS deste fornecedor (autorizada,
@@ -952,6 +900,8 @@ export async function enriquecerNotaEmBackground(
     const { mediana, quantidade } = await medianaDoFornecedor(env.DB, ctx.emitenteCnpj, notaId);
 
     if (env.ANTHROPIC_API_KEY) {
+      // Freio de custo (10/08): chamada de TEXTO — conta no painel, não no teto.
+      await registrarGastoIa(env.DB, 'resumo', false);
       const resultado = await gerarResumoNota(
         {
           tipo: ctx.tipo,
@@ -1314,6 +1264,7 @@ notasRouter.post('/analisar', async (c) => {
       // vez de tentar cobrir layouts por regra (não escala), a IA lê pelo
       // significado. Se nem a IA achar um valor, cai no erro original
       // (provavelmente não é XML fiscal nenhum) e o formulário manual assume.
+      await registrarGastoIa(c.env.DB, 'extracao_xml', false);
       const viaIa = await extrairNfseTextoComIa(textoXml, c.env.ANTHROPIC_API_KEY);
       if (!viaIa || viaIa.valor === null) {
         return c.json({ ok: false, erro: resultado.erro }, 400);
@@ -1344,7 +1295,10 @@ notasRouter.post('/analisar', async (c) => {
   } else if (ehPdf(arquivo)) {
     // Com cache por SHA-256: o POST /notas reaproveita ESTA análise sem
     // chamar a IA de novo (e sem confiar em dados vindos do navegador).
-    const resultado = await analisarPdfComCache(c.env, await arquivo.arrayBuffer());
+    const resultado = await analisarPdfComCache(c.env.DB, c.env.ANTHROPIC_API_KEY, await arquivo.arrayBuffer());
+    if (c.env.ANTHROPIC_API_KEY && (!resultado.ok || !resultado.do_cache)) {
+      await registrarGastoIa(c.env.DB, 'manual', true);
+    }
     if (!resultado.ok) {
       return c.json({ ok: false, erro: resultado.erro }, 400);
     }
@@ -1806,7 +1760,10 @@ notasRouter.post('/', async (c) => {
     } else if (ehPdf(arquivo)) {
       // Reaproveita a análise do preview via cache por SHA-256 (mesma função
       // do /analisar) — sem 2ª chamada de IA e sem confiar no navegador.
-      const resultado = await analisarPdfComCache(c.env, bytesArquivo);
+      const resultado = await analisarPdfComCache(c.env.DB, c.env.ANTHROPIC_API_KEY, bytesArquivo);
+      if (c.env.ANTHROPIC_API_KEY && (!resultado.ok || !resultado.do_cache)) {
+        await registrarGastoIa(c.env.DB, 'manual', true);
+      }
       if (!resultado.ok) {
         return c.json({ ok: false, erro: resultado.erro }, 400);
       }
@@ -3912,6 +3869,7 @@ notasRouter.post('/:id/anexos', async (c) => {
             // extrairTextoPdf DETACHA o buffer que recebe — passa uma CÓPIA
             texto = await extrairTextoPdf(bytes.slice(0));
           }
+          await registrarGastoIa(c.env.DB, 'manual', true);
           const resultado = await gerarResumoOs(
             {
               nome: salvo.nome,

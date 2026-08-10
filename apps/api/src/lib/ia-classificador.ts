@@ -22,6 +22,7 @@ import {
 } from './ia-extracao.ts';
 import { normalizarCnpjValido } from './cnpj.ts';
 import { lerConfiguracoes } from './configuracoes.ts';
+import { registrarGastoIa } from './ia-orcamento.ts';
 
 /** Classes que o classificador conhece (espelho do plano 2.0). */
 export const CLASSES_DOCUMENTO = [
@@ -430,6 +431,8 @@ export async function classificarSombraLote(
     const bytes = await obj.arrayBuffer();
     const contentType =
       obj.httpMetadata?.contentType ?? contentTypePeloNome(a.nome ?? '');
+    // Freio de custo (10/08): chamada PESADA (arquivo em base64) — conta no teto.
+    await registrarGastoIa(env.DB, 'classificador', true);
     const bruto = await classificarDocumentoComIa(env.ANTHROPIC_API_KEY, bytes, contentType, {
       nome: a.nome,
       assunto: a.assunto,

@@ -19,6 +19,9 @@ import { parseDocumentoFiscal, type DadosDocumentoFiscal } from '../lib/parser-f
 import { parseNfseNacional } from '../lib/parser-nfse-nacional';
 import { extrairNfseTextoComIa } from '../lib/ia-extracao';
 import { analisarPdfFiscal, extrairTextoPdf, type DadosDocumentoAmplo } from '../lib/parser-pdf';
+import { analisarPdfComCache } from '../lib/analise-cache';
+import { registrarGastoIa, orcamentoIaDisponivel } from '../lib/ia-orcamento';
+import { lerConfiguracoes } from '../lib/configuracoes';
 import { ehPagadorBarbieri } from '../lib/boleto';
 import { normalizarCnpj, normalizarCnpjValido } from '../lib/cnpj';
 import { escolherPlacaComFrota, calcularPlacaAusente } from '../lib/placa';
@@ -341,6 +344,7 @@ export async function processarXmlImportado(
       // documento NÃO se perde: fica guardado na lixeira como revisável.
       let viaIa: Awaited<ReturnType<typeof extrairNfseTextoComIa>> = null;
       if (env.ANTHROPIC_API_KEY) {
+        await registrarGastoIa(env.DB, 'extracao_xml', false);
         viaIa = await extrairNfseTextoComIa(xmlTexto, env.ANTHROPIC_API_KEY);
       }
       if (!viaIa || viaIa.valor === null) {
@@ -1161,7 +1165,15 @@ importarRouter.post('/backfill-vencimentos', async (c) => {
  */
 export function ingestorPdfNota(
   env: Bindings,
-  waitUntil: (p: Promise<unknown>) => void
+  waitUntil: (p: Promise<unknown>) => void,
+  opcoesIngestor?: {
+    /**
+     * true = gasta IA mesmo com `ia_email_automatica` desligado e mesmo com o
+     * teto do dia estourado (o botão "Ler com IA" da área Boletos — clique
+     * humano é decisão consciente). O gasto é registrado do mesmo jeito.
+     */
+    forcarIa?: boolean;
+  }
 ): (bytes: ArrayBuffer, nomeArquivo: string) => Promise<{ resultado: string; nota_id?: string | null }> {
   return async (bytes, nomeArquivo) => {
     // TRAVA + FREIO (06/08, junto da abertura do funil a qualquer remetente):
@@ -1175,9 +1187,55 @@ export function ingestorPdfNota(
       return { resultado: 'ignorada' };
     }
 
-    const lido = await analisarPdfFiscal(bytes, env.ANTHROPIC_API_KEY);
-    // Pane de IA no meio da leitura ≠ "não é nota": fica pra próxima rodada.
-    if (!lido.ok) return { resultado: lido.ia_falhou ? 'aguardando' : 'ignorada' };
+    // FREIO DE CUSTO (10/08 — "não quero mais a IA lendo todo doc do email"):
+    // 1º passo é SEMPRE por regra, sem IA (DANFE pela chave de acesso +
+    // rótulos, DANFSe nacional) — grátis. Só se a regra falhar (ou não
+    // conseguir o nome do emitente) é que a IA entra: UMA chamada no máximo
+    // (modo econômico), só com o toggle ligado e dentro do teto diário, e com
+    // cache por SHA-256 (o mesmo arquivo nunca paga 2× em 24h).
+    const nomeDoCadastro = async (cnpj: string | null): Promise<string | null> => {
+      if (!cnpj) return null;
+      const cad = await env.DB.prepare(`SELECT nome FROM fornecedores WHERE cnpj = ? LIMIT 1`)
+        .bind(cnpj)
+        .first<{ nome: string }>();
+      return cad?.nome ?? null;
+    };
+
+    let lido: { dados: DadosDocumentoAmplo; texto?: string | null } | null = null;
+
+    const porRegra = await analisarPdfFiscal(bytes);
+    if (porRegra.ok) {
+      if (!porRegra.dados.emitente_nome) {
+        porRegra.dados.emitente_nome = await nomeDoCadastro(porRegra.dados.emitente_cnpj);
+      }
+      // Regra resolveu E temos nome confiável → nota com 0 chamadas de IA.
+      if (porRegra.dados.emitente_nome) lido = porRegra;
+    }
+
+    if (!lido) {
+      const forcar = opcoesIngestor?.forcarIa === true;
+      let podeIa = !!env.ANTHROPIC_API_KEY && forcar;
+      if (!podeIa && env.ANTHROPIC_API_KEY) {
+        const cfg = await lerConfiguracoes(env.DB);
+        podeIa =
+          cfg.ia_email_automatica && (await orcamentoIaDisponivel(env.DB, cfg.ia_teto_diario));
+      }
+      if (!podeIa) {
+        // Toggle desligado / teto do dia estourado / sem chave: NÃO é "não é
+        // nota" — fica 'aguardando' pro cron tentar amanhã (ou pro botão
+        // "Ler com IA" resolver agora).
+        return { resultado: 'aguardando' };
+      }
+      const comIa = await analisarPdfComCache(env.DB, env.ANTHROPIC_API_KEY, bytes, {
+        economico: true,
+      });
+      if (!comIa.ok || !comIa.do_cache) {
+        await registrarGastoIa(env.DB, forcar ? 'manual' : 'extracao_email', true);
+      }
+      // Pane de IA no meio da leitura ≠ "não é nota": fica pra próxima rodada.
+      if (!comIa.ok) return { resultado: comIa.ia_falhou ? 'aguardando' : 'ignorada' };
+      lido = comIa;
+    }
     // Sem valor não dá pra tratar como conta a pagar (evita criar nota vazia).
     if (!lido.dados.valor || lido.dados.valor <= 0) return { resultado: 'ignorada' };
 
@@ -1205,11 +1263,8 @@ export function ingestorPdfNota(
     // Não criar não perde nada: o anexo continua guardado com o resultado
     // anterior, aparece na área Boletos e o cron da madrugada tenta de novo —
     // quando a IA voltar, a nota entra com o nome certo.
-    if (!lido.dados.emitente_nome && lido.dados.emitente_cnpj) {
-      const cad = await env.DB.prepare(`SELECT nome FROM fornecedores WHERE cnpj = ? LIMIT 1`)
-        .bind(lido.dados.emitente_cnpj)
-        .first<{ nome: string }>();
-      if (cad?.nome) lido.dados.emitente_nome = cad.nome;
+    if (!lido.dados.emitente_nome) {
+      lido.dados.emitente_nome = await nomeDoCadastro(lido.dados.emitente_cnpj);
     }
     if (!lido.dados.emitente_nome) {
       console.log(

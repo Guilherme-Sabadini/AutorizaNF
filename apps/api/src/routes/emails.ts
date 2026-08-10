@@ -17,8 +17,18 @@ import {
 import { valorExplicaNota, VALOR_MAXIMO_PLAUSIVEL } from '../lib/boleto';
 import { normalizarCnpj } from '../lib/cnpj';
 import { lerPaginacao, respostaPaginacao } from '../lib/paginacao';
-import { ingestorPdfNota, processarXmlImportado } from './importar';
-import { CLASSES_DOCUMENTO, type ClasseDocumento } from '../lib/ia-classificador';
+import { ingestorPdfNota, processarXmlImportado, criadorDeFatura } from './importar';
+import {
+  CLASSES_DOCUMENTO,
+  classificarDocumentoComIa,
+  gravarSugestaoNoAnexo,
+  aplicarClasseAprendida,
+  talvezAutoDescartar,
+  talvezCriarFatura,
+  type ClasseDocumento,
+} from '../lib/ia-classificador';
+import { registrarGastoIa } from '../lib/ia-orcamento';
+import { lerConfiguracoes } from '../lib/configuracoes';
 
 // Precisa das mesmas chaves da importação (o "Reprocessar" cadastra nota de
 // PDF pela esteira do importar.ts, que assina link e lê PDF com IA).
@@ -373,6 +383,105 @@ emailsRouter.post('/anexo/:hash/reprocessar', async (c) => {
     await arquivarAvisoPendenteDoEmail(c.env.DB, anexo.email_id);
   }
   return c.json({ ok: true, resultado: r.resultado, nota_id: r.notaId });
+});
+
+// POST /api/emails/anexo/:hash/ler-ia — o GASTO SOB DEMANDA (freio de custo
+// 10/08). Com o fim da leitura automática de todo anexo, este botão é o jeito
+// de mandar a IA olhar UM documento específico: PDF vai pelo ingestor com IA
+// FORÇADA (ignora o toggle e o teto — clique humano é decisão consciente);
+// imagem vai pro classificador (+ auto-descarte/fatura, como a sombra fazia).
+// O gasto é registrado do mesmo jeito e aparece no painel de Configurações.
+emailsRouter.post('/anexo/:hash/ler-ia', async (c) => {
+  if (!c.env.ANTHROPIC_API_KEY) {
+    return c.json({ ok: false, erro: 'Leitura por IA indisponível (sem chave configurada).' }, 400);
+  }
+  const anexo = await carregarAnexo(c.env.DB, c.req.param('hash'));
+  if (!anexo) return c.json({ ok: false, erro: 'Anexo não encontrado.' }, 404);
+  if (!anexo.r2_key) {
+    return c.json({ ok: false, erro: 'Sem arquivo guardado — reenvie o email original.' }, 400);
+  }
+  if (anexo.resultado?.startsWith('casado') || anexo.resultado?.startsWith('nota:')) {
+    return c.json({ ok: false, erro: 'Este anexo já virou/casou com uma nota.' }, 400);
+  }
+  const obj = await c.env.STORAGE.get(anexo.r2_key);
+  if (!obj) return c.json({ ok: false, erro: 'Arquivo não encontrado no armazenamento.' }, 404);
+  const bytes = await obj.arrayBuffer();
+  const nome = anexo.nome ?? 'anexo';
+  const esperar = (p: Promise<unknown>) => {
+    try {
+      c.executionCtx.waitUntil(p);
+    } catch {
+      void p;
+    }
+  };
+
+  // PDF: tenta virar NOTA pela mesma esteira do email, com a IA liberada.
+  if (nome.toLowerCase().endsWith('.pdf')) {
+    const rn = await ingestorPdfNota(c.env, esperar, { forcarIa: true })(bytes, nome);
+    if (rn.resultado === 'criada' || rn.resultado === 'duplicada') {
+      const resultado = `nota:${rn.resultado}`;
+      await c.env.DB.prepare(
+        `UPDATE email_anexos SET resultado = ?, nota_id = COALESCE(?, nota_id) WHERE hash = ?`
+      )
+        .bind(resultado, rn.nota_id ?? null, anexo.hash)
+        .run();
+      await arquivarAvisoPendenteDoEmail(c.env.DB, anexo.email_id);
+      return c.json({ ok: true, resultado, nota_id: rn.nota_id ?? null });
+    }
+    // Não virou nota (não é nossa, é posto, IA não confirmou...) — o resultado
+    // do anexo fica como estava; o toast explica.
+    return c.json({
+      ok: true,
+      resultado: anexo.resultado,
+      detalhe:
+        rn.resultado === 'aguardando'
+          ? 'A IA não conseguiu confirmar os dados — o documento fica aguardando.'
+          : 'A IA olhou e não reconheceu uma nota nossa neste PDF.',
+    });
+  }
+
+  // Imagem (foto/scan): classifica com IA + aplica os efeitos que a sombra
+  // aplicava (auto-descarte de comprovante, fatura automática) — mas só aqui,
+  // no clique.
+  await registrarGastoIa(c.env.DB, 'manual', true);
+  const bruto = await classificarDocumentoComIa(
+    c.env.ANTHROPIC_API_KEY,
+    bytes,
+    contentTypeDoNome(nome, null),
+    { nome, assunto: anexo.assunto ?? null }
+  );
+  if (!bruto) {
+    return c.json({ ok: false, erro: 'A IA não conseguiu ler este arquivo (tamanho/formato/pane).' }, 400);
+  }
+  const s = await aplicarClasseAprendida(c.env.DB, bruto);
+  await gravarSugestaoNoAnexo(c.env.DB, anexo.hash, s);
+  const cfg = await lerConfiguracoes(c.env.DB);
+  const descartou = await talvezAutoDescartar(
+    c.env.DB,
+    anexo.hash,
+    anexo.email_id,
+    s,
+    cfg.auto_descarte_comprovante
+  );
+  let notaId: string | null = null;
+  if (!descartou) {
+    notaId = await talvezCriarFatura(
+      c.env.DB,
+      anexo.hash,
+      nome,
+      bytes,
+      s,
+      cfg.fatura_automatica,
+      criadorDeFatura(c.env, esperar)
+    );
+  }
+  return c.json({
+    ok: true,
+    classe: s.classe,
+    confianca: s.confianca,
+    descartado: descartou,
+    nota_id: notaId,
+  });
 });
 
 // POST /api/emails/anexo/:hash/casar — { nota_ids: string[] } (1..6)

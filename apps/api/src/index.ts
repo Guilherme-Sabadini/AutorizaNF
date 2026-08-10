@@ -37,7 +37,6 @@ import {
   reprocessarOrfaos,
   reavaliarPendenciasAntigas,
 } from './lib/email-boletos';
-import { classificarSombraLote } from './lib/ia-classificador';
 import descartesRouter from './routes/descartes';
 import emailsRouter from './routes/emails';
 import mesaRouter from './routes/mesa';
@@ -465,19 +464,10 @@ export default {
           console.error('Geração de documentos auxiliares falhou:', erro);
         })
     );
-    // Fase 2 (modo sombra): a IA classifica aos poucos o BACKLOG de anexos que
-    // a regra não resolveu (scans, fotos, PDFs mudos) — só grava a opinião.
-    ctx.waitUntil(
-      classificarSombraLote(env, 10, criadorDeFatura(env, (p) => ctx.waitUntil(p)))
-        .then((r) => {
-          if (r.processados > 0)
-            console.log(
-              `Sombra: ${r.sugeridos} sugestão(ões) em ${r.processados} anexo(s), ${r.faturas} fatura(s) cadastrada(s)`
-            );
-        })
-        .catch((erro) => {
-          console.error('Classificador em sombra falhou:', erro);
-        })
-    );
+    // 10/08 — FREIO DE CUSTO: o classificador em sombra saiu do cron (lia todo
+    // anexo pendente com IA, foto inclusive). A leitura automática agora é só
+    // a do ingestorPdfNota (regra primeiro, 1 chamada máx., teto diário); o
+    // resto vai pelo botão "Ler com IA" da área Boletos ou pela rota manual
+    // /api/importar/classificar-sombra (backfill sob demanda).
   },
 };

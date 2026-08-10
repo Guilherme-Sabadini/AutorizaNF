@@ -30,6 +30,7 @@ import {
   listarCategorias,
   listarDelegacoes,
   listarGestores,
+  obterGastoIaHoje,
   obterLinkPaginaAprovador,
   removerPinGestor,
   reprocessarItens,
@@ -192,6 +193,10 @@ function AjustesGerais() {
   const [autoDescarte, setAutoDescarte] = useState(true)
   // Fase 3 (06/08): fatura/guia vira nota sozinha
   const [faturaAuto, setFaturaAuto] = useState(true)
+  // Freio de custo (10/08): IA automática no email + teto diário
+  const [iaAutomatica, setIaAutomatica] = useState(true)
+  const [iaTeto, setIaTeto] = useState('40')
+  const [gastoIa, setGastoIa] = useState<{ pesadas: number; texto: number } | null>(null)
 
   useEffect(() => {
     if (config) {
@@ -202,8 +207,16 @@ function AjustesGerais() {
       setPalavrasDescarte(config.boletos_assuntos_descarte ?? [])
       setAutoDescarte(config.auto_descarte_comprovante ?? true)
       setFaturaAuto(config.fatura_automatica ?? true)
+      setIaAutomatica(config.ia_email_automatica ?? true)
+      setIaTeto(String(config.ia_teto_diario ?? 40))
     }
   }, [config])
+
+  useEffect(() => {
+    obterGastoIaHoje()
+      .then(setGastoIa)
+      .catch(() => setGastoIa(null))
+  }, [])
 
   function adicionarPalavraDescarte() {
     const p = novaPalavra.trim().toLowerCase()
@@ -429,6 +442,92 @@ function AjustesGerais() {
 
       {/* Boletos por email (29/07): lista branca + palavras de descarte */}
       <SecaoRecolhivel id="boletos-email" titulo="Boletos por email">
+        {/* Freio de custo da IA (10/08): painel de gasto + toggle + teto */}
+        <div className="card mb-4 p-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h3 className="text-sm font-semibold text-[var(--texto)]">Uso da IA (créditos)</h3>
+            {gastoIa && (
+              <p className="text-sm text-[var(--texto-2)]">
+                Hoje:{' '}
+                <strong className="text-[var(--texto)]">
+                  {gastoIa.pesadas} leitura{gastoIa.pesadas === 1 ? '' : 's'} de documento
+                </strong>{' '}
+                (teto {iaTeto}) · {gastoIa.texto} chamada{gastoIa.texto === 1 ? '' : 's'} de texto
+              </p>
+            )}
+          </div>
+          <label className="mt-4 flex cursor-pointer items-start gap-3">
+            <input
+              type="checkbox"
+              checked={iaAutomatica}
+              onChange={(e) => {
+                const v = e.target.checked
+                setIaAutomatica(v)
+                salvar.mutate(
+                  { ia_email_automatica: v },
+                  {
+                    onSuccess: () =>
+                      toast.success(
+                        v ? 'Leitura automática por IA ligada.' : 'Leitura automática desligada — agora só pelo botão "Ler com IA".',
+                      ),
+                    onError: () => setIaAutomatica(!v),
+                  },
+                )
+              }}
+              className="mt-0.5 h-5 w-5 shrink-0 rounded accent-blue-600"
+            />
+            <span className="text-sm">
+              <span className="font-medium text-[var(--texto)]">
+                Leitura automática por IA (só documento comprovadamente nosso)
+              </span>
+              <span className="mt-0.5 block text-xs text-[var(--texto-2)]">
+                A IA só lê um PDF quando a leitura por regra falhou <strong>e</strong> o documento
+                tem o CNPJ/nome da Barbieri impresso — no máximo <strong>1 chamada</strong> por
+                documento. Foto e scan <strong>nunca</strong> são lidos sozinhos (use o botão "Ler
+                com IA" na área Boletos). Desligado, nada gasta sem clique seu.
+              </span>
+            </span>
+          </label>
+          <div className="mt-4 flex flex-wrap items-end gap-3 border-t border-[var(--separador)] pt-4">
+            <label className="text-sm">
+              <span className="mb-1 block text-xs font-medium text-[var(--texto-2)]">
+                Teto diário de leituras de documento
+              </span>
+              <input
+                type="number"
+                min={1}
+                max={500}
+                value={iaTeto}
+                onChange={(e) => setIaTeto(e.target.value)}
+                className={`${inputClasses} w-28`}
+              />
+            </label>
+            <button
+              type="button"
+              onClick={() => {
+                const v = parseInt(iaTeto, 10)
+                if (!Number.isInteger(v) || v < 1 || v > 500) {
+                  toast.error('Informe um teto de 1 a 500.')
+                  return
+                }
+                salvar.mutate(
+                  { ia_teto_diario: v },
+                  { onSuccess: () => toast.success(`Teto diário salvo: ${v} leituras.`) },
+                )
+              }}
+              disabled={salvar.isPending}
+              className="btn-primary px-6"
+            >
+              Salvar teto
+            </button>
+            <p className="w-full text-xs text-[var(--texto-2)]">
+              Estourou o teto, o documento fica <strong>aguardando</strong> e entra sozinho no dia
+              seguinte (ou na hora, pelo botão "Ler com IA"). O resumo das notas e outras chamadas
+              só de texto não contam no teto — são as baratas.
+            </p>
+          </div>
+        </div>
+
         {/* Fase 2 (04/08): auto-descarte de comprovante pela IA */}
         <div className="card mb-4 p-6">
           <label className="flex cursor-pointer items-start gap-3">
@@ -495,9 +594,10 @@ function AjustesGerais() {
         </div>
         <div className="card p-6">
           <p className="text-sm text-[var(--texto-2)]">
-            O que chega em <strong>boletos@boletosbluetransportes.com</strong> passa por 3 travas
-            fixas: só remetente da empresa, só boleto <strong>cujo pagador é a Barbieri/Blue</strong>{' '}
-            e só nota <strong>endereçada ao grupo</strong>. Aqui você edita a 4ª trava: emails cujo
+            O que chega em <strong>boletos@boletosbluetransportes.com</strong> é aceito de{' '}
+            <strong>qualquer remetente</strong> (fornecedor manda direto), mas passa por travas de
+            conteúdo: só boleto <strong>cujo pagador é a Barbieri/Blue</strong> e só nota{' '}
+            <strong>endereçada ao grupo</strong>. Aqui você edita a trava de assunto: emails cujo
             ASSUNTO contenha alguma destas palavras vão direto pros descartados (sem aviso):
           </p>
           <div className="mt-3 flex flex-wrap items-center gap-2">
