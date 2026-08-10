@@ -6,6 +6,7 @@
 import { extractText, getDocumentProxy } from 'unpdf';
 import { ufDaChave, validarDvChave, buscarChaveNoTexto } from './parser-fiscal';
 import { extrairNfseComIa, extrairDanfeComIa, extrairEscaneadoComIa } from './ia-extracao';
+import { nomeEmitenteConfiavel } from './filtro-nfe';
 
 // CNPJ raiz da Barbieri Transportes (8 primeiros dígitos, sem filial/DV).
 // Nas NFS-e recebidas, a Barbieri é sempre a TOMADORA do serviço — então
@@ -51,6 +52,13 @@ export type ResultadoParsePdf =
        */
       origem: 'texto' | 'ocr_ia';
       /**
+       * true = o nome do emitente NÃO pôde ser confirmado (a IA falhou e a rede
+       * de segurança por texto não achou nada confiável). Quem cadastra sozinho
+       * (robô/email) deve RECUSAR criar a nota nesse caso — nota com nome errado
+       * cega o filtro de posto e contamina o cadastro do fornecedor.
+       */
+      nome_incerto?: boolean;
+      /**
        * Texto extraído do PDF (Etapa A) — usado pra busca de placa e como
        * contexto do resumo de IA. Nunca vai pro cliente nem pro banco.
        * Ausente em PDF escaneado (origem 'ocr_ia').
@@ -62,7 +70,18 @@ export type ResultadoParsePdf =
        */
       placa?: string | null;
     }
-  | { ok: false; erro: string };
+  | {
+      ok: false;
+      erro: string;
+      /**
+       * true = havia chave de IA configurada e a leitura falhou COM a IA
+       * indisponível/errando no meio. Quem cadastra sozinho deve tratar como
+       * "tente de novo depois" (aguardando), NUNCA como "não é nota" — carimbar
+       * definitivo durante uma pane de IA queima documento legítimo pra sempre
+       * (a lição dos 81 documentos do classificador).
+       */
+      ia_falhou?: boolean;
+    };
 
 /**
  * Só o texto do PDF (Etapa A) — usado em background pra buscar placa e montar
@@ -179,7 +198,9 @@ async function parseDanfeNfe(
       if (viaIa.valor !== null) valor = Math.round(viaIa.valor * 100);
       dataEmissao = viaIa.data_emissao;
       natureza = viaIa.natureza_operacao;
-      emitenteNome = viaIa.emitente_nome;
+      // Até o que a IA devolve passa pela peneira: já veio rótulo de formulário
+      // ("NOME / RAZÃO SOCIAL") em resposta de IA.
+      emitenteNome = nomeEmitenteConfiavel(viaIa.emitente_nome) ? viaIa.emitente_nome : null;
     }
   }
 
@@ -210,7 +231,13 @@ async function parseDanfeNfe(
     if (idxCnpj !== -1) {
       const depois = texto.slice(idxCnpj, idxCnpj + 300);
       const antes = texto.slice(Math.max(0, idxCnpj - 150), idxCnpj);
-      emitenteNome = primeiroNomeEmpresa(depois) ?? ultimoNomeEmpresa(antes);
+      const candidato = primeiroNomeEmpresa(depois) ?? ultimoNomeEmpresa(antes);
+      // A PENEIRA (08/08/2026): esta rede de segurança pega o texto ao redor do
+      // CNPJ, e no PDF isso é tanto o nome quanto o endereço, o cabeçalho do
+      // DANFE ou o bloco do destinatário. Só grava se parecer nome de empresa
+      // de verdade; senão fica NULO — nulo o sistema sabe tratar, nome errado
+      // não.
+      emitenteNome = nomeEmitenteConfiavel(candidato) ? candidato : null;
     }
   }
 
@@ -229,6 +256,7 @@ async function parseDanfeNfe(
     ok: true,
     avisos,
     origem: 'texto',
+    nome_incerto: !emitenteNome,
     dados: {
       tipo,
       chave_acesso: chave,
@@ -318,6 +346,8 @@ function parseDanfse(texto: string): ResultadoParsePdf {
       emitenteNome = primeiroNomeEmpresa(texto.slice(idxCnpj, idxCnpj + 250));
     }
   }
+  // Peneira do incidente de 08/08: nome que cheira a lixo NÃO é gravado.
+  if (emitenteNome && !nomeEmitenteConfiavel(emitenteNome)) emitenteNome = null;
   if (!emitenteNome) {
     avisos.push('Não foi possível confirmar o nome do prestador automaticamente — confira antes de salvar');
   }
@@ -351,6 +381,9 @@ function parseDanfse(texto: string): ResultadoParsePdf {
 /** Converte o resultado da IA pro formato comum de resultado de parse. */
 function resultadoDaIa(dados: NonNullable<Awaited<ReturnType<typeof extrairNfseComIa>>>): ResultadoParsePdf | null {
   if (dados.valor === null) return null; // valor é essencial — sem ele não vale a pena usar
+  // Peneira do incidente de 08/08: nem a IA escapa — já veio rótulo de
+  // formulário como "nome" em resposta dela.
+  if (dados.emitente_nome && !nomeEmitenteConfiavel(dados.emitente_nome)) dados.emitente_nome = null;
   const avisos = ['Dados lidos por IA a partir do PDF (NFS-e) — confira antes de salvar.'];
   if (!dados.emitente_nome) avisos.push('Nome do prestador não identificado — confira manualmente');
   if (!dados.numero) avisos.push('Número da nota não identificado — confira manualmente');
@@ -398,6 +431,7 @@ async function lerDocumentoInteiroComIa(
   if (!viaIa) {
     return {
       ok: false,
+      ia_falhou: true,
       erro:
         origem === 'ocr_ia'
           ? 'O PDF é uma imagem escaneada e a leitura por IA falhou — preencha os dados manualmente.'
@@ -407,6 +441,9 @@ async function lerDocumentoInteiroComIa(
 
   const rotuloOrigem =
     origem === 'ocr_ia' ? 'PDF escaneado lido por IA' : 'PDF lido integralmente por IA';
+
+  // Peneira do incidente de 08/08: nome que cheira a lixo NÃO é gravado.
+  if (viaIa.emitente_nome && !nomeEmitenteConfiavel(viaIa.emitente_nome)) viaIa.emitente_nome = null;
 
   // Se a IA enxergou uma chave de acesso E o dígito verificador confere, dá
   // pra tratar como NF-e/CT-e: tipo/CNPJ/UF/série/número saem da CHAVE (regra
@@ -532,7 +569,9 @@ export async function analisarPdfFiscal(
       const total = await lerDocumentoInteiroComIa(bytes, apiKeyAnthropic, 'texto');
       if (total.ok) return { ...total, texto };
     }
-    return viaTexto; // erro → form manual (só sem IA disponível/tudo falhou)
+    // erro → form manual. Se HAVIA IA e ela falhou no meio, sinaliza pra quem
+    // cadastra sozinho não carimbar "não é nota" durante a pane.
+    return !viaTexto.ok && apiKeyAnthropic ? { ...viaTexto, ia_falhou: true } : viaTexto;
   }
 
   // DANFE de NF-e/CT-e: a chave de acesso vem por regra fixa (busca robusta:
@@ -552,7 +591,7 @@ export async function analisarPdfFiscal(
       const total = await lerDocumentoInteiroComIa(bytes, apiKeyAnthropic, 'texto');
       if (total.ok) return { ...total, texto };
     }
-    return resultado;
+    return !resultado.ok && apiKeyAnthropic ? { ...resultado, ia_falhou: true } : resultado;
   }
 
   // Documento não reconhecido pelos padrões (sem chave, sem marcadores de
@@ -563,6 +602,7 @@ export async function analisarPdfFiscal(
   }
   return {
     ok: false,
+    ia_falhou: !!apiKeyAnthropic,
     erro: 'Não foi possível reconhecer o tipo do documento neste PDF — preencha os dados manualmente.',
   };
 }

@@ -23,7 +23,13 @@ import { ehPagadorBarbieri } from '../lib/boleto';
 import { normalizarCnpj, normalizarCnpjValido } from '../lib/cnpj';
 import { escolherPlacaComFrota, calcularPlacaAusente } from '../lib/placa';
 import { carregarFrota } from '../lib/frota';
-import { filtrarNfeCombustivel, naturezaEhCargaTransportada } from '../lib/filtro-nfe';
+import {
+  filtrarNfeCombustivel,
+  naturezaEhCargaTransportada,
+  textoIndicaPostoDeCombustivel,
+  nomeEmitenteConfiavel,
+  LIMITE_DIESEL_CENTAVOS,
+} from '../lib/filtro-nfe';
 import { processarEmailBoletos, casarBoletoPdf } from '../lib/email-boletos';
 import { baixarDocumentoDoLink, dominioDoLink } from '../lib/links-email.ts';
 import { classificarSombraLote, type CriadorDeFatura } from '../lib/ia-classificador';
@@ -1170,9 +1176,51 @@ export function ingestorPdfNota(
     }
 
     const lido = await analisarPdfFiscal(bytes, env.ANTHROPIC_API_KEY);
-    if (!lido.ok) return { resultado: 'ignorada' };
+    // Pane de IA no meio da leitura ≠ "não é nota": fica pra próxima rodada.
+    if (!lido.ok) return { resultado: lido.ia_falhou ? 'aguardando' : 'ignorada' };
     // Sem valor não dá pra tratar como conta a pagar (evita criar nota vazia).
     if (!lido.dados.valor || lido.dados.valor <= 0) return { resultado: 'ignorada' };
+
+    // REDE DETERMINÍSTICA DE POSTO (08/08/2026): decide pelo TEXTO INTEIRO do
+    // PDF, sem depender do nome extraído nem da IA — foi pelo nome cego que o
+    // diesel entrou quando o crédito da IA acabou. A exceção de ESTOQUE
+    // continua: posto/combustível com valor acima do limite do diesel é compra
+    // grande (Vibra/Raízen) e entra normalmente.
+    if (
+      textoIndicaPostoDeCombustivel(textoPrevio) &&
+      lido.dados.valor <= LIMITE_DIESEL_CENTAVOS
+    ) {
+      return { resultado: 'ignorada' };
+    }
+
+    // NOME DO EMITENTE — a trava do incidente de 08/08/2026.
+    //
+    // O CNPJ vem da chave de acesso (dígito verificador conferido) e é
+    // confiável; o NOME vinha da IA e, quando ela caía, de um regex que pegava
+    // o texto ao redor do CNPJ — endereço, cabeçalho do DANFE, destinatário.
+    // Como o filtro de posto decide pelo NOME, ele ficava cego.
+    //
+    // Ordem agora: (1) o nome que a IA confirmou; (2) o do CADASTRO, pelo CNPJ
+    // — determinístico, de graça e já revisado por gente; (3) NÃO CRIA A NOTA.
+    // Não criar não perde nada: o anexo continua guardado com o resultado
+    // anterior, aparece na área Boletos e o cron da madrugada tenta de novo —
+    // quando a IA voltar, a nota entra com o nome certo.
+    if (!lido.dados.emitente_nome && lido.dados.emitente_cnpj) {
+      const cad = await env.DB.prepare(`SELECT nome FROM fornecedores WHERE cnpj = ? LIMIT 1`)
+        .bind(lido.dados.emitente_cnpj)
+        .first<{ nome: string }>();
+      if (cad?.nome) lido.dados.emitente_nome = cad.nome;
+    }
+    if (!lido.dados.emitente_nome) {
+      console.log(
+        `[pdf-email] nota NAO criada: nome do emitente nao confirmado (cnpj ${lido.dados.emitente_cnpj ?? '?'}, arquivo ${nomeArquivo}). Fica pra proxima rodada.`
+      );
+      // 'aguardando' ≠ 'ignorada': É uma nota, só falta o nome confiável (IA
+      // fora do ar / fornecedor novo). O cron NÃO pode carimbar
+      // pdf_nao_e_nota nesse caso — senão a nota queima pra sempre, o mesmo
+      // modo de falha que já queimou 81 documentos no classificador.
+      return { resultado: 'aguardando' };
+    }
 
     // FILIAL (empresa tomadora) pelo TEXTO do PDF — mesma regra do cadastro
     // manual: o único CNPJ do documento que é de uma raiz NOSSA é a filial que
@@ -1222,6 +1270,17 @@ export function criadorDeFatura(
     const texto = await extrairTextoPdf(bytes).catch(() => null);
     // Mesma trava do ingestor de nota: sem prova de que é nosso, não entra.
     if (!texto || !ehPagadorBarbieri(texto)) return { resultado: 'ignorada' };
+    // Peneira do incidente de 08/08: fatura só nasce com nome de fornecedor de
+    // verdade (a IA já devolveu rótulo de formulário como "nome").
+    if (!nomeEmitenteConfiavel(dados.emitente_nome)) return { resultado: 'ignorada' };
+    // E posto continua sendo posto, mesmo vindo pelo caminho da fatura (a
+    // exceção de estoque por valor vale aqui também).
+    if (
+      textoIndicaPostoDeCombustivel(texto) &&
+      dados.valor_centavos <= LIMITE_DIESEL_CENTAVOS
+    ) {
+      return { resultado: 'ignorada' };
+    }
 
     // Filial pelo texto (senão a nota nasce sem filial e some no filtro).
     let empresaDoTexto: string | null = null;
@@ -1437,8 +1496,10 @@ export async function reprocessarPdfsDeNota(
           .bind(`nota:${r.resultado}`, r.nota_id ?? null, a.hash)
           .run();
         if (r.resultado === 'criada') criadas++;
-      } else {
+      } else if (r.resultado !== 'aguardando') {
         // Não é nota (contrato, propaganda…): marca pra não re-tentar sempre.
+        // 'aguardando' fica como está — É nota, falta só o nome confiável
+        // (IA fora do ar / fornecedor novo); a próxima rodada tenta de novo.
         await env.DB.prepare(
           `UPDATE email_anexos SET resultado = 'pdf_nao_e_nota' WHERE hash = ? AND resultado = 'pdf_sem_linha_digitavel'`
         )

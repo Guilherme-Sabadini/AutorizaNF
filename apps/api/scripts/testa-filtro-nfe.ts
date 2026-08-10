@@ -167,6 +167,65 @@ teste('remessa pra conserto entra', !naturezaEhCargaTransportada('REMESSA DE MER
 teste('remessa de garantia entra (a nota de garantia tem tratamento proprio)', !naturezaEhCargaTransportada('REMESSA - GARANTIA'), true);
 teste('sem natureza nao vira carga', !naturezaEhCargaTransportada(null), true);
 
+// ---- 08/08/2026: o incidente do diesel (IA sem crédito -> nome lixo) ----
+import { nomeEmitenteConfiavel, textoIndicaPostoDeCombustivel } from '../src/lib/filtro-nfe.ts';
+
+// os nomes REAIS que entraram no banco e cegaram o filtro
+teste('lixo: pedaco de endereco', nomeEmitenteConfiavel('UZA, 0 - LOTE 76 BAIRRO/DISTRITO S'), false);
+teste('lixo: cabecalho do DANFE', nomeEmitenteConfiavel('iar da Nota Fiscal Eletrônica NOME'), false);
+teste('lixo: rotulo de formulario', nomeEmitenteConfiavel('NOME / RAZÃO SOCIAL'), false);
+teste('lixo: bloco do destinatario', nomeEmitenteConfiavel('DESTINATÁRIO / REMETENTE'), false);
+teste('lixo: comeca em minuscula (fragmento cortado)', nomeEmitenteConfiavel('omercio de pecas ltda'), false);
+teste('lixo: quase so numero/pontuacao', nomeEmitenteConfiavel('0 - 76/12 - 000'), false);
+teste('lixo: curto demais', nomeEmitenteConfiavel('LT'), false);
+teste('lixo: vazio/nulo', nomeEmitenteConfiavel(null), false);
+teste('lixo: natureza da operacao', nomeEmitenteConfiavel('NATUREZA DA OPERACAO'), false);
+
+// ...e os nomes de VERDADE, que não podem ser derrubados pela peneira
+teste('bom: nome comum', nomeEmitenteConfiavel('PRATAO COMERCIO DE PECAS LTDA'), true);
+teste('bom: com acento e ponto', nomeEmitenteConfiavel('RAÍZEN S.A.'), true);
+teste('bom: com numero no nome', nomeEmitenteConfiavel('AUTO POSTO 3 IRMAOS LTDA'), true);
+teste('bom: nome com hifen', nomeEmitenteConfiavel('J F TRUCK - POSTO DE MOLAS LTDA'), true);
+teste('bom: EIRELI', nomeEmitenteConfiavel('MIRIAN VILHENA AUTO POSTO COM.COMB.LUB'), true);
+
+// rede por TEXTO do PDF — funciona mesmo com o nome ilegível. Os dois textos
+// abaixo são RECORTES REAIS dos DANFEs que entraram no incidente (notar o
+// "BARBIERI TRANSPORTES" do destinatário no meio — a 1ª versão da função tinha
+// um veto por "TRANSPORTES" que a anulava exatamente nesses documentos).
+const danfeMarajoReal = `Recebemos de REDE DE POSTOS MARAJO CUIABA LTDA (REDE DE POSTOS MARAJO CUIABA)
+os produtos e/ou servicos constantes na Nota Fiscal Eletronica indicada ao lado.
+Destinatario: BARBIERI TRANSPORTES S A. Valor total: 2.240,84
+OLEO DIESEL B S10 COMUM`;
+teste('DANFE real da Marajo (com Barbieri no texto) -> posto', textoIndicaPostoDeCombustivel(danfeMarajoReal), true);
+const danfePosto7Real = `Recebemos de POSTO 7 NOVA GRANADA LTDA os produtos e/ou servicos
+Dest/Reme: BARBIERI TRANSPORTES S/A
+OLEO DIESEL B S500`;
+teste('DANFE real do Posto 7 -> posto', textoIndicaPostoDeCombustivel(danfePosto7Real), true);
+teste(
+  'texto de posto com nome ilegivel -> ainda pega',
+  textoIndicaPostoDeCombustivel('iar da Nota Fiscal\nREDE K COMBUSTIVEIS\nOLEO DIESEL S500'),
+  true,
+);
+// ...e o que NÃO pode virar posto
+teste(
+  'oficina de molas com diesel citado -> NAO e posto',
+  textoIndicaPostoDeCombustivel('J F TRUCK POSTO DE MOLAS LTDA\nOLEO DIESEL S10'),
+  false,
+);
+teste(
+  'peca sem produto de combustivel -> NAO e posto',
+  textoIndicaPostoDeCombustivel('AUTO POSTO SILVA LTDA\nPASTILHA DE FREIO\nFILTRO DE OLEO'),
+  false,
+);
+teste(
+  'combustivel sem marca de posto (distribuidora) -> NAO e posto',
+  textoIndicaPostoDeCombustivel('VIBRA ENERGIA S.A\nOLEO DIESEL B S10'),
+  false,
+);
+teste('texto vazio -> nao e posto', textoIndicaPostoDeCombustivel(null), false);
+// (a exceção de ESTOQUE por valor — posto detectado mas > R$ 5.500 entra — fica
+// no CHAMADOR, que conhece o valor; a função só diz "o texto é de posto?")
+
 console.log(`
 Filtro NF-e: ${passou} passaram, ${falhou} falharam.`);
 if (falhou > 0) process.exit(1);

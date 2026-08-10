@@ -100,6 +100,71 @@ export function naturezaEhCargaTransportada(natureza: string | null | undefined)
   );
 }
 
+/**
+ * O nome extraído do emitente é CONFIÁVEL? (08/08/2026 — o incidente do diesel)
+ *
+ * A leitura de PDF tinha duas fontes de nome: a IA (boa) e, quando ela falha,
+ * um regex que pega o texto ao redor do CNPJ (ruim). Quando o crédito da
+ * Anthropic acabou, o regex passou a gravar PEDAÇO de endereço
+ * ("UZA, 0 - LOTE 76 BAIRRO/DISTRITO"), pedaço do cabeçalho do DANFE
+ * ("iar da Nota Fiscal Eletrônica NOME") e até o DESTINATÁRIO. Como o filtro de
+ * posto decide pelo NOME, ele ficou cego e a nota de diesel entrou.
+ *
+ * Esta função é a trava: nome que cheira a lixo NUNCA é gravado. Melhor a nota
+ * ficar esperando o nome certo do que entrar com nome errado — nome errado
+ * contamina o cadastro do fornecedor, a busca, o agrupamento e os filtros.
+ */
+const LIXO_DE_DANFE =
+  /\b(BAIRRO|DISTRITO|MUNICIPIO|LOTE|QUADRA|RODOVIA|AVENIDA|RUA|CEP|INSCRICAO|ESTADUAL|NOTA FISCAL|ELETRONICA|DANFE|RAZAO SOCIAL|NATUREZA|DESTINATARIO|REMETENTE|EMITENTE|PROTOCOLO|CHAVE DE ACESSO|SAIDA|ENTRADA|FOLHA|SERIE)\b/;
+
+export function nomeEmitenteConfiavel(nome: string | null | undefined): boolean {
+  if (!nome) return false;
+  const cru = nome.trim();
+  // Fragmento cortado no meio costuma começar em minúscula ("iar da Nota...").
+  if (/^[a-z]/.test(cru)) return false;
+  if (cru.length < 4 || cru.length > 120) return false;
+  const n = normalizar(cru);
+  // Nome de empresa não é rótulo de formulário nem endereço.
+  if (LIXO_DE_DANFE.test(n)) return false;
+  // Precisa ter letra de verdade; "0 - 76/12" não é nome.
+  const letras = (n.match(/[A-Z]/g) ?? []).length;
+  if (letras < 4) return false;
+  if (letras / n.length < 0.5) return false;
+  return true;
+}
+
+/**
+ * O TEXTO INTEIRO do PDF diz que isso é um posto de combustível?
+ *
+ * Segunda rede, deliberadamente independente do nome extraído e da IA: mesmo
+ * que a extração do nome falhe, o texto do DANFE continua trazendo o cabeçalho
+ * do emitente e a descrição dos produtos. Exige as DUAS provas juntas
+ * (marca de posto + produto de combustível) pra não derrubar fornecedor de
+ * verdade que só tem a palavra no nome ou no endereço.
+ */
+export function textoIndicaPostoDeCombustivel(texto: string | null | undefined): boolean {
+  if (!texto) return false;
+  const t = normalizar(texto);
+  // ⚠️ AQUI NÃO se usa o veto NAO_E_POSTO: ele existe pra NOMES; no texto
+  // INTEIRO a palavra "TRANSPORTES" aparece SEMPRE (a Barbieri é o
+  // destinatário de todo documento) — o veto anularia a função exatamente nos
+  // PDFs do incidente (provado com os DANFEs reais da Rede Marajó). A proteção
+  // da oficina "POSTO DE MOLAS" vira lookahead na própria palavra.
+  const marcaDePosto =
+    /\bAUTO ?POSTOS?\b/.test(t) ||
+    /\bREDE DE POSTOS?\b/.test(t) ||
+    /\bPOSTOS?\b(?!\s+DE\s+(MOLAS?|SERVICOS?))/.test(t) ||
+    /\bCOMBUSTIVE(L|IS)\b/.test(t);
+  if (!marcaDePosto) return false;
+  const produto =
+    /\bOLEO DIESEL\b/.test(t) ||
+    /\bDIESEL (B ?)?S ?-?(10|500)\b/.test(t) ||
+    /\bARLA ?-? ?32\b/.test(t) ||
+    /\bGASOLINA (COMUM|ADITIVADA)\b/.test(t) ||
+    /\bETANOL (HIDRATADO|COMUM)\b/.test(t);
+  return produto;
+}
+
 export type ResultadoFiltro = {
   /** true = descartar (não entra no sistema) */
   descartar: boolean;
