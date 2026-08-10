@@ -4569,6 +4569,33 @@ aceita localhost:3000, localhost:5173 e *.autorizanf.pages.dev).
     API+web, prova com 8 PDFs intrusos (8/8 vereditos certos) + 3 compras
     legítimas (PSV/Codema/— nenhuma derrubada), deploy API + Pages, health/db
     200 (9 gestores).
+- [x] **APROVADOR PADRÃO É ABSOLUTO no roteamento automático** *(10/08/2026 —
+  NO AR; SEM migration; só API. Pedido do Guilherme: "o aprovador padrão nunca
+  seja passado por cima da opinião do sistema")*. Auditoria dos pontos onde o
+  sistema decide sozinho:
+  - **Já estavam certos:** importação automática e /analisar usam a
+    precedência fornecedor > filial > regra > UF (regra só preenche vazio);
+    o aprendiz de padrões só preenche campo VAZIO (nunca sobrescreve escolha
+    dele); POST /notas é humano (a regra só ROTULA o motivo, nunca troca o
+    gestor); auto-aprovação não mexe em gestor; memorizar só aprende na 1ª.
+  - **O furo (fechado):** padrão declarado apontando pra gestor DESATIVADO —
+    `sugerirPorFornecedor` devolvia null e a cadeia caía em silêncio pra
+    filial/regra/UF, substituindo a escolha dele. Agora `politicaDoFornecedor`
+    expõe `destinatario_id` cru e a flag `padraoDeclaradoInativo` PARA a
+    cadeia nos dois caminhos automáticos: a nota entra SEM aprovador (cai na
+    triagem da Mesa; a janela de envio não a manda — exige gestor_id) e o
+    /analisar avisa ("aprovador padrão DESATIVADO — o sistema não escolhe
+    outro no lugar do seu padrão"). O linter de roteamento já acusava o
+    cadastro (severidade alta) — as duas peças se completam.
+  - **Continuam podendo mudar o destino (decisões DELE, não do sistema):**
+    troca manual, override do lote, delegação temporária (config dele),
+    devolução "não é minha" pelo aprovador.
+  - **Validado:** tsc limpo, 23/23 suítes; **e2e local** (gestor inativo como
+    padrão + fixture NF-e de SC): /analisar → gestor NULL + aviso (antes
+    sugeria gestor-sul por UF), controle sem padrão → UF segue funcionando,
+    importação via robô → nota 'recebida' com gestor_id NULL e motivo NULL.
+    Deploy só da API, health/db 200. Produção hoje: 0 fornecedores com padrão
+    apontando pra gestor inativo (a trava é preventiva).
 - [ ] **Depois:** repositório GitHub + CI/CD (ainda não criado — só git
   local).
 
