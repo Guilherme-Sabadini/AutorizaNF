@@ -571,10 +571,18 @@ export async function processarXmlImportado(
 
   // --- gestor SUGERIDO: fornecedor (CNPJ) > filial (mesma raiz) > regra > UF ---
   let gestorId = await sugerirPorFornecedor(env.DB, emitenteCnpj);
+  // O PADRÃO DO FORNECEDOR É ABSOLUTO (10/08 — decisão do Guilherme: "o
+  // aprovador padrão nunca é passado por cima pela opinião do sistema").
+  // `sugerirPorFornecedor` só devolve gestor ATIVO; se existe padrão DECLARADO
+  // mas o gestor está desativado, a cadeia PARA aqui — o sistema NÃO substitui
+  // por filial/regra/UF em silêncio. A nota entra SEM aprovador (cai na
+  // triagem do admin) e o linter de roteamento já acusa o cadastro apontando
+  // pra gestor inativo (severidade alta).
+  const padraoDeclaradoInativo = !gestorId && !!politica?.destinatario_id;
   // Item 3 — carimbo de proveniência: guarda POR QUE foi pra essa pessoa.
   let motivoRoteamento: MotivoRoteamento | null = gestorId ? 'PADRAO_FORNECEDOR' : null;
   let motivoRef: string | null = null;
-  if (!gestorId) {
+  if (!gestorId && !padraoDeclaradoInativo) {
     const filial = await buscarPossivelFilial(env.DB, emitenteCnpj);
     if (filial?.destinatario_id) {
       const ativo = await env.DB.prepare('SELECT id FROM gestores WHERE id = ? AND ativo = 1')
@@ -612,7 +620,7 @@ export async function processarXmlImportado(
       naturezaOperacao ?? '',
     ].join(' '),
   });
-  if (!gestorId && regraCasada?.entao_gestor_id) {
+  if (!gestorId && !padraoDeclaradoInativo && regraCasada?.entao_gestor_id) {
     const ativo = await env.DB.prepare('SELECT id FROM gestores WHERE id = ? AND ativo = 1')
       .bind(regraCasada.entao_gestor_id)
       .first();
@@ -622,7 +630,7 @@ export async function processarXmlImportado(
       motivoRef = regraCasada.nome;
     }
   }
-  if (!gestorId) {
+  if (!gestorId && !padraoDeclaradoInativo) {
     gestorId = await sugerirGestor(env.DB, ufEmitente);
     if (gestorId) {
       motivoRoteamento = 'POR_UF';

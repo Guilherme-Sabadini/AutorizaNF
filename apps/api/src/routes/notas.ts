@@ -670,6 +670,14 @@ type PoliticaFornecedor = {
    * nota dela nasce como fatura, sem aprovador.
    */
   classe_padrao: string | null;
+  /**
+   * 10/08 — o padrão DECLARADO cru (mesmo que o gestor esteja inativo). O
+   * `sugerirPorFornecedor` só devolve gestor ATIVO; este campo existe pra
+   * cadeia automática saber que EXISTE um padrão e NÃO substituí-lo por
+   * filial/regra/UF quando ele não puder ser honrado (decisão do Guilherme:
+   * "o aprovador padrão nunca é passado por cima pela opinião do sistema").
+   */
+  destinatario_id: string | null;
 };
 
 /** Classes de documento válidas (validação na aplicação — a coluna não tem
@@ -706,7 +714,7 @@ export async function politicaDoFornecedor(
     .prepare(
       `SELECT nome, apelido, estado, categoria_padrao, prazo_pagamento_dias,
               forma_pagamento, placa_dispensada, resumo_padrao, rota_estoque,
-              descartar_importacao, classe_padrao
+              descartar_importacao, classe_padrao, destinatario_id
        FROM fornecedores WHERE cnpj = ?`
     )
     .bind(limpo)
@@ -1328,14 +1336,26 @@ notasRouter.post('/analisar', async (c) => {
   // Possível filial (Etapa 1.2): raiz do CNPJ conhecida, CNPJ completo novo
   const possivelFilial = await buscarPossivelFilial(c.env.DB, dados.emitente_cnpj);
 
-  // Sugestão de destinatário: 1º o histórico do fornecedor (por CNPJ); depois
+  // Política do fornecedor lida ANTES da sugestão: a cadeia precisa saber se
+  // existe padrão DECLARADO (mesmo com o gestor desativado).
+  const politica = await politicaDoFornecedor(c.env.DB, dados.emitente_cnpj);
+
+  // Sugestão de destinatário: 1º o padrão do fornecedor (por CNPJ); depois
   // o de outra unidade do mesmo grupo (mesma raiz de CNPJ); por fim a regra
   // de UF (gestores de manutenção).
   let gestorSugeridoId = await sugerirPorFornecedor(c.env.DB, dados.emitente_cnpj);
   let origemSugestao: 'fornecedor' | 'filial' | 'uf' | 'regra' | null = gestorSugeridoId
     ? 'fornecedor'
     : null;
-  if (!gestorSugeridoId && possivelFilial?.destinatario_id) {
+  // O PADRÃO É ABSOLUTO (10/08): padrão declarado com gestor DESATIVADO não é
+  // substituído por filial/regra/UF — o sistema avisa e você decide.
+  const padraoDeclaradoInativo = !gestorSugeridoId && !!politica?.destinatario_id;
+  if (padraoDeclaradoInativo) {
+    avisos.push(
+      'O aprovador padrão deste fornecedor está DESATIVADO — o sistema não escolhe outro no lugar do seu padrão: reative o aprovador ou troque o padrão no cadastro do fornecedor'
+    );
+  }
+  if (!gestorSugeridoId && !padraoDeclaradoInativo && possivelFilial?.destinatario_id) {
     const ativo = await c.env.DB.prepare('SELECT id FROM gestores WHERE id = ? AND ativo = 1')
       .bind(possivelFilial.destinatario_id)
       .first();
@@ -1344,11 +1364,11 @@ notasRouter.post('/analisar', async (c) => {
       origemSugestao = 'filial';
     }
   }
-  if (!gestorSugeridoId) {
+  if (!gestorSugeridoId && !padraoDeclaradoInativo) {
     gestorSugeridoId = await sugerirGestor(c.env.DB, dados.uf_emitente);
     if (gestorSugeridoId) origemSugestao = 'uf';
   }
-  if (!gestorSugeridoId && dados.tipo !== 'nfse') {
+  if (!gestorSugeridoId && !padraoDeclaradoInativo && dados.tipo !== 'nfse') {
     avisos.push(
       dados.uf_emitente
         ? `Nenhum gestor atende a UF ${dados.uf_emitente} — escolha o destinatário manualmente`
@@ -1363,11 +1383,10 @@ notasRouter.post('/analisar', async (c) => {
     numero: dados.numero,
   });
 
-  // Política do fornecedor (Fase 1): categoria padrão pré-classifica; o
-  // vencimento sugerido vem (1) EXPLÍCITO do documento (dup da NF-e ou
-  // vencimento escrito na NFS-e), senão (2) da condição de pagamento do
-  // fornecedor (emissão + prazo). Sem nada disso, fica manual — nunca inventa.
-  const politica = await politicaDoFornecedor(c.env.DB, dados.emitente_cnpj);
+  // Política do fornecedor (Fase 1, já lida lá em cima): categoria padrão
+  // pré-classifica; o vencimento sugerido vem (1) EXPLÍCITO do documento (dup
+  // da NF-e ou vencimento escrito na NFS-e), senão (2) da condição de
+  // pagamento do fornecedor (emissão + prazo). Sem nada, fica manual.
   let categoriaSugerida = politica?.categoria_padrao ?? null;
   let vencimentoSugerido: string | null = dados.vencimento ?? null;
   let vencimentoOrigem: 'documento' | 'fornecedor' | 'regra' | null = vencimentoSugerido
@@ -1425,8 +1444,13 @@ notasRouter.post('/analisar', async (c) => {
   let regraAplicada: { id: string; nome: string; auto_aprovavel: boolean } | null = null;
   if (regraCasada) {
     // Só sugere o aprovador da regra quando NÃO há escolha humana registrada
-    // (fornecedor/filial). O fallback de UF perde pra regra — igual ao importar.ts.
-    if (regraCasada.entao_gestor_id && (!gestorSugeridoId || origemSugestao === 'uf')) {
+    // (fornecedor/filial — inclusive padrão declarado com gestor inativo, que
+    // NUNCA é substituído). O fallback de UF perde pra regra — igual ao importar.ts.
+    if (
+      regraCasada.entao_gestor_id &&
+      !padraoDeclaradoInativo &&
+      (!gestorSugeridoId || origemSugestao === 'uf')
+    ) {
       // Gestor pode ter sido desativado DEPOIS da criação da regra — só sugere ativo
       const gestorRegraAtivo = await c.env.DB.prepare(
         'SELECT id FROM gestores WHERE id = ? AND ativo = 1'
